@@ -46,4 +46,4 @@ Cloudwright follows these security practices:
 
 ## Dependency Management
 
-Dependencies use compatible version ranges in `pyproject.toml` for PyPI compatibility. Exact versions are pinned in `requirements.lock` for reproducible CI builds.
+Dependencies use compatible version ranges in `pyproject.toml` for PyPI compatibility. `requirements.lock` is an optional set of local constraints for the core, CLI, and web packages. CI and the Dockerfile resolve dependency ranges separately; updating the constraints does not patch an already-built image.

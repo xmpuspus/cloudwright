@@ -42,7 +42,7 @@ Or add to your MCP client configuration:
 - **compare**: Compare architectures across cloud providers
 - **review_architecture**: free, offline scorer + linter + validator critique (no LLM)
 - **scan_compliance_controls**: Map findings to framework control IDs with optional OSCAL 1.1.2 output
-- **plan_infrastructure**: proves exported IaC is deployable (`terraform validate`/`plan`, read-only)
+- **plan_infrastructure**: validates the Terraform export by default. Set `run_plan=True` to request a Terraform plan. Pulumi targets request a preview. Both can require cloud credentials. Check `plan_ran` for completion. The tool never applies changes.
 - **plan_migration**: builds dependency-ordered waves, supplied-cost economics, and acceptance gates
 - **verify_migration**: rebuilds migration gates and checks evidence for a visible closure decision
 - **chat_create_session**: Create a persistent multi-turn design session

@@ -1,6 +1,6 @@
 # Getting Started
 
-This guide gets you from zero to a deployable architecture spec in about five minutes.
+This guide gets you from zero to an architecture spec in about five minutes.
 
 Related: [CLI Reference](cli-reference.md) | [Migration Guide](migrations.md) | [Troubleshooting](troubleshooting.md) | [MCP Reference](mcp-reference.md) | [README](../README.md)
 
@@ -42,7 +42,7 @@ Needs Python 3.12 or later.
 
 ## Set your API key
 
-`cloudwright design`, `cloudwright modify`, `cloudwright compare`, `cloudwright chat`, and `cloudwright adr` call an LLM. All other commands run offline.
+`cloudwright design`, `cloudwright modify`, `cloudwright compare`, `cloudwright chat`, and `cloudwright adr` call an LLM. The plan command can use the network even without an LLM.
 
 ```bash
 export ANTHROPIC_API_KEY=sk-ant-...
@@ -150,17 +150,17 @@ All IaC exporters apply safe defaults: S3 public-access blocks, RDS encryption a
 
 ---
 
-## Prove the export deploys (needs Terraform or Pulumi on PATH)
+## Check the export (needs Terraform, OpenTofu or Pulumi on PATH)
 
 ```bash
-# Offline proof: runs terraform validate, no cloud credentials needed
+# Validate the Terraform configuration without cloud credentials
 cloudwright plan spec.yaml --no-plan
 
-# Full proof: runs terraform plan with a real resource diff
+# Attempt a Terraform plan to see proposed changes
 cloudwright plan spec.yaml
 ```
 
-Nothing is applied. The verdict is `DEPLOYABLE` or `NOT DEPLOYABLE`.
+Terraform initialization can download providers and modules, even with `--no-plan`. The CLI displays `DEPLOYABLE` or `NOT DEPLOYABLE`. Validation alone can produce the first label. A plan or Pulumi preview can need cloud credentials and shows proposed changes when it succeeds. Applying those changes is a separate step.
 
 ---
 

@@ -15,7 +15,7 @@ cloudwright design "HIPAA healthcare API on AWS with Postgres and Redis"
 Cloudwright turns one line of English into a typed spec, a cost breakdown, a control-mapped compliance report,
 and infrastructure code. A source estate and target become ordered migration waves, explicit costs,
 and evidence gates. It covers AWS, GCP, Azure and Databricks across 114 service keys. Only `design`, `modify`,
-`chat` and `adr` call a model. Every other command runs offline and needs no API key.
+`chat` and `adr` call a model. The plan command needs no model API key, but it can use the network.
 
 [Quickstart](#quickstart) &middot; [Migrations](#migration-plans-stop-when-evidence-is-missing) &middot; [Compliance](#every-finding-carries-the-control-id-it-violates) &middot; [Agents](#one-mcp-server-reaches-11-coding-agents) &middot; [Docs](docs/) &middot; [Changelog](CHANGELOG.md)
 
@@ -39,7 +39,7 @@ cloudwright design "HIPAA healthcare API on AWS with Postgres and Redis"
 cloudwright cost spec.yaml --workload-profile medium
 cloudwright compliance spec.yaml --frameworks hipaa,soc2
 cloudwright export spec.yaml --format terraform -o ./infra
-cloudwright plan spec.yaml --target terraform          # proves it deploys, never applies
+cloudwright plan spec.yaml --target terraform          # validates the export and attempts a plan
 cloudwright migrate demo                               # packaged migration proof, fully offline
 cloudwright chat --web                                 # canvas at http://localhost:8765
 ```
@@ -84,7 +84,7 @@ when it sits on your PATH.
 
 - `--oscal` writes an OSCAL 1.1.2 component-definition with deterministic UUIDs.
 - `--traceability` prints the chain from component to resource to control to status.
-- `cloudwright plan` runs `terraform validate` against the export, and never applies.
+- `cloudwright plan` checks the exported configuration against provider schemas. The displayed `DEPLOYABLE` verdict can mean validation alone passed. A full plan can require cloud credentials and shows proposed changes. Only a separate apply deploys resources.
 
 ## The review needs no API key and no network
 
@@ -120,7 +120,7 @@ wants a TOML table.
 The server exposes 24 tools in 10 groups: design, cost, validate, analyze, export, session, review, compliance,
 plan and migration. Full matrix in [docs/integrations.md](docs/integrations.md).
 
-## Offline commands grade, scan, compare, and plan
+## Commands to grade, scan, compare, and plan
 
 `lint` runs 10 anti-pattern checks. `score` grades 5 dimensions. `analyze` reports blast radius and single
 points of failure. `policy` enforces policy-as-code with 9 built-in rules. `security` scans the spec and the

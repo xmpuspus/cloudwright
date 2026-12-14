@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { parseApiError } from "../lib/apiError";
+import { pricingOptions, type PricingOptions } from "../lib/pricingOptions";
 
 interface CorrectionChoice {
   id: string;
@@ -15,6 +16,7 @@ interface CorrectionReport {
   preferred_id: string | null;
   candidates: CorrectionChoice[];
   current: CorrectionChoice;
+  inputs: PricingOptions;
 }
 
 interface CorrectionPanelProps {
@@ -50,14 +52,15 @@ export default function CorrectionPanel({ spec, baseline, apiBase, revision }: C
   const [budget, setBudget] = useState("");
   const [minimums, setMinimums] = useState("");
   const [assumeZero, setAssumeZero] = useState(false);
-  const [report, setReport] = useState<CorrectionReport | null>(null);
+  const [evidence, setEvidence] = useState<{ revision: number; baseline: CorrectionPanelProps["baseline"]; report: CorrectionReport } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const active = useRef<AbortController | null>(null);
+  const report = evidence?.revision === revision && evidence.baseline === baseline ? evidence.report : null;
 
   const clearEvidence = () => {
     active.current?.abort();
-    setReport(null);
+    setEvidence(null);
     setError(null);
     setLoading(false);
   };
@@ -80,6 +83,7 @@ export default function CorrectionPanel({ spec, baseline, apiBase, revision }: C
         body: JSON.stringify({
           base: baseline,
           head: spec,
+          ...pricingOptions(spec.metadata),
           correction_options: {
             budget_monthly: Number(budget),
             demand_floors: demandFloors(minimums),
@@ -90,7 +94,7 @@ export default function CorrectionPanel({ spec, baseline, apiBase, revision }: C
       });
       if (!response.ok) throw new Error(await parseApiError(response));
       const payload = await response.json();
-      if (!controller.signal.aborted) setReport(payload.corrections);
+      if (!controller.signal.aborted) setEvidence({ revision, baseline, report: payload.corrections });
     } catch (failure) {
       if (!controller.signal.aborted) {
         setError(failure instanceof Error ? failure.message : "Unable to compare corrections.");
@@ -127,6 +131,7 @@ export default function CorrectionPanel({ spec, baseline, apiBase, revision }: C
       {report && (
         <section aria-label="Correction results">
           <p>Current estimate {report.current.monthly_total === null ? "unknown" : usd.format(report.current.monthly_total) + "/month"}.</p>
+          <p>{report.inputs.pricing_tier.replaceAll("_", " ")} pricing · {report.inputs.workload_profile ?? "No workload profile"}</p>
           {!report.preferred_id && <p>No eligible corrections.</p>}
           {report.candidates.map((row) => (
             <article className="callout" key={row.id}>

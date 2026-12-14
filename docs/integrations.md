@@ -44,7 +44,7 @@ between harnesses are entirely in where that command/args pair goes and what key
 Aider has no shipped MCP integration. Use the CLI pipe path instead: from an Aider session, run
 
 ```
-/run cloudwright design "<description>" --json
+/run cloudwright --json design "<description>"
 ```
 
 and parse the structured output directly. `cloudwright integrate --harness aider` prints this
@@ -81,8 +81,9 @@ infrastructure work through cloudwright:
 Before proposing, generating, or applying cloud infrastructure or Terraform, Pulumi, or
 CloudFormation changes, run cloudwright first:
 
-- `cloudwright design "<description>" --json` for a typed architecture spec
+- `cloudwright --json design "<description>"` for a typed architecture spec
 - `cloudwright review <spec.yaml>` for an offline architecture critique (no LLM, free)
+- `cloudwright --json check base.yaml proposed.yaml --compliance soc2 --require no-introduced-blockers` for a paired review
 - `cloudwright cost <spec.yaml>` for a per-component cost estimate
 - `cloudwright compliance <spec.yaml> --frameworks <hipaa,soc2,...>` for control-mapped findings
 

@@ -60,3 +60,25 @@ class TestReviewArchitecture:
 
         assert "error" not in result
         assert "score" in result
+
+
+class TestReviewChange:
+    def test_review_change_has_summary_and_structured_data(self, register_tools):
+        from cloudwright_mcp.tools import review
+
+        tool = register_tools(review)["review_change"]
+        base = _flawed_spec_dict()
+        head = _flawed_spec_dict()
+        head["components"][0]["config"]["count"] = 4
+        result = tool(base=base, head=head, compliance=["soc2"])
+        assert not result.isError
+        assert len(result.content) == 1
+        assert 0 < len(result.content[0].text) < 200
+        assert result.structuredContent["review"]["changes"][0]["path"] == ["web", "config", "count"]
+
+    def test_review_change_handles_invalid_spec(self, register_tools):
+        from cloudwright_mcp.tools import review
+
+        result = register_tools(review)["review_change"](head={"components": [{"id": "bad id"}]})
+        assert result.isError
+        assert result.structuredContent is None

@@ -23,3 +23,22 @@ fingerprint. The generation time lives outside the fingerprint.
 The report matches findings by rule and subject. The two-instance baseline and
 four-instance proposal both have SOC 2 logging and access-control blockers. The
 resize introduces zero blockers. The SOC 2 review assesses the submitted design.
+
+## Review and enforce from the CLI
+
+```sh
+cloudwright --json check examples/change-review/base.yaml examples/change-review/head-saved.yaml --compliance soc2
+cloudwright --json check examples/change-review/with-controls.yaml examples/change-review/with-logging.yaml --compliance soc2 --require no-introduced-blockers
+```
+
+The report is under `data.review` in JSON output. A completed advisory run and a
+satisfied policy exit with 0. A violated policy or missing mandatory evidence
+exits with 1. Invalid input and execution failures exit with 2. A skipped preview
+leaves `--require preview` unsatisfied. Add `--base-sha` and `--head-sha` when
+the files come from known Git revisions.
+
+FastAPI accepts the pair at `POST /api/review/change`. Send `base` and `head`
+as ArchSpec objects alongside options such as `compliance: ["soc2"]`. The MCP
+tool `review_change` takes the same objects and returns a short text summary
+with a structured `review`. Start the review-only group with
+`cloudwright mcp --tools review --transport stdio`.

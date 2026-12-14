@@ -41,6 +41,7 @@ Or add to your MCP client configuration:
 - **export**: Export to Terraform, CloudFormation, Mermaid, D2, C4, SBOM
 - **compare**: Compare architectures across cloud providers
 - **review_architecture**: free, offline scorer + linter + validator critique (no LLM)
+- **review_change**: compares baseline and proposed ArchSpecs with current prices, field changes and paired findings
 - **scan_compliance_controls**: Map findings to framework control IDs with optional OSCAL 1.1.2 output
 - **plan_infrastructure**: validates the Terraform export by default. Set `run_plan=True` to request a Terraform plan. Pulumi targets request a preview. Both can require cloud credentials. Check `plan_ran` for completion. The tool never applies changes.
 - **plan_migration**: builds dependency-ordered waves, supplied-cost economics, and acceptance gates

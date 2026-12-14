@@ -77,7 +77,7 @@ class TestHarnessDetail:
         result = runner.invoke(app, ["integrate", "--harness", "aider"])
         assert result.exit_code == 0
         assert "not an MCP client" in result.output
-        assert "cloudwright design" in result.output
+        assert "cloudwright --json design" in result.output
         assert '"mcpServers"' not in result.output
 
     def test_harness_kiro_and_antigravity_resolve(self):
@@ -110,7 +110,7 @@ class TestRules:
         result = runner.invoke(app, ["integrate", "--rules"])
         assert result.exit_code == 0
         assert "AGENTS.md" in result.output
-        assert "cloudwright design" in result.output
+        assert "cloudwright --json design" in result.output
         assert "cloudwright review" in result.output
         assert "cloudwright cost" in result.output
         assert "cloudwright compliance" in result.output
@@ -119,7 +119,7 @@ class TestRules:
         result = runner.invoke(app, ["integrate", "--rules", "--agent-file", "claude"])
         assert result.exit_code == 0
         assert "CLAUDE.md" in result.output
-        assert "cloudwright design" in result.output
+        assert "cloudwright --json design" in result.output
 
     def test_rules_gemini_agent_file(self):
         result = runner.invoke(app, ["integrate", "--rules", "--agent-file", "gemini"])
@@ -248,7 +248,7 @@ class TestWrite:
         assert result.exit_code == 0
         assert out.exists()
         text = out.read_text()
-        assert "cloudwright design" in text
+        assert "cloudwright --json design" in text
 
     def test_write_rules_is_idempotent_guard(self, tmp_path: Path):
         out = tmp_path / "AGENTS.md"
@@ -270,4 +270,4 @@ class TestWrite:
         assert result.exit_code == 0
         text = out.read_text()
         assert "Some existing instructions." in text
-        assert "cloudwright design" in text
+        assert "cloudwright --json design" in text

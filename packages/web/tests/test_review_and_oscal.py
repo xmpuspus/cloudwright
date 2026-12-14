@@ -144,3 +144,29 @@ class TestComplianceOscalExport:
         )
 
         assert resp.status_code != 401
+
+
+class TestPairedReview:
+    def test_matches_core_report(self, client):
+        from cloudwright import ArchSpec
+        from cloudwright.change_review import ChangeReviewOptions, review_change
+
+        base = _sample_spec()
+        head = _sample_spec()
+        head["components"][0]["config"]["count"] = 4
+        core = review_change(
+            ArchSpec.model_validate(base), ArchSpec.model_validate(head), ChangeReviewOptions(compliance=["soc2"])
+        )
+        response = client.post("/api/review/change", json={"base": base, "head": head, "compliance": ["soc2"]})
+        assert response.status_code == 200, response.text
+        report = response.json()["review"]
+        assert report["fingerprint"] == core.fingerprint
+        assert report["introduced_blockers"] == core.introduced_blockers
+        assert report["changes"][0]["path"] == ["web", "config", "count"]
+
+    def test_distinguishes_missing_baseline_and_malformed_spec(self, client):
+        current = client.post("/api/review/change", json={"head": _sample_spec()})
+        assert current.status_code == 200, current.text
+        assert current.json()["review"]["cost"]["delta_monthly"] is None
+        bad = client.post("/api/review/change", json={"base": {}, "head": _sample_spec()})
+        assert bad.status_code == 400

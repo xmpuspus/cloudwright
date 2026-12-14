@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import CallToolResult, TextContent
 from pydantic import Field
 
 
@@ -73,3 +74,47 @@ def register(mcp: FastMCP) -> None:
 
         report = critique(spec, compliance=compliance, well_architected=well_architected)
         return report.as_dict()
+
+    @mcp.tool()
+    def review_change(
+        head: Annotated[dict, Field(description="Proposed ArchSpec to review.")],
+        base: Annotated[dict | None, Field(description="Baseline ArchSpec for the comparison.")] = None,
+        compliance: list[str] | None = None,
+        well_architected: bool = False,
+        pricing_tier: str = "on_demand",
+        workload_profile: str | None = None,
+        saved: bool = False,
+        requirements: list[str] | None = None,
+        base_sha: str | None = None,
+        head_sha: str | None = None,
+    ) -> CallToolResult:
+        """Compare two architecture revisions offline.
+
+        Returns a short text summary and structured review with current costs,
+        changed fields, findings, policy decisions, and evidence identity.
+        An omitted baseline preserves the current review and leaves the comparison unknown.
+        """
+        from cloudwright.change_review import ChangeReviewOptions
+        from cloudwright.change_review import review_change as compare_revisions
+        from cloudwright.spec import ArchSpec
+
+        try:
+            proposal = ArchSpec.model_validate(head)
+            baseline = ArchSpec.model_validate(base) if base is not None else None
+            options = ChangeReviewOptions(
+                compliance=compliance,
+                well_architected=well_architected,
+                pricing_tier=pricing_tier,
+                workload_profile=workload_profile,
+                saved=saved,
+                requirements=requirements or [],
+            )
+            result = compare_revisions(baseline, proposal, options, base_git_sha=base_sha, head_git_sha=head_sha)
+        except ValueError:
+            message = "Invalid architecture revision or review options."
+            return CallToolResult(content=[TextContent(type="text", text=message)], isError=True)
+        summary = result.summary_line()
+        return CallToolResult(
+            content=[TextContent(type="text", text=summary)],
+            structuredContent={"review": result.model_dump(mode="json"), "summary": summary},
+        )

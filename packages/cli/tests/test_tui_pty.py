@@ -280,27 +280,15 @@ def test_inference_cost_and_crossing_in_a_real_terminal(width, reference):
     terminal = TerminalRun(args, width)
     try:
         terminal.expect("Saved")
-        label = "Inference price crossing: over limit" if reference else "Inference price crossing: within limits"
-        terminal.expect(label, after=terminal.send(b"3"))
-        terminal.expect("Search rows", after=terminal.send(b"/"))
-        terminal.expect(label, after=terminal.send(b"inference price crossing"))
-        terminal.send(b"\r")
+        start = terminal.send(b"3")
         if reference:
-            terminal.expect("Theoretical crossing: 95.67 successes/s")
-            terminal.expect("Feasible crossing: Unavailable")
-            terminal.expect("Crossing above GPU capacity.")
+            terminal.expect("Inference hosted: 1,009.152 USD", after=start)
+            terminal.expect("Inference GPU: 3,861.7 USD", after=start)
+            terminal.expect("Inference price crossing: 95.67/s above GPU capacity", after=start)
         else:
-            terminal.expect("Feasible crossing: 100,000 successes")
-        terminal.expect(label, after=terminal.send(b"\x1b"))
-        if reference:
-            terminal.send(b"\x1b")
-            terminal.expect("Search rows", after=terminal.send(b"/"))
-            terminal.expect("Inference GPU operating point", after=terminal.send(b"inference gpu operating point"))
-            terminal.send(b"\r")
-            terminal.expect("Measured requests/s: 57.63")
-            terminal.expect("Raw latency:")
-        else:
-            terminal.expect("Feasible crossing: 100,000 successes", after=terminal.send(b"\r"))
+            terminal.expect("Inference hosted: 420 USD", after=start)
+            terminal.expect("Inference GPU: 420 USD", after=start)
+            terminal.expect("Inference price crossing: 100,000 feasible successes", after=start)
         terminal.send(b"q")
         assert terminal.wait_for_exit() == 0
         terminal.record(f"{width}-columns-inference-cost")

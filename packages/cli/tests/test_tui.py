@@ -289,3 +289,13 @@ async def test_inference_terminal_artifacts_preserve_report_values(designs, widt
         rows = terminal.query_one("#review-rows", OptionList)
         assert terminal.focused is rows
         assert rows.get_option_at_index(rows.highlighted).id == "inference:crossing"
+        if reference:
+            await pilot.press("slash")
+            search.value = "inference gpu operating point"
+            await pilot.press("enter")
+            detail = str(terminal.query_one("#review-detail", Static).render())
+            assert terminal.inspected == "inference:operating-point"
+            assert "Measured requests/s: 57.63" in detail
+            assert "TTFT P99 1,495.94 ms" in detail
+            assert "Raw latency: TTFT P99 1,463.2 ms" in detail
+            _record(terminal, "120-columns-inference-operating-point.svg")

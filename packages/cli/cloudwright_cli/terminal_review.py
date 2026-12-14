@@ -110,7 +110,10 @@ def _inference_rows(report: InferenceCosts) -> list[ReviewRow]:
     amount = _inference_amount(report.feasible_crossing_successes, 0)
     peak_in_flight = workload.peak_in_flight if workload.peak_in_flight is not None else "unspecified"
     crossing_limit = ", ".join(report.crossing_feasibility.exceeded).replace("_", " ")
+    if report.feasible_crossing_successes is not None:
+        crossing_status = f"{amount} feasible successes"
     if "gpu_successes" in report.crossing_feasibility.exceeded:
+        crossing_status = f"{crossing_unit}/s above GPU capacity"
         crossing_limit = "Crossing above GPU capacity."
     rows = [
         ReviewRow(

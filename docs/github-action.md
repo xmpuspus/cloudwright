@@ -1,24 +1,20 @@
 # Cloudwright GitHub Action — PR Preview
 
-The `cloudwright-pr-preview` workflow posts a single, self-updating comment on every pull request that touches your Terraform or `cloudwright.yaml` files. The comment shows:
+The `cloudwright-pr-preview` workflow writes an architecture summary on pull requests that match its path filters. The summary can show:
 
 - Monthly cost delta (base → head, with annual rollup)
 - Architecture diff (added, removed, and changed components)
 - Compliance change set (e.g. SOC 2: pass/fail and which checks flipped)
 
-The comment is idempotent. New pushes to the PR branch update the existing comment in place; they don't spam the timeline.
+Automatic comments use the separate `cloudwright-pr-comment-publish` workflow. Keep it on the default branch. It posts when the preview workflow uploads an attempt-specific report named `cloudwright-pr-review-v1-<attempt>`. The legacy preview produces a job summary and works without the comment workflow.
 
-## 3-step setup
+## Install the preview
 
 1. Copy `.github/workflows/cloudwright-pr-preview.yml` and `.github/actions/cloudwright-pr-comment/` from this repo into your own repo.
-2. Add an LLM key as a repository secret. Either is fine:
-   - `ANTHROPIC_API_KEY` (recommended, used by Cloudwright by default)
-   - `OPENAI_API_KEY`
-3. Edit `spec-path:` in the workflow YAML to point at your spec file (default: `cloudwright.yaml`).
+2. Edit `spec-path:` in the workflow YAML to point at your spec file (default: `cloudwright.yaml`).
+3. Open a PR that changes a matching file. Find the preview in the GitHub Actions job summary.
 
-That's it. Open a PR that changes `cloudwright.yaml` and the bot posts within ~30 seconds.
-
-## What the comment looks like
+## Example preview
 
 ```markdown
 ## Cloudwright PR Preview
@@ -57,7 +53,7 @@ Workload profile: `medium`
 
 ## Privacy note
 
-The action reads your `cloudwright.yaml` (the architecture description, not Terraform source code) and forwards it to your configured LLM provider via your own API key. Source files like `*.tf` are only inspected to decide whether to run; their content is not sent to the LLM. No telemetry is sent to Cloudwright.
+The preview runs cost and validation locally in GitHub Actions. Those checks do not require a model API key. The separate comment workflow receives only the report artifact from a matching run.
 
 ## Customizing the trigger
 
@@ -78,13 +74,13 @@ pip install 'cloudwright-ai[cli]==1.4.0'
 
 ## Troubleshooting
 
-- **No comment posted**: check that the workflow has `pull-requests: write` permission and that `spec-path` exists at the repo root (or wherever you pointed it).
-- **"missing_api_key" error**: set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` as a repo secret. The action skips the LLM-driven steps but cost and validate still need it.
-- **Compliance section is empty**: pass `compliance: soc2` (or `hipaa`, `pci-dss`) — the section only renders when the input is non-empty.
-- **Want a per-comment summary instead of in-place updates?** Override `marker` with a unique string per workflow invocation.
+- **No preview**: check the path filter and make sure `spec-path` points to the architecture file.
+- **No compliance section**: set a framework such as `compliance: soc2`.
+- **No comment**: check that the default branch has the publisher and the source run uploaded its report. The job summary is available independently.
 
 ## Reference
 
 - Action source: `.github/actions/cloudwright-pr-comment/`
 - Renderer: `.github/actions/cloudwright-pr-comment/render_comment.py`
 - Workflow template: `.github/workflows/cloudwright-pr-preview.yml`
+- Publisher workflow: `.github/workflows/cloudwright-pr-comment-publish.yml`

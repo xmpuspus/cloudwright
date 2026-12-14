@@ -21,6 +21,10 @@ inputs:
     description: 'Base ref for diff (defaults to PR base sha)'
     required: false
     default: ''
+  comment:
+    description: 'Create or update a PR comment when the job token has permission'
+    required: false
+    default: 'true'
   github-token:
     description: 'GitHub token for posting the comment'
     required: false
@@ -159,7 +163,7 @@ runs:
         echo "cost_delta_monthly=$DELTA" >> "$GITHUB_OUTPUT"
 
     - name: Post or update PR comment
-      if: github.event_name == 'pull_request'
+      if: github.event_name == 'pull_request' && inputs.comment == 'true'
       uses: actions/github-script@v7
       env:
         MARKER: ${{ inputs.marker }}

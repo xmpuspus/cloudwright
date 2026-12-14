@@ -11,11 +11,13 @@ jobs:
   review:
     runs-on: ubuntu-latest
     permissions:
-      pull-requests: write
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
+          persist-credentials: false
 
       - name: Find changed specs
         id: specs
@@ -27,8 +29,9 @@ jobs:
       - name: Get previous spec for diff
         id: prev
         if: steps.specs.outputs.found == 'true'
+        env:
+          SPEC: ${{ steps.specs.outputs.file }}
         run: |
-          SPEC="${{ steps.specs.outputs.file }}"
           if git show HEAD~1:"$SPEC" > /tmp/prev-spec.yaml 2>/dev/null; then
             echo "path=/tmp/prev-spec.yaml" >> "$GITHUB_OUTPUT"
           else
@@ -37,6 +40,7 @@ jobs:
 
       - name: Run Cloudwright checks
         if: steps.specs.outputs.found == 'true'
+        id: architecture
         uses: ./.github/actions/cloudwright
         with:
           spec-file: ${{ steps.specs.outputs.file }}
@@ -44,4 +48,11 @@ jobs:
           checks: validate,cost,score,lint,diff
           compliance: hipaa,soc2
           fail-on: error
-          comment: 'true'
+          comment: 'false'
+
+      - name: Write architecture check summary
+        if: always() && steps.specs.outputs.found == 'true'
+        env:
+          OUTCOME: ${{ steps.architecture.outcome }}
+        run: |
+          printf '## Cloudwright Architecture Check\n\nResult: %s. See the check step for details.\n' "$OUTCOME" >> "$GITHUB_STEP_SUMMARY"

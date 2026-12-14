@@ -1,0 +1,34 @@
+name: Publish Cloudwright PR Comment
+
+on:
+  workflow_run:
+    workflows: [Cloudwright PR Preview]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  comment:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      contains(fromJSON('["success","failure"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    concurrency:
+      group: cloudwright-comment-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Publish verified candidate evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/actions/cloudwright-pr-comment/publish_trusted.py

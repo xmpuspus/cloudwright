@@ -1,0 +1,204 @@
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import io
+import json
+import stat
+import zipfile
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[4]
+SPEC = importlib.util.spec_from_file_location("publisher", Path(__file__).resolve().parents[1] / "publish_trusted.py")
+publisher = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(publisher)
+
+REPO = "owner/repository"
+PAIR = ("a" * 40, "b" * 40)
+RUN = 987
+REPO_ID = 123
+REPORT = {
+    "base_sha": PAIR[0],
+    "head_sha": PAIR[1],
+    "head_spec": "spec.json",
+    "exit": 0,
+    "terraform_changes": 0,
+    "diagnostics": ["PRIVATE_EVIDENCE <img src=x>"],
+    "review": {
+        "cost": {
+            "base": {"monthly_total": 575.59},
+            "head": {"monthly_total": 715.75},
+            "delta_monthly": 140.16,
+            "currency": "USD",
+        },
+        "change_count": 1,
+        "changes": [{"subject": "web", "field": "config.count", "before": 2, "after": 4, "operation": "updated"}],
+        "introduced_blockers": 0,
+        "findings": [{"code": "SOC 2:access_controls", "severity": "high", "disposition": "existing"}],
+        "decision": "advisory",
+        "checks": [{"name": "compliance", "status": "passed", "reason": "PRIVATE_CHECK_DETAIL"}],
+    },
+}
+
+
+def archive(text, *, name="review.json", mode=stat.S_IFREG):
+    output = io.BytesIO()
+    entry = zipfile.ZipInfo(name)
+    entry.external_attr = mode << 16
+    entry.compress_type = zipfile.ZIP_DEFLATED
+    with zipfile.ZipFile(output, "w") as zipped:
+        zipped.writestr(entry, text)
+    blob = output.getvalue()
+    return blob, f"sha256:{hashlib.sha256(blob).hexdigest()}"
+
+
+def pull(*, repo=REPO_ID, sha=PAIR[1], base=PAIR[0], association="COLLABORATOR", author="contributor"):
+    return {
+        "number": 42,
+        "state": "open",
+        "author_association": association,
+        "user": {"login": author},
+        "base": {"sha": base, "repo": {"id": REPO_ID}},
+        "head": {"sha": sha, "ref": "candidate", "repo": {"id": repo}},
+    }
+
+
+def test_trusted_workflow_uses_default_branch_checkout_and_a_minimal_token():
+    workflow = yaml.load(
+        (ROOT / ".github/workflows/cloudwright-pr-comment-publish.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    assert workflow["on"] == {"workflow_run": {"workflows": ["Cloudwright PR Preview"], "types": ["completed"]}}
+    job = workflow["jobs"]["comment"]
+    assert job["permissions"] == {"actions": "read", "contents": "read", "pull-requests": "write"}
+    assert job["concurrency"]["cancel-in-progress"] == "false"
+    checkout, publish = job["steps"]
+    assert checkout["with"] == {"ref": "${{ github.sha }}", "persist-credentials": "false"}
+    assert publish["run"] == "python3 -I .github/actions/cloudwright-pr-comment/publish_trusted.py"
+
+
+def test_validated_archive_is_rendered_locally_and_never_repeats_candidate_free_text():
+    checked = publisher.unpack_review(*archive(json.dumps(REPORT)))
+    comment = publisher.render(checked, REPO, RUN, PAIR)
+    assert comment.startswith(publisher.MARKER + "\n")
+    assert "USD 575.59 → USD 715.75 (change USD +140.16)" in comment
+    assert "`web.config.count` updated (2 → 4)" in comment
+    assert "`SOC 2:access_controls`, high, existing" in comment and "Introduced blockers: 0" in comment
+    assert "PRIVATE" not in comment and "<img" not in comment
+    with pytest.raises(publisher.PublishError, match="identities"):
+        publisher.render(checked, REPO, RUN, tuple(reversed(PAIR)))
+
+
+@pytest.mark.parametrize(
+    ("payload", "name", "mode"),
+    [
+        ('{"exit": 1, "exit": 0}', "review.json", stat.S_IFREG),
+        ('{"x":NaN}', "review.json", stat.S_IFREG),
+        ("{}", "../review.json", stat.S_IFREG),
+        ("{}", "review.json", stat.S_IFLNK),
+        ("x" * (publisher.MAX_JSON + 1), "review.json", stat.S_IFREG),
+    ],
+)
+def test_rejects_malformed_ambiguous_or_unbounded_archive(payload, name, mode):
+    with pytest.raises(publisher.PublishError):
+        publisher.unpack_review(*archive(payload, name=name, mode=mode))
+
+
+def test_artifact_digest_and_run_association_are_verified_before_download(monkeypatch):
+    blob, digest = archive(json.dumps(REPORT))
+    owner = {"id": RUN, "repository_id": REPO_ID, "head_repository_id": REPO_ID, "head_sha": PAIR[1]}
+    artifact = {
+        "id": 19,
+        "name": publisher.ARTIFACT,
+        "expired": False,
+        "size_in_bytes": len(blob),
+        "digest": digest,
+        "workflow_run": owner,
+    }
+    monkeypatch.setattr(publisher, "api", lambda endpoint: {"total_count": 1, "artifacts": [artifact]})
+    downloads = []
+
+    def download(endpoint, **kwargs):
+        downloads.append(endpoint)
+        return blob
+
+    monkeypatch.setattr(publisher, "gh", download)
+    assert publisher.get_review(REPO, RUN, REPO_ID, PAIR[1]) == REPORT
+    assert downloads == [f"repos/{REPO}/actions/artifacts/19/zip"]
+    owner["head_sha"] = PAIR[0]
+    with pytest.raises(publisher.PublishError, match="source run"):
+        publisher.get_review(REPO, RUN, REPO_ID, PAIR[1])
+    assert len(downloads) == 1
+    owner["head_sha"] = PAIR[1]
+    artifact["digest"] = f"sha256:{'0' * 64}"
+    with pytest.raises(publisher.PublishError, match="checksum"):
+        publisher.get_review(REPO, RUN, REPO_ID, PAIR[1])
+
+
+@pytest.mark.parametrize(
+    "current",
+    [pull(repo=999), pull(sha="c" * 40), pull(base="c" * 40), pull(author="dependabot[bot]"), pull(association="NONE")],
+)
+def test_pull_resolution_skips_forks_advancement_and_untrusted_authors(monkeypatch, current):
+    monkeypatch.setattr(publisher, "live_pull", lambda *args: current)
+    run = {"head_sha": PAIR[1], "head_branch": "candidate", "pull_requests": [pull()]}
+    assert publisher.resolve_pull(REPO, REPO_ID, run) is None
+
+
+def test_uses_authoritative_pull_lookup_when_the_run_lacks_associations(monkeypatch):
+    run = {"head_sha": PAIR[1], "head_branch": "candidate", "pull_requests": []}
+    expected_path = f"repos/{REPO}/commits/{PAIR[1]}/pulls?per_page=30"
+
+    def authoritative(endpoint):
+        assert endpoint == expected_path
+        return [pull()]
+
+    monkeypatch.setattr(publisher, "api", authoritative)
+    monkeypatch.setattr(publisher, "live_pull", lambda *args: pull())
+    assert publisher.resolve_pull(REPO, REPO_ID, run) == (42, PAIR)
+
+
+def test_delivery_rechecks_revision_and_neutralizes_stale_patch(monkeypatch):
+    current = iter((pull(), pull(sha="c" * 40)))
+    monkeypatch.setattr(publisher, "live_pull", lambda *args: next(current))
+    monkeypatch.setattr(publisher, "matching_comments", lambda *args: [11, 12])
+    body = publisher.render(REPORT, REPO, RUN, PAIR)
+    writes = []
+
+    def write(endpoint, *options, payload=None):
+        assert endpoint == f"repos/{REPO}/issues/comments/11"
+        if not options:
+            return {"id": 11, "body": body, "user": {"login": publisher.AUTHOR}}
+        writes.append(payload["body"])
+        return {"id": 11, "body": payload["body"], "user": {"login": publisher.AUTHOR}}
+
+    monkeypatch.setattr(publisher, "api", write)
+    assert not publisher.deliver(REPO, 42, PAIR, body)
+    assert writes == [
+        body,
+        f"{publisher.MARKER}\n## Cloudwright architecture review\n\nThe PR revisions changed during delivery. A new review is pending.\n",
+    ]
+
+
+def test_delivery_updates_one_marker_and_removes_owned_duplicate(monkeypatch):
+    monkeypatch.setattr(publisher, "live_pull", lambda *args: pull())
+    monkeypatch.setattr(publisher, "matching_comments", lambda *args: [11, 12, 13])
+    body = publisher.render(REPORT, REPO, RUN, PAIR)
+    commands = []
+
+    def comment(endpoint, *options, payload=None):
+        comment_id = int(endpoint.rsplit("/", 1)[-1])
+        if options:
+            commands.append((comment_id, *options))
+        return {
+            "id": comment_id,
+            "body": body,
+            "user": {"login": publisher.AUTHOR if comment_id != 13 else "another-user"},
+        }
+
+    monkeypatch.setattr(publisher, "api", comment)
+    monkeypatch.setattr(publisher, "gh", comment)
+    assert publisher.deliver(REPO, 42, PAIR, body)
+    assert commands == [(11, "--method", "PATCH"), (12, "--method", "DELETE")]

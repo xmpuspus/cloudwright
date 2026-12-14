@@ -87,7 +87,7 @@ def check_cli() -> list[dict]:
         broken = Path(scratch) / "bad.yaml"
         broken.write_text("components: [", encoding="utf-8")
         invalid = cli_json(["check", baseline[0], str(broken)], expected_exit=2)
-        assert invalid != {}, "Invalid input response was empty"
+        assert invalid["error"]["code"], "Invalid input lacked a machine-readable error code"
     return reports
 
 

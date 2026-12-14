@@ -1,5 +1,7 @@
-"""Paired review acceptance with the pinned case and SOC 2 finding lifecycle."""
+"""Paired review acceptance with the pinned case and policy finding lifecycle."""
 
+import sqlite3
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -194,6 +196,102 @@ def test_sending_an_encryption_blocker_to_another_store_introduces_a_blocker():
     assert report.decision == "violated"
     assert any(row.introduced_blocker and row.after.component == "store_a" for row in report.findings)
     assert any(row.disposition == "resolved" and row.before.component == "store_b" for row in report.findings)
+
+
+@pytest.mark.parametrize("framework", ["hipaa", "pci-dss", "gdpr"])
+def test_move_cleartext_to_different_edge_introduces_a_blocker(framework):
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+
+    base = spec("with-controls")
+    for connection in base.connections:
+        connection.protocol = "HTTPS"
+    head = base.model_copy(deep=True)
+    base.connections[0].protocol = "HTTP"
+    head.connections[1].protocol = "HTTP"
+    report = review_change(
+        base, head, ChangeReviewOptions(compliance=[framework], requirements=["no-introduced-blockers"])
+    )
+    changes = [
+        (row.disposition, finding.connection, row.introduced_blocker)
+        for row in report.findings
+        if (finding := row.after or row.before).code.endswith(":encryption_in_transit")
+    ]
+    assert ("introduced", ("alb", "web", head.connections[1].port), True) in changes
+    assert ("resolved", ("cdn", "alb", base.connections[0].port), False) in changes
+    assert report.decision == "violated"
+
+
+def test_missing_compliance_validator_cannot_pass_a_required_check(monkeypatch):
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+    from cloudwright.validator import Validator
+
+    monkeypatch.setattr(Validator, "validate", lambda *_args, **_kwargs: [])
+    unchanged = spec("with-controls")
+    report = review_change(
+        unchanged, unchanged, ChangeReviewOptions(compliance=["soc2"], requirements=["no-introduced-blockers"])
+    )
+    assert report.introduced_blockers == 0
+    assert report.decision == "missing-evidence"
+    assert next(check for check in report.checks if check.name == "compliance").status == "unavailable"
+
+
+def test_dropping_transfer_measurement_does_not_look_like_savings():
+    from cloudwright.change_review import review_change
+
+    base = spec("base")
+    head = base.model_copy(deep=True)
+    base.connections[0].estimated_monthly_gb = 100
+    report = review_change(base, head)
+    assert report.cost.head.priced_subtotal < report.cost.base.priced_subtotal
+    assert report.cost.delta_monthly is None
+    assert next(check for check in report.checks if check.name == "pricing").status == "partial"
+    head = base.model_copy(update={"connections": list(reversed(base.connections))})
+    assert review_change(base, head).cost.delta_monthly == 0
+
+
+def test_yaml_native_deployment_metadata_compares_with_json_equivalent():
+    from cloudwright.change_review import review_change
+
+    yaml_value = spec("base").model_copy(update={"metadata": {"modules": {"expiry": date(2026, 12, 14)}}})
+    json_value = ArchSpec.model_validate_json(yaml_value.model_dump_json())
+    assert review_change(yaml_value, json_value).changes == []
+
+
+def test_paired_pricing_uses_one_snapshot_during_a_committed_wal_write(tmp_path, monkeypatch):
+    from cloudwright.catalog import Catalog
+    from cloudwright.change_review import review_change
+    from cloudwright.cost import CostEngine
+
+    db = tmp_path / "catalog.db"
+    with sqlite3.connect(Catalog().db_path) as source, sqlite3.connect(db) as destination:
+        source.backup(destination)
+    engine = CostEngine(catalog=Catalog(db))
+    unchanged = spec("base")
+    with sqlite3.connect(db) as writer:
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        raw_before = db.read_bytes()
+        unchanged_read = review_change(unchanged, unchanged, engine=engine)
+        estimate = engine.estimate
+        calls = 0
+
+        def write_after_first_estimate(*args, **kwargs):
+            nonlocal calls
+            result = estimate(*args, **kwargs)
+            calls += 1
+            if calls == 1:
+                writer.execute("UPDATE pricing SET price_per_hour = price_per_hour * 2")
+                writer.commit()
+                assert db.read_bytes() == raw_before
+            return result
+
+        monkeypatch.setattr(engine, "estimate", write_after_first_estimate)
+        compared = review_change(unchanged, unchanged, engine=engine)
+        assert calls == 2
+        assert compared.cost.delta_monthly == 0
+        assert compared.catalog_digest == unchanged_read.catalog_digest
+        updated = review_change(unchanged, unchanged, engine=engine)
+        assert updated.cost.head.monthly_total > compared.cost.head.monthly_total
+        assert updated.catalog_digest != compared.catalog_digest
 
 
 def test_saved_quote_summary_uses_its_currency():

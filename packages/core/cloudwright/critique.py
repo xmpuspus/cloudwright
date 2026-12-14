@@ -41,9 +41,13 @@ class CritiqueFinding:
     recommendation: str = ""
     component: str | None = None
     rule_id: str | None = None
+    connection: tuple[str, str, int | None] | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        payload = asdict(self)
+        if self.connection is None:
+            del payload["connection"]
+        return payload
 
 
 @dataclass
@@ -51,6 +55,7 @@ class CritiqueReport:
     score: float
     grade: str
     findings: list[CritiqueFinding] = field(default_factory=list)
+    assessed_validators: set[str] = field(default_factory=set)
 
     @property
     def blocking(self) -> list[CritiqueFinding]:
@@ -95,10 +100,13 @@ def critique(
     frameworks = compliance
     if frameworks is None and spec.constraints:
         frameworks = spec.constraints.compliance
-    for vr in Validator().validate(spec, compliance=frameworks or [], well_architected=well_architected):
+    validation = Validator().validate(spec, compliance=frameworks or [], well_architected=well_architected)
+    for vr in validation:
         for ch in vr.checks:
             if not ch.passed:
-                for subject in ch.subjects or [None]:
+                subjects = [(subject, None) for subject in ch.subjects]
+                subjects.extend((None, edge) for edge in ch.connection_subjects)
+                for subject, connection in subjects or [(None, None)]:
                     findings.append(
                         CritiqueFinding(
                             severity=_norm_severity(ch.severity),
@@ -107,6 +115,7 @@ def critique(
                             message=ch.detail or ch.name,
                             recommendation=ch.recommendation,
                             component=subject,
+                            connection=connection,
                         )
                     )
 
@@ -127,4 +136,9 @@ def critique(
                 )
 
     findings.sort(key=lambda f: _SEVERITY_ORDER.get(f.severity, 5))
-    return CritiqueReport(score=result.overall, grade=result.grade, findings=findings)
+    return CritiqueReport(
+        score=result.overall,
+        grade=result.grade,
+        findings=findings,
+        assessed_validators={result.framework for result in validation if result.checks},
+    )

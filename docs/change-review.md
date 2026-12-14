@@ -13,6 +13,9 @@ The bundled February 27, 2026 catalog prices the four-instance proposal at
 $715.75 per month. Its saved quote shows $575.59 per month. Current pricing
 reports omitted connection volumes and unpriced components. The priced subtotal
 stays visible when a component prevents Cloudwright from estimating the total.
+The review shows a monthly difference when both revisions cover the same
+transfer charges. If one revision omits a charge that the other includes, the
+monthly difference stays unknown.
 
 In the Python API, `cloudwright.change_review.review_change(base, head)` returns a
 versioned report with input hashes, policy and catalog digests, the priced
@@ -20,7 +23,8 @@ breakdown, and field-level changes. Keep the fingerprint with its evidence.
 A new input, pricing option, catalog, policy, or tool version creates a fresh
 fingerprint. The generation time lives outside the fingerprint.
 
-The report matches findings by rule and subject. The two-instance baseline and
+The report matches findings by rule and subject, including individual resources
+and connections. The two-instance baseline and
 four-instance proposal both have SOC 2 logging and access-control blockers. The
 resize introduces zero blockers. The SOC 2 review assesses the submitted design.
 
@@ -36,6 +40,8 @@ satisfied policy exit with 0. A violated policy or missing mandatory evidence
 exits with 1. Invalid input and execution failures exit with 2. A skipped preview
 leaves `--require preview` unsatisfied. Add `--base-sha` and `--head-sha` when
 the files come from known Git revisions.
+If a selected compliance validator produces no checks for a revision, the
+required finding check reports missing evidence.
 
 FastAPI accepts the pair at `POST /api/review/change`. Send `base` and `head`
 as ArchSpec objects alongside options such as `compliance: ["soc2"]`. The MCP

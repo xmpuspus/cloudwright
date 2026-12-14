@@ -171,6 +171,7 @@ class ValidationCheck(BaseModel):
     detail: str = ""
     recommendation: str = ""
     subjects: list[str] = Field(default_factory=list, exclude=True)
+    connection_subjects: list[tuple[str, str, int | None]] = Field(default_factory=list, exclude=True)
 
 
 class ValidationResult(BaseModel):

@@ -15,12 +15,12 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from cloudwright import __version__
 from cloudwright.cost import CostEngine
-from cloudwright.critique import CritiqueFinding, critique
+from cloudwright.critique import CritiqueFinding, CritiqueReport, critique
 from cloudwright.spec import ArchSpec, ComponentCost, CostEstimate
 
 log = logging.getLogger(__name__)
 _SEVERITY = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
-_FRAMEWORKS = {"soc2", "hipaa", "pci-dss", "fedramp", "gdpr"}
+_FRAMEWORKS = {"soc2": "SOC 2", "hipaa": "HIPAA", "pci-dss": "PCI-DSS", "fedramp": "FedRAMP Moderate", "gdpr": "GDPR"}
 _MISSING = object()
 Scope = Literal["spec", "component", "boundary", "connection"]
 Decision = Literal["advisory", "satisfied", "violated", "missing-evidence"]
@@ -42,7 +42,7 @@ class ChangeReviewOptions(BaseModel):
         aliases = {"soc 2": "soc2", "pci_dss": "pci-dss", "pci dss": "pci-dss"}
         names = [item.strip().lower() for item in value]
         frameworks = {aliases.get(name, name) for name in names}
-        if frameworks - _FRAMEWORKS:
+        if frameworks - _FRAMEWORKS.keys():
             raise ValueError("Unsupported compliance framework.")
         return sorted(frameworks)
 
@@ -212,13 +212,15 @@ def _structure(base: ArchSpec, head: ArchSpec) -> list[ChangedField]:
         head.model_dump(include=fields, mode="json"),
     )
     exported_metadata = {"gcp_project", "gcp_region", "modules"}
+    base_metadata = base.model_dump(include={"metadata"}, mode="json")["metadata"]
+    head_metadata = head.model_dump(include={"metadata"}, mode="json")["metadata"]
     changes.extend(
         _field_changes(
             "spec",
             "architecture",
             ["metadata"],
-            {key: base.metadata[key] for key in exported_metadata & base.metadata.keys()},
-            {key: head.metadata[key] for key in exported_metadata & head.metadata.keys()},
+            {key: base_metadata[key] for key in exported_metadata & base_metadata.keys()},
+            {key: head_metadata[key] for key in exported_metadata & head_metadata.keys()},
         )
     )
     for scope, before, after in (
@@ -255,8 +257,13 @@ def _structure(base: ArchSpec, head: ArchSpec) -> list[ChangedField]:
 def _finding_groups(findings: list[CritiqueFinding]) -> dict[tuple[str, str, str, str], list[CritiqueFinding]]:
     groups = defaultdict(list)
     for finding in findings:
-        scope = "component" if finding.component else "architecture"
-        groups[finding.source, finding.rule_id or finding.code, scope, finding.component or ""].append(finding)
+        if finding.connection is not None:
+            scope, subject = "connection", _canonical(finding.connection)
+        elif finding.component:
+            scope, subject = "component", finding.component
+        else:
+            scope, subject = "architecture", ""
+        groups[finding.source, finding.rule_id or finding.code, scope, subject].append(finding)
     return groups
 
 
@@ -348,29 +355,64 @@ def _price_details(estimate: CostEstimate, saved: bool) -> ReviewPrice:
     )
 
 
-def _catalog_hash(engine: CostEngine) -> str:
-    with engine.catalog.db_path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+def _omitted_edges(spec: ArchSpec, price: ReviewPrice) -> Counter | None:
+    omitted = price.omitted_transfer_connections
+    if any(index < 0 or index >= len(spec.connections) for index in omitted):
+        return None
+    return Counter(
+        _canonical(spec.connections[index].model_dump(mode="json", exclude={"estimated_monthly_gb", "label"}))
+        for index in omitted
+    )
 
 
-def _paired_cost(base: ReviewPrice | None, head: ReviewPrice) -> ReviewCosts:
+def _paired_cost(
+    base_spec: ArchSpec | None, head_spec: ArchSpec, base: ReviewPrice | None, head: ReviewPrice
+) -> ReviewCosts:
     delta = None
-    if base and base.monthly_total is not None and head.monthly_total is not None and base.currency == head.currency:
-        delta = round(head.monthly_total - base.monthly_total, 2)
+    if base_spec and base and base.monthly_total is not None and head.monthly_total is not None:
+        base_coverage = _omitted_edges(base_spec, base)
+        head_coverage = _omitted_edges(head_spec, head)
+        if base.currency == head.currency and base_coverage is not None and base_coverage == head_coverage:
+            delta = round(head.monthly_total - base.monthly_total, 2)
     return ReviewCosts(base=base, head=head, delta_monthly=delta)
 
 
-def _decision(options: ChangeReviewOptions, introduced: int | None, costs: ReviewCosts) -> Decision:
+def _decision(
+    options: ChangeReviewOptions, introduced: int | None, costs: ReviewCosts, controls: ReviewCheck
+) -> Decision:
     if not options.requirements:
         return "advisory"
     if "no-introduced-blockers" in options.requirements and introduced:
         return "violated"
-    if "preview" in options.requirements or introduced is None or costs.pricing_failed:
+    if (
+        "preview" in options.requirements
+        or introduced is None
+        or costs.pricing_failed
+        or controls.status == "unavailable"
+    ):
         return "missing-evidence"
     return "satisfied"
 
 
-def _checks(base_known: bool, costs: ReviewCosts) -> list[ReviewCheck]:
+def _compliance_check(options: ChangeReviewOptions, base: CritiqueReport | None, head: CritiqueReport) -> ReviewCheck:
+    expected = {_FRAMEWORKS[name] for name in options.compliance or []}
+    if options.well_architected:
+        expected.add("Well-Architected")
+    if not expected:
+        return ReviewCheck(name="compliance", status="skipped", reason="No compliance validators were selected.")
+
+    missing = expected - head.assessed_validators
+    if base is not None:
+        missing |= expected - base.assessed_validators
+    if missing:
+        reason = f"Validator evidence missing from a reviewed revision: {', '.join(sorted(missing))}."
+        return ReviewCheck(name="compliance", status="unavailable", reason=reason)
+    return ReviewCheck(
+        name="compliance", status="passed", reason="Selected validators evaluated the supplied revisions."
+    )
+
+
+def _checks(base_known: bool, costs: ReviewCosts, controls: ReviewCheck) -> list[ReviewCheck]:
     if costs.pricing_failed:
         pricing = ReviewCheck(name="pricing", status="failed", reason="At least one pricing calculation failed.")
     elif costs.delta_monthly is None:
@@ -386,9 +428,14 @@ def _checks(base_known: bool, costs: ReviewCosts) -> list[ReviewCheck]:
         pricing,
         ReviewCheck(
             name="findings",
-            status="passed" if base_known else "partial",
-            reason="Rule occurrences compared." if base_known else "Only current findings were assessed.",
+            status="passed" if base_known and controls.status != "unavailable" else "partial",
+            reason=(
+                "Rule occurrences compared."
+                if base_known and controls.status != "unavailable"
+                else "Finding comparison has incomplete evidence."
+            ),
         ),
+        controls,
         ReviewCheck(name="preview", status="skipped", reason="No preview evidence was supplied."),
         ReviewCheck(name="pattern", status="skipped", reason="No pattern evidence was supplied."),
     ]
@@ -419,22 +466,22 @@ def review_change(
             }
         )
     engine = engine or CostEngine()
-    catalog_digest = _catalog_hash(engine)
-    catalog_date = engine.catalog.get_catalog_refresh_date()
     base_revision, head_revision = _revision(base, base_git_sha) if base else None, _revision(head, head_git_sha)
-    base_priced, base_cost = _price(base, options, engine) if base else (None, None)
-    head_priced, head_cost = _price(head, options, engine)
-    if _catalog_hash(engine) != catalog_digest:
-        raise RuntimeError("Pricing catalog changed during the comparison. Retry with a stable catalog.")
-    findings = compare_findings(
-        critique(base_priced, compliance=options.compliance, well_architected=options.well_architected).findings
+    with engine.catalog.read_snapshot() as catalog_digest:
+        catalog_date = engine.catalog.get_catalog_refresh_date()
+        base_priced, base_cost = _price(base, options, engine) if base else (None, None)
+        head_priced, head_cost = _price(head, options, engine)
+    base_critique = (
+        critique(base_priced, compliance=options.compliance, well_architected=options.well_architected)
         if base_priced
-        else None,
-        critique(head_priced, compliance=options.compliance, well_architected=options.well_architected).findings,
+        else None
     )
+    head_critique = critique(head_priced, compliance=options.compliance, well_architected=options.well_architected)
+    findings = compare_findings(base_critique.findings if base_critique else None, head_critique.findings)
+    controls = _compliance_check(options, base_critique, head_critique)
     introduced = sum(row.introduced_blocker for row in findings) if base else None
     policy_digest = _digest(options.model_dump(include={"compliance", "well_architected", "requirements"}))
-    costs = _paired_cost(base_cost, head_cost)
+    costs = _paired_cost(base, head, base_cost, head_cost)
     return ChangeReview(
         generated_at=datetime.now(UTC),
         fingerprint=_digest(
@@ -455,10 +502,10 @@ def review_change(
         catalog_date=catalog_date,
         policy_digest=policy_digest,
         pricing_inputs=options,
-        checks=_checks(base is not None, costs),
+        checks=_checks(base is not None, costs, controls),
         cost=costs,
         changes=_structure(base, head) if base else [],
         findings=findings,
         introduced_blockers=introduced,
-        decision=_decision(options, introduced, costs),
+        decision=_decision(options, introduced, costs, controls),
     )

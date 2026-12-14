@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -158,6 +160,7 @@ class Catalog:
     """
 
     def __init__(self, db_path: str | Path | None = None):
+        self._snapshot: ContextVar[tuple[sqlite3.Connection, str] | None] = ContextVar("catalog_snapshot", default=None)
         if db_path:
             self.db_path = Path(db_path)
         elif _BUNDLED_DB.exists():
@@ -169,6 +172,10 @@ class Catalog:
 
     @contextmanager
     def _connect(self):
+        snapshot = self._snapshot.get()
+        if snapshot is not None:
+            yield snapshot[0]
+            return
         conn = sqlite3.connect(str(self.db_path))
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
@@ -180,6 +187,27 @@ class Catalog:
             raise
         finally:
             conn.close()
+
+    @contextmanager
+    def read_snapshot(self):
+        """Bind reads and a catalog digest to one SQLite transaction, including the WAL."""
+        current = self._snapshot.get()
+        if current is not None:
+            yield current[1]
+            return
+        with self._connect() as conn:
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("BEGIN")
+            conn.execute("SELECT name FROM sqlite_schema LIMIT 1").fetchone()
+            if hasattr(conn, "serialize"):
+                digest = hashlib.sha256(conn.serialize()).hexdigest()
+            else:
+                digest = hashlib.sha256("\n".join(conn.iterdump()).encode()).hexdigest()
+            token = self._snapshot.set((conn, digest))
+            try:
+                yield digest
+            finally:
+                self._snapshot.reset(token)
 
     def _ensure_db(self):
         with self._connect() as conn:

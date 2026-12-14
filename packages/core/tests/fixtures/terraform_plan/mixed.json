@@ -1,0 +1,147 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.9.8",
+  "resource_changes": [
+    {
+      "address": "example.create",
+      "mode": "managed",
+      "type": "example",
+      "name": "create",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "capacity": 4,
+          "internal_note": "CANARY_DO_NOT_RENDER"
+        },
+        "after_unknown": {
+          "region": true
+        },
+        "before_sensitive": {},
+        "after_sensitive": {
+          "internal_note": true
+        }
+      }
+    },
+    {
+      "address": "example.modify",
+      "mode": "managed",
+      "type": "example",
+      "name": "modify",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "before": {
+          "capacity": 2
+        },
+        "after": {
+          "capacity": 4,
+          "internal_note": "CANARY_DO_NOT_RENDER"
+        },
+        "after_unknown": {
+          "region": true
+        },
+        "before_sensitive": {},
+        "after_sensitive": {
+          "internal_note": true
+        }
+      }
+    },
+    {
+      "address": "example.retire",
+      "mode": "managed",
+      "type": "example",
+      "name": "retire",
+      "change": {
+        "actions": [
+          "delete"
+        ],
+        "before": {
+          "capacity": 2
+        },
+        "after": null,
+        "after_unknown": {},
+        "before_sensitive": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "example.change_a",
+      "mode": "managed",
+      "type": "example",
+      "name": "change_a",
+      "change": {
+        "actions": [
+          "create",
+          "delete"
+        ],
+        "before": {
+          "capacity": 2
+        },
+        "after": {
+          "capacity": 4,
+          "internal_note": "CANARY_DO_NOT_RENDER"
+        },
+        "after_unknown": {
+          "region": true
+        },
+        "before_sensitive": {},
+        "after_sensitive": {
+          "internal_note": true
+        }
+      }
+    },
+    {
+      "address": "example.change_b",
+      "mode": "managed",
+      "type": "example",
+      "name": "change_b",
+      "change": {
+        "actions": [
+          "delete",
+          "create"
+        ],
+        "before": {
+          "capacity": 2
+        },
+        "after": {
+          "capacity": 4,
+          "internal_note": "CANARY_DO_NOT_RENDER"
+        },
+        "after_unknown": {
+          "region": true
+        },
+        "before_sensitive": {},
+        "after_sensitive": {
+          "internal_note": true
+        }
+      }
+    },
+    {
+      "address": "example.steady",
+      "mode": "managed",
+      "type": "example",
+      "name": "steady",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "before": {
+          "capacity": 2
+        },
+        "after": {
+          "capacity": 2,
+          "internal_note": "CANARY_DO_NOT_RENDER"
+        },
+        "after_unknown": {},
+        "before_sensitive": {},
+        "after_sensitive": {
+          "internal_note": true
+        }
+      }
+    }
+  ]
+}

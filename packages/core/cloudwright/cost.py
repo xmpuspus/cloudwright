@@ -7,7 +7,7 @@ from datetime import date
 from typing import Any
 
 from cloudwright.catalog import _PRICING_MULTIPLIERS, Catalog
-from cloudwright.catalog.formula import PRICING_FORMULAS, default_managed_price
+from cloudwright.catalog.formula import PRICING_FORMULAS, default_managed_price, has_managed_fallback
 from cloudwright.providers import get_equivalent
 from cloudwright.registry import ServiceRegistry, get_registry
 from cloudwright.spec import Alternative, ArchSpec, Component, ComponentCost, CostEstimate
@@ -320,6 +320,8 @@ class CostEngine:
         spec: ArchSpec,
         pricing_tier: str = "on_demand",
         workload_profile: str | None = None,
+        *,
+        require_known: bool = False,
     ) -> CostEstimate:
         """Price every component in an ArchSpec and return a full breakdown.
 
@@ -331,14 +333,18 @@ class CostEngine:
                 node counts, and data transfer that match production workloads.
         """
         breakdown: list[ComponentCost] = []
+        unpriced_components: list[str] = []
         region = spec.region or "us-east-1"
         rmult = _region_multiplier(region)
 
         for comp in spec.components:
             effective = _apply_profile(comp, workload_profile) if workload_profile else comp
             monthly, confidence, is_estimated = self._price_component_with_meta(
-                effective, spec.provider, region, pricing_tier, rmult
+                effective, spec.provider, region, pricing_tier, rmult, require_known=require_known
             )
+            if monthly is None:
+                unpriced_components.append(comp.id)
+                continue
             hourly = round(monthly / 730, 4) if monthly > 0 else None
             notes = self._cost_notes(effective)
             breakdown.append(
@@ -354,7 +360,7 @@ class CostEngine:
             )
 
         component_total = round(sum(c.monthly for c in breakdown), 2)
-        data_transfer = self._estimate_data_transfer(spec, workload_profile=workload_profile)
+        data_transfer, omitted, defaulted = self._estimate_data_transfer(spec, workload_profile=workload_profile)
         total = round(component_total + data_transfer, 2)
 
         # Aggregate confidence: "high" only when every billed line item is catalog-backed
@@ -365,7 +371,15 @@ class CostEngine:
         pricing_confidence = "high" if billed and all(not c.estimated for c in billed) else "low"
 
         catalog_backed = sum(1 for c in breakdown if not c.estimated)
-        pricing_confidence_detail = f"{catalog_backed}/{len(breakdown)} line items catalog-backed"
+        pricing_confidence_detail = f"{catalog_backed}/{len(spec.components)} line items catalog-backed"
+        if unpriced_components or omitted or defaulted:
+            pricing_confidence = "low"
+        if unpriced_components:
+            pricing_confidence_detail += f", {len(unpriced_components)} unpriced components"
+        if omitted:
+            pricing_confidence_detail += f", {len(omitted)} connections with unknown transfer excluded"
+        if defaulted:
+            pricing_confidence_detail += f", {len(defaulted)} connections use workload transfer defaults"
 
         # The bundled catalog is refreshed on a schedule, not continuously — stamp
         # as_of with the catalog's real refresh date so the estimate doesn't claim
@@ -386,6 +400,9 @@ class CostEngine:
             pricing_confidence_detail=pricing_confidence_detail,
             region=region,
             region_multiplier=rmult,
+            unpriced_components=unpriced_components,
+            omitted_transfer_connections=omitted,
+            defaulted_transfer_connections=defaulted,
         )
 
     def price(
@@ -393,9 +410,13 @@ class CostEngine:
         spec: ArchSpec,
         pricing_tier: str = "on_demand",
         workload_profile: str | None = None,
+        *,
+        require_known: bool = False,
     ) -> ArchSpec:
         """Estimate costs and return a new ArchSpec with cost_estimate attached."""
-        estimate = self.estimate(spec, pricing_tier=pricing_tier, workload_profile=workload_profile)
+        estimate = self.estimate(
+            spec, pricing_tier=pricing_tier, workload_profile=workload_profile, require_known=require_known
+        )
         return spec.model_copy(update={"cost_estimate": estimate})
 
     def compare_providers(
@@ -501,6 +522,7 @@ class CostEngine:
         monthly, _conf, _est = self._price_component_with_meta(
             comp, default_provider, region, pricing_tier, _region_multiplier(region)
         )
+        assert monthly is not None
         return monthly
 
     def _price_component_with_meta(
@@ -510,7 +532,9 @@ class CostEngine:
         region: str,
         pricing_tier: str = "on_demand",
         region_mult: float = 1.0,
-    ) -> tuple[float, str, bool]:
+        *,
+        require_known: bool = False,
+    ) -> tuple[float | None, str, bool]:
         """Return (monthly_cost, confidence, is_estimated) for a single component.
 
         confidence: "high" for a real catalog row, "medium" for a catalog row
@@ -532,7 +556,7 @@ class CostEngine:
         # services) — otherwise we fall back to the us-east-1 baseline rescaled by
         # a static multiplier, which is an estimate, not verified catalog data.
         base, region_matched = self.catalog.get_service_pricing_with_match(
-            comp.service, provider, config, pricing_tier=pricing_tier, region=region
+            comp.service, provider, config, pricing_tier=pricing_tier, region=region, require_known_sku=require_known
         )
         if base is not None:
             from_catalog = True
@@ -546,6 +570,17 @@ class CostEngine:
                 # catalog price applies as-is, no multiplier guess involved.
                 confidence = "high"
 
+        if base is None and require_known:
+            has_named_sku = (
+                comp.service in {"ec2", "compute_engine", "virtual_machines"}
+                and any(config.get(key) for key in ("instance_type", "machine_type", "vm_size"))
+            ) or (
+                comp.service in {"rds", "aurora", "cloud_sql", "azure_sql", "elasticache", "memorystore", "azure_cache"}
+                and any(config.get(key) for key in ("instance_class", "node_type", "tier"))
+            )
+            if has_named_sku:
+                return None, "unknown", False
+
         if base is None:
             # Tier 2: registry formula dispatch
             svc_def = self.registry.get(provider, comp.service)
@@ -555,12 +590,14 @@ class CostEngine:
                     merged_config = dict(svc_def.default_config)
                     merged_config.update(config)
                     result = formula_fn(merged_config)
-                    if result is not None and result > 0:
+                    if result is not None and result >= 0:
                         tier_mult = _PRICING_MULTIPLIERS.get(pricing_tier, 1.0)
                         base = result * tier_mult * region_mult
                         is_estimated = True
 
         if base is None:
+            if require_known and not has_managed_fallback(comp.service):
+                return None, "unknown", False
             # Tier 3: static fallback — mark as low-confidence estimated
             base = default_managed_price(comp.service, config)
             tier_mult = _PRICING_MULTIPLIERS.get(pricing_tier, 1.0)
@@ -580,17 +617,25 @@ class CostEngine:
 
         return round(base, 2), confidence, is_estimated
 
-    def _estimate_data_transfer(self, spec: ArchSpec, workload_profile: str | None = None) -> float:
+    def _estimate_data_transfer(
+        self, spec: ArchSpec, workload_profile: str | None = None
+    ) -> tuple[float, list[int], list[int]]:
         """Estimate monthly data transfer (egress) costs from connections."""
         total = 0.0
         component_map = {c.id: c for c in spec.components}
         profile_default_gb = _PROFILE_TRANSFER_DEFAULTS.get(workload_profile or "", 0.0)
 
-        for conn in spec.connections:
+        omitted = []
+        defaulted = []
+        for index, conn in enumerate(spec.connections):
             gb = conn.estimated_monthly_gb
-            if not gb and profile_default_gb:
+            if gb is None:
+                if not profile_default_gb:
+                    omitted.append(index)
+                    continue
                 gb = profile_default_gb
-            if not gb:
+                defaulted.append(index)
+            if gb == 0:
                 continue
             source = component_map.get(conn.source)
             if not source:
@@ -613,7 +658,7 @@ class CostEngine:
 
             total += gb * rate
 
-        return round(total, 2)
+        return round(total, 2), omitted, defaulted
 
     def _cost_notes(self, comp: Component) -> str:
         """Generate human-readable notes for a cost line item."""

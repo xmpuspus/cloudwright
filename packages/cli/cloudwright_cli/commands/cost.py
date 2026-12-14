@@ -31,6 +31,7 @@ def cost(
             "Sets realistic defaults for request volumes, storage, node counts, and data transfer.",
         ),
     ] = None,
+    saved: Annotated[bool, typer.Option("--saved", help="Use the quote embedded in the file.")] = False,
     carbon: Annotated[
         bool,
         typer.Option("--carbon", help="Include a CO2e carbon footprint estimate."),
@@ -58,10 +59,15 @@ def cost(
     spec = ArchSpec.from_file(spec_file)
     tier = pricing_tier or "on_demand"
 
-    # Compute cost estimate if not present
-    if not spec.cost_estimate:
-        engine = CostEngine()
-        spec.cost_estimate = engine.estimate(spec, pricing_tier=tier, workload_profile=workload_profile)
+    if saved:
+        if spec.cost_estimate is None:
+            raise typer.BadParameter("This architecture has no saved quote.", param_hint="--saved")
+        if pricing_tier or workload_profile or compare:
+            raise typer.BadParameter(
+                "Saved quotes cannot be repriced or compared across providers.", param_hint="--saved"
+            )
+    else:
+        spec = CostEngine().price(spec, pricing_tier=tier, workload_profile=workload_profile, require_known=True)
 
     # --focus: emit FOCUS CSV and exit
     if focus:
@@ -76,7 +82,11 @@ def cost(
         return
 
     if is_json_mode(ctx):
-        payload: dict = {"estimate": spec.cost_estimate.model_dump(exclude_none=True)}
+        estimate = spec.cost_estimate.model_dump(exclude_none=True)
+        if spec.cost_estimate.unpriced_components:
+            estimate["priced_subtotal"] = estimate["monthly_total"]
+            estimate["monthly_total"] = None
+        payload: dict = {"estimate": estimate, "source": "saved" if saved else "current"}
         if carbon:
             from cloudwright.carbon import estimate_carbon
 
@@ -107,6 +117,9 @@ def _print_single_cost_table(spec: ArchSpec) -> None:
         region_note = f" (region multiplier: {est.region_multiplier:.2f}x vs us-east-1)"
 
     title = f"Cost Breakdown — {spec.name}{region_note}"
+    if est.unpriced_components:
+        console.print(f"Total unknown. No price for {', '.join(est.unpriced_components)}.")
+        title += " (priced subtotal)"
     table = Table(title=title, show_footer=True)
     table.add_column("Component", style="cyan")
     table.add_column("Service")

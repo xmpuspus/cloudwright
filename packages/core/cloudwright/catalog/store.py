@@ -479,13 +479,17 @@ class Catalog:
         config: dict | None = None,
         pricing_tier: str = "on_demand",
         region: str | None = None,
+        *,
+        require_known_sku: bool = False,
     ) -> tuple[float | None, bool]:
         """Like get_service_pricing, but also reports whether the price came from a
         real per-region catalog row (region_matched=True) versus the us-east-1
         baseline that the caller must rescale with a static regional multiplier
         (region_matched=False) if it wants a non-baseline-region number.
         """
-        base, matched = self._get_base_price(service, provider, config, region=region)
+        base, matched = self._get_base_price(
+            service, provider, config, region=region, require_known_sku=require_known_sku
+        )
         if base is None:
             return None, False
         multiplier = _PRICING_MULTIPLIERS.get(pricing_tier, 1.0)
@@ -529,7 +533,13 @@ class Catalog:
         return latest[:10] if len(latest) >= 10 else latest
 
     def _get_base_price(
-        self, service: str, provider: str, config: dict | None = None, region: str | None = None
+        self,
+        service: str,
+        provider: str,
+        config: dict | None = None,
+        region: str | None = None,
+        *,
+        require_known_sku: bool = False,
     ) -> tuple[float | None, bool]:
         """Compute on-demand monthly price for a service.
 
@@ -552,7 +562,7 @@ class Catalog:
                     if regional_hourly:
                         return round(regional_hourly * 730 * count, 2), True
                 inst = self.find_instance(instance_type)
-                if inst and inst.get("price_per_hour"):
+                if inst and inst.get("price_per_hour") and (not require_known_sku or inst["provider_id"] == provider):
                     return round(inst["price_per_hour"] * 730 * count, 2), False
             return None, False
 
@@ -580,6 +590,8 @@ class Catalog:
                         if config.get("multi_az", False):
                             monthly = round(monthly + hourly * 730, 2)
                         return monthly, False
+                    if require_known_sku:
+                        return None, False
                 # Fallback default pricing
                 return _default_managed_price(service, config), False
 
@@ -648,6 +660,8 @@ class Catalog:
                     ).fetchone()
                     if row:
                         return round(row["price_per_hour"] * 730, 2), False
+                    if require_known_sku:
+                        return None, False
                 return _default_managed_price(service, config), False
 
             # Serverless (Lambda, Cloud Functions, Azure Functions)

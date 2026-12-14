@@ -117,6 +117,9 @@ class CostEstimate(BaseModel):
     pricing_confidence_detail: str = ""  # e.g. "17/20 line items catalog-backed"
     region: str = "us-east-1"
     region_multiplier: float = 1.0  # multiplier applied relative to us-east-1 baseline
+    unpriced_components: list[str] = Field(default_factory=list)
+    omitted_transfer_connections: list[int] = Field(default_factory=list)
+    defaulted_transfer_connections: list[int] = Field(default_factory=list)
 
 
 class Alternative(BaseModel):

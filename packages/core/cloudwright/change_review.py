@@ -1,0 +1,436 @@
+"""Compare architecture revisions under a shared pricing and review policy."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import sqlite3
+from collections import Counter, defaultdict
+from datetime import UTC, datetime
+from itertools import zip_longest
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from cloudwright import __version__
+from cloudwright.cost import CostEngine
+from cloudwright.critique import CritiqueFinding, critique
+from cloudwright.spec import ArchSpec, ComponentCost, CostEstimate
+
+log = logging.getLogger(__name__)
+_SEVERITY = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+_FRAMEWORKS = {"soc2", "hipaa", "pci-dss", "fedramp", "gdpr"}
+_MISSING = object()
+Scope = Literal["spec", "component", "boundary", "connection"]
+Decision = Literal["advisory", "satisfied", "violated", "missing-evidence"]
+
+
+class ChangeReviewOptions(BaseModel):
+    compliance: list[str] | None = None
+    well_architected: bool = False
+    pricing_tier: Literal["on_demand", "reserved_1yr", "reserved_3yr", "spot"] = "on_demand"
+    workload_profile: Literal["small", "medium", "large", "enterprise"] | None = None
+    saved: bool = False
+    requirements: list[Literal["no-introduced-blockers", "preview"]] = Field(default_factory=list)
+
+    @field_validator("compliance")
+    @classmethod
+    def normalize_frameworks(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        aliases = {"soc 2": "soc2", "pci_dss": "pci-dss", "pci dss": "pci-dss"}
+        names = [item.strip().lower() for item in value]
+        frameworks = {aliases.get(name, name) for name in names}
+        if frameworks - _FRAMEWORKS:
+            raise ValueError("Unsupported compliance framework.")
+        return sorted(frameworks)
+
+    @field_validator("requirements")
+    @classmethod
+    def normalize_requirements(cls, value: list[str]) -> list[str]:
+        return sorted(set(value))
+
+    @model_validator(mode="after")
+    def check_saved_options(self) -> ChangeReviewOptions:
+        if self.saved and (self.pricing_tier != "on_demand" or self.workload_profile is not None):
+            raise ValueError("Saved quotes cannot be combined with a different pricing tier or workload profile.")
+        return self
+
+
+class Revision(BaseModel):
+    spec_hash: str
+    git_sha: str | None = None
+    region: str
+
+
+class ChangedField(BaseModel):
+    scope: Scope
+    subject: str
+    path: list[str]
+    operation: Literal["added", "removed", "updated"]
+    before: Any = None
+    after: Any = None
+
+
+class FindingChange(BaseModel):
+    id: str
+    disposition: Literal["existing", "introduced", "resolved", "worsened", "improved", "unknown"]
+    before: CritiqueFinding | None = None
+    after: CritiqueFinding | None = None
+    introduced_blocker: bool = False
+
+
+class ReviewPrice(BaseModel):
+    status: Literal["estimated", "saved", "partial", "missing", "failed"]
+    reason: str | None = None
+    region: str
+    monthly_total: float | None = None
+    priced_subtotal: float | None = None
+    currency: str | None = None
+    breakdown: list[ComponentCost] = Field(default_factory=list)
+    data_transfer_monthly: float | None = None
+    pricing_confidence: str | None = None
+    prices_as_of: str | None = None
+    unpriced_components: list[str] = Field(default_factory=list)
+    omitted_transfer_connections: list[int] = Field(default_factory=list)
+    defaulted_transfer_connections: list[int] = Field(default_factory=list)
+
+
+class ReviewCosts(BaseModel):
+    base: ReviewPrice | None = None
+    head: ReviewPrice
+    delta_monthly: float | None = None
+
+
+class ReviewCheck(BaseModel):
+    name: str
+    status: Literal["passed", "failed", "partial", "unavailable", "skipped"]
+    reason: str
+    version: str = __version__
+
+
+class ChangeReview(BaseModel):
+    schema_version: Literal["1.0"] = "1.0"
+    tool_version: str = __version__
+    generated_at: datetime
+    fingerprint: str
+    base: Revision | None = None
+    head: Revision
+    catalog_digest: str | None = None
+    catalog_date: str | None = None
+    policy_digest: str
+    pricing_inputs: ChangeReviewOptions
+    checks: list[ReviewCheck]
+    cost: ReviewCosts
+    changes: list[ChangedField]
+    findings: list[FindingChange]
+    introduced_blockers: int | None
+    decision: Decision
+
+    def summary_line(self) -> str:
+        if self.base is None:
+            return "Baseline unavailable. Current analysis only."
+        delta = self.cost.delta_monthly
+        price = f"{delta:+,.2f} USD/month" if delta is not None else "monthly change unknown"
+        return f"{len(self.changes)} changes. {price}. {self.introduced_blockers} introduced blocking findings."
+
+
+def _canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
+
+
+def _revision(spec: ArchSpec, git_sha: str | None) -> Revision:
+    payload = spec.model_dump(mode="json", exclude={"cost_estimate", "alternatives"})
+    if spec.cost_estimate is not None:
+        payload["cost_estimate"] = spec.cost_estimate.model_dump(mode="json", exclude_unset=True)
+    payload["alternatives"] = [a.model_dump(mode="json", exclude_unset=True) for a in spec.alternatives]
+    return Revision(spec_hash=_digest(payload), git_sha=git_sha, region=spec.region or "us-east-1")
+
+
+def _field_changes(scope: Scope, subject: str, path: list[str], before: Any, after: Any) -> list[ChangedField]:
+    if isinstance(before, dict) and isinstance(after, dict):
+        return [
+            change
+            for key in sorted(before.keys() | after.keys())
+            for change in _field_changes(
+                scope, subject, [*path, key], before.get(key, _MISSING), after.get(key, _MISSING)
+            )
+        ]
+    if isinstance(before, list) and isinstance(after, list):
+        return [
+            change
+            for index, (old, new) in enumerate(zip_longest(before, after, fillvalue=_MISSING))
+            for change in _field_changes(scope, subject, [*path, str(index)], old, new)
+        ]
+    if before is not _MISSING and after is not _MISSING and _canonical(before) == _canonical(after):
+        return []
+    operation = "added" if before is _MISSING else "removed" if after is _MISSING else "updated"
+    return [
+        ChangedField(
+            scope=scope,
+            subject=subject,
+            path=path or ["architecture"],
+            operation=operation,
+            before=None if before is _MISSING else before,
+            after=None if after is _MISSING else after,
+        )
+    ]
+
+
+def _connection_groups(spec: ArchSpec) -> dict[tuple[str, str], Counter]:
+    groups = defaultdict(Counter)
+    for edge in spec.connections:
+        groups[edge.source, edge.target][_canonical(edge.model_dump(mode="json"))] += 1
+    return groups
+
+
+def _structure(base: ArchSpec, head: ArchSpec) -> list[ChangedField]:
+    fields = {"name", "provider", "region", "constraints"}
+    changes = _field_changes(
+        "spec",
+        "architecture",
+        [],
+        base.model_dump(include=fields, mode="json"),
+        head.model_dump(include=fields, mode="json"),
+    )
+    for scope, before, after in (
+        ("component", base.components, head.components),
+        ("boundary", base.boundaries, head.boundaries),
+    ):
+        old = {item.id: item.model_dump(mode="json") for item in before}
+        new = {item.id: item.model_dump(mode="json") for item in after}
+        if len(old) != len(before) or len(new) != len(after):
+            raise ValueError(f"Duplicate {scope} IDs prevent comparison.")
+        for subject in sorted(old.keys() | new.keys()):
+            changes.extend(
+                _field_changes(scope, subject, [subject], old.get(subject, _MISSING), new.get(subject, _MISSING))
+            )
+
+    old_edges, new_edges = _connection_groups(base), _connection_groups(head)
+    for source, target in sorted(old_edges.keys() | new_edges.keys()):
+        key = (source, target)
+        old, new = old_edges.get(key, Counter()), new_edges.get(key, Counter())
+        before, after = sorted((old - new).elements()), sorted((new - old).elements())
+        subject = f"{source}→{target}"
+        if len(before) == len(after) == 1:
+            changes.extend(
+                _field_changes("connection", subject, [subject], json.loads(before[0]), json.loads(after[0]))
+            )
+        else:
+            for index, edge in enumerate(before, start=1):
+                changes.extend(_field_changes("connection", subject, [subject, str(index)], json.loads(edge), _MISSING))
+            for index, edge in enumerate(after, start=len(before) + 1):
+                changes.extend(_field_changes("connection", subject, [subject, str(index)], _MISSING, json.loads(edge)))
+    return changes
+
+
+def _finding_groups(findings: list[CritiqueFinding]) -> dict[tuple[str, str, str, str], list[CritiqueFinding]]:
+    groups = defaultdict(list)
+    for finding in findings:
+        scope = "component" if finding.component else "architecture"
+        groups[finding.source, finding.rule_id or finding.code, scope, finding.component or ""].append(finding)
+    return groups
+
+
+def _rank(finding: CritiqueFinding | None) -> int:
+    return _SEVERITY.get(finding.severity, 0) if finding else -1
+
+
+def _disposition(base_known: bool, before: CritiqueFinding | None, after: CritiqueFinding | None):
+    if not base_known:
+        return "unknown"
+    if before is None:
+        return "introduced"
+    if after is None:
+        return "resolved"
+    if _rank(before) < _rank(after):
+        return "worsened"
+    if _rank(before) > _rank(after):
+        return "improved"
+    return "existing"
+
+
+def compare_findings(base: list[CritiqueFinding] | None, head: list[CritiqueFinding]) -> list[FindingChange]:
+    """Match occurrences by rule and subject, pairing equal severities first."""
+    old, new = _finding_groups(base or []), _finding_groups(head)
+    changes = []
+    for key in sorted(old.keys() | new.keys()):
+        before, after = list(old[key]), list(new[key])
+        same = []
+        for item in list(before):
+            matching = next((other for other in after if other.severity == item.severity), None)
+            if matching is not None:
+                same.append((item, matching))
+                before.remove(item)
+                after.remove(matching)
+        pairs = [
+            *same,
+            *zip_longest(sorted(before, key=_rank, reverse=True), sorted(after, key=_rank, reverse=True)),
+        ]
+        pairs.sort(key=lambda pair: (-_rank(pair[1]), -_rank(pair[0])))
+        for occurrence, (prior, current) in enumerate(pairs):
+            changes.append(
+                FindingChange(
+                    id=_digest([*key, occurrence])[:20],
+                    disposition=_disposition(base is not None, prior, current),
+                    before=prior,
+                    after=current,
+                    introduced_blocker=base is not None and _rank(prior) < _SEVERITY["high"] <= _rank(current),
+                )
+            )
+    return sorted(
+        changes, key=lambda item: (not item.introduced_blocker, -max(_rank(item.before), _rank(item.after)), item.id)
+    )
+
+
+def _price(spec: ArchSpec, options: ChangeReviewOptions, engine: CostEngine) -> tuple[ArchSpec, ReviewPrice]:
+    region = spec.region or "us-east-1"
+    try:
+        estimate = (
+            spec.cost_estimate
+            if options.saved
+            else engine.estimate(
+                spec, pricing_tier=options.pricing_tier, workload_profile=options.workload_profile, require_known=True
+            )
+        )
+    except (OSError, TypeError, ValueError, ArithmeticError, sqlite3.Error) as exc:
+        log.warning("Review pricing failed (%s)", type(exc).__name__)
+        return spec.model_copy(update={"cost_estimate": None}), ReviewPrice(
+            status="failed", region=region, reason="Pricing inputs could not be evaluated."
+        )
+    if estimate is None:
+        return spec, ReviewPrice(status="missing", region=region, reason="No saved quote in this revision.")
+    return spec.model_copy(update={"cost_estimate": estimate}), _price_details(estimate, options.saved)
+
+
+def _price_details(estimate: CostEstimate, saved: bool) -> ReviewPrice:
+    return ReviewPrice(
+        status="partial" if estimate.unpriced_components else "saved" if saved else "estimated",
+        region=estimate.region,
+        monthly_total=None if estimate.unpriced_components else estimate.monthly_total,
+        priced_subtotal=estimate.monthly_total,
+        currency=estimate.currency,
+        breakdown=estimate.breakdown,
+        data_transfer_monthly=estimate.data_transfer_monthly,
+        pricing_confidence=estimate.pricing_confidence,
+        prices_as_of=estimate.prices_as_of,
+        unpriced_components=estimate.unpriced_components,
+        omitted_transfer_connections=estimate.omitted_transfer_connections,
+        defaulted_transfer_connections=estimate.defaulted_transfer_connections,
+    )
+
+
+def _catalog_hash(engine: CostEngine) -> str:
+    with engine.catalog.db_path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _paired_cost(base: ReviewPrice | None, head: ReviewPrice) -> ReviewCosts:
+    delta = None
+    if base and base.monthly_total is not None and head.monthly_total is not None and base.currency == head.currency:
+        delta = round(head.monthly_total - base.monthly_total, 2)
+    return ReviewCosts(base=base, head=head, delta_monthly=delta)
+
+
+def _decision(options: ChangeReviewOptions, introduced: int | None) -> Decision:
+    if not options.requirements:
+        return "advisory"
+    if "no-introduced-blockers" in options.requirements and introduced:
+        return "violated"
+    if "preview" in options.requirements or introduced is None:
+        return "missing-evidence"
+    return "satisfied"
+
+
+def _checks(base_known: bool, costs: ReviewCosts) -> list[ReviewCheck]:
+    checks = [
+        ReviewCheck(
+            name="comparison",
+            status="passed" if base_known else "unavailable",
+            reason="Both architecture revisions loaded." if base_known else "Baseline was not supplied.",
+        ),
+        ReviewCheck(
+            name="pricing",
+            status="passed" if costs.delta_monthly is not None else "partial",
+            reason="Both revisions have comparable priced totals."
+            if costs.delta_monthly is not None
+            else "Comparable priced totals are unavailable.",
+        ),
+        ReviewCheck(
+            name="findings",
+            status="passed" if base_known else "partial",
+            reason="Rule occurrences compared." if base_known else "Only current findings were assessed.",
+        ),
+        ReviewCheck(name="preview", status="skipped", reason="No preview evidence was supplied."),
+        ReviewCheck(name="pattern", status="skipped", reason="No pattern evidence was supplied."),
+    ]
+    return checks
+
+
+def review_change(
+    base: ArchSpec | None,
+    head: ArchSpec,
+    options: ChangeReviewOptions | None = None,
+    *,
+    base_git_sha: str | None = None,
+    head_git_sha: str | None = None,
+    engine: CostEngine | None = None,
+) -> ChangeReview:
+    """Create paired evidence and leave the two source documents unchanged."""
+    options = options or ChangeReviewOptions()
+    if options.compliance is None:
+        options = ChangeReviewOptions.model_validate(
+            {
+                **options.model_dump(),
+                "compliance": head.constraints.compliance if head.constraints else [],
+            }
+        )
+    engine = engine or CostEngine()
+    catalog_digest = _catalog_hash(engine)
+    catalog_date = engine.catalog.get_catalog_refresh_date()
+    base_revision, head_revision = _revision(base, base_git_sha) if base else None, _revision(head, head_git_sha)
+    base_priced, base_cost = _price(base, options, engine) if base else (None, None)
+    head_priced, head_cost = _price(head, options, engine)
+    if _catalog_hash(engine) != catalog_digest:
+        raise RuntimeError("Pricing catalog changed during the comparison. Retry with a stable catalog.")
+    findings = compare_findings(
+        critique(base_priced, compliance=options.compliance, well_architected=options.well_architected).findings
+        if base_priced
+        else None,
+        critique(head_priced, compliance=options.compliance, well_architected=options.well_architected).findings,
+    )
+    introduced = sum(row.introduced_blocker for row in findings) if base else None
+    policy_digest = _digest(options.model_dump(include={"compliance", "well_architected", "requirements"}))
+    costs = _paired_cost(base_cost, head_cost)
+    return ChangeReview(
+        generated_at=datetime.now(UTC),
+        fingerprint=_digest(
+            [
+                base_revision.model_dump() if base_revision else None,
+                head_revision.model_dump(),
+                options.model_dump(),
+                catalog_digest,
+                catalog_date,
+                policy_digest,
+                __version__,
+                "1.0",
+            ]
+        ),
+        base=base_revision,
+        head=head_revision,
+        catalog_digest=catalog_digest,
+        catalog_date=catalog_date,
+        policy_digest=policy_digest,
+        pricing_inputs=options,
+        checks=_checks(base is not None, costs),
+        cost=costs,
+        changes=_structure(base, head) if base else [],
+        findings=findings,
+        introduced_blockers=introduced,
+        decision=_decision(options, introduced),
+    )

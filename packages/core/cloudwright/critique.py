@@ -40,6 +40,7 @@ class CritiqueFinding:
     message: str
     recommendation: str = ""
     component: str | None = None
+    rule_id: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -110,7 +111,7 @@ def critique(
     for d in result.dimensions:
         if d.score < 60:
             sev = "medium" if d.score < 40 else "low"
-            for rec in d.recommendations[:2]:
+            for (rule, subject), rec in zip(d.recommendation_rules[:2], d.recommendations[:2], strict=True):
                 findings.append(
                     CritiqueFinding(
                         severity=sev,
@@ -118,6 +119,8 @@ def critique(
                         code=f"score:{d.name.lower().replace(' ', '_')}",
                         message=f"{d.name} score {d.score:.0f}/100",
                         recommendation=rec,
+                        rule_id=f"{d.name}:{rule}",
+                        component=subject,
                     )
                 )
 

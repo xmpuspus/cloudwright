@@ -8,8 +8,9 @@ import re
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import AwareDatetime, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, ConfigDict, Field, ValidationError, model_validator
 
+from cloudwright.migration.limits import MAX_MIGRATION_ITEMS, _validate_nested_item_budget, validate_migration_size
 from cloudwright.migration.models import (
     AssetDependency,
     DiscoveryProvenance,
@@ -98,14 +99,26 @@ class InventoryReview(YamlModel):
     mappings: list[TargetMapping] = Field(default_factory=list, max_length=2000)
 
 
+class DependencyReviewRow(YamlModel):
+    id: str
+    source: str
+    target: str
+    origin: Literal["measured", "inferred"]
+    decision: Literal["confirmed", "rejected", "measured"] | None
+    source_observed: bool
+    target_observed: bool
+
+
 class InventoryIntake(YamlModel):
     snapshot_digest: str
     observed_at: AwareDatetime
     coverage: Coverage
     unobserved: list[str] = Field(default_factory=list)
+    dependencies: list[DependencyReviewRow] = Field(default_factory=list)
     dependency_reviews: dict[str, Literal["confirmed", "rejected", "measured"]] = Field(default_factory=dict)
     pending_dependencies: list[str] = Field(default_factory=list)
     unresolved_services: list[str] = Field(default_factory=list)
+    unmapped_assets: list[str] = Field(default_factory=list)
 
     def blockers(self) -> list[str]:
         warnings = []
@@ -122,6 +135,41 @@ class InventoryIntake(YamlModel):
 class InventoryDraft(YamlModel):
     intake: InventoryIntake
     project: MigrationProject | None = None
+
+
+class InventoryMigrationInput(YamlModel):
+    """Portable request shared by migration clients."""
+
+    inventory: dict
+    project: dict
+    observed_at: AwareDatetime | None = None
+    review: dict | None = None
+
+    def build(self) -> InventoryDraft:
+        validate_migration_size(self.project)
+        _validate_nested_item_budget(self.inventory, self.project, self.review)
+        try:
+            inventory = DatedInventory.model_validate(self.inventory)
+            review = InventoryReview.model_validate(self.review) if self.review is not None else None
+            project = MigrationProject.model_validate(self.project)
+        except ValidationError as exc:
+            reason = exc.errors(include_input=False, include_context=False, include_url=False)[0]["msg"]
+            raise ValueError(reason) from None
+        if len(inventory.dependencies) > MAX_MIGRATION_ITEMS:
+            raise ValueError(f"Migration inventory exceeds the {MAX_MIGRATION_ITEMS}-dependency limit.")
+        if any(len(snapshot.resources) > MAX_MIGRATION_ITEMS for snapshot in inventory.snapshots):
+            raise ValueError(f"Migration inventory snapshot exceeds the {MAX_MIGRATION_ITEMS}-resource limit.")
+        if review and len(review.mappings) > MAX_MIGRATION_ITEMS:
+            raise ValueError(f"Migration inventory review exceeds the {MAX_MIGRATION_ITEMS}-mapping limit.")
+        draft = make_migration_draft(
+            inventory,
+            project,
+            observed_at=self.observed_at,
+            review=review,
+        )
+        if draft.project is not None:
+            validate_migration_size(draft.project)
+        return draft
 
 
 def _fingerprint(payload: object) -> str:
@@ -157,7 +205,8 @@ def make_migration_draft(
     if snapshot.at < template.evidence_not_before:
         raise ValueError("Inventory snapshot predates the project's evidence window.")
 
-    normalized_time = snapshot.at.astimezone(UTC).isoformat()
+    observed_at_utc = snapshot.at.astimezone(UTC)
+    normalized_time = observed_at_utc.isoformat()
     resources = sorted(snapshot.resources, key=lambda resource: resource.id)
     edges = sorted(inventory.dependencies, key=lambda edge: edge.id)
     fingerprint = _fingerprint(
@@ -180,7 +229,7 @@ def make_migration_draft(
         raise ValueError("Distinct provider IDs map to the same portable asset ID.")
     intake = InventoryIntake(
         snapshot_digest=fingerprint,
-        observed_at=snapshot.at,
+        observed_at=observed_at_utc,
         coverage=snapshot.coverage,
         unobserved=sorted(set(snapshot.unobserved)),
     )
@@ -210,13 +259,14 @@ def make_migration_draft(
         return InventoryDraft(intake=intake)
 
     mappings = sorted(review.mappings, key=lambda mapping: mapping.source_asset_id) if review else []
+    intake.unmapped_assets = sorted(set(known.values()) - {mapping.source_asset_id for mapping in mappings})
     value = template.model_dump()
     value["estate"] = EstateSpec(
         name=template.estate.name, assets=source_assets, dependencies=dependency_edges
     ).model_dump()
     value["target"] = {**value["target"], "mappings": [mapping.model_dump() for mapping in mappings]}
     value["metadata"] = {**value["metadata"], _INTAKE_KEY: intake.as_dict()}
-    value["evidence_not_before"] = snapshot.at
+    value["evidence_not_before"] = observed_at_utc
     return InventoryDraft(intake=intake, project=MigrationProject.model_validate(value))
 
 
@@ -230,6 +280,17 @@ def _accepted_dependencies(
     accepted = []
     for edge in edges:
         decision = "measured" if edge.origin == "measured" else decisions.get(edge.id)
+        intake.dependencies.append(
+            DependencyReviewRow(
+                id=edge.id,
+                source=edge.source,
+                target=edge.target,
+                origin=edge.origin,
+                decision=decision,
+                source_observed=edge.source in known,
+                target_observed=edge.target in known,
+            )
+        )
         if decision:
             intake.dependency_reviews[edge.id] = decision
         if decision == "rejected":

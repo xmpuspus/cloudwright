@@ -7,6 +7,7 @@ import logging
 from typing import Literal, TypeVar
 
 import yaml
+from cloudwright.importer.inventory import InventoryMigrationInput
 from cloudwright.migration import (
     EvidenceEvaluator,
     EvidenceInput,
@@ -130,6 +131,20 @@ def _assess_documents(req: DocumentPlanRequest, evidence_document: MigrationDocu
 def migration_packs():
     """List installed migration domain packs."""
     return {"packs": [summary.as_dict() for summary in list_packs()]}
+
+
+@router.post("/migration/inventory")
+def migration_inventory(req: InventoryMigrationInput):
+    """Import a dated inventory with a separately reviewed mapping and dependencies."""
+    if error := check_migration_limit(req.project):
+        return error
+    try:
+        return req.build().as_dict()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        log.exception("Migration inventory import failed")
+        raise HTTPException(status_code=500, detail="Internal server error") from exc
 
 
 @router.post("/migration/plan")

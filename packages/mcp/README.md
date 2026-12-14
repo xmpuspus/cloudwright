@@ -45,6 +45,7 @@ Or add to your MCP client configuration:
 - **scan_compliance_controls**: Map findings to framework control IDs with optional OSCAL 1.1.2 output
 - **plan_infrastructure**: validates the Terraform export by default. Set `run_plan=true` to request a Terraform plan or Pulumi preview. Read the separate validation and preview states. Pulumi validate-only reports unsupported.
 - **plan_migration**: builds dependency-ordered waves, supplied-cost economics, and acceptance gates
+- **import_migration_inventory**: builds a draft project and exposes dependencies, mapping gaps, and collection coverage
 - **verify_migration**: rebuilds migration gates and checks evidence for a visible closure decision
 - **chat_create_session**: Create a persistent multi-turn design session
 - **chat_send**: Send a message to an existing session

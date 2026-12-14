@@ -1,6 +1,6 @@
 # MCP Reference
 
-Cloudwright exposes 25 tools across 10 groups through a Model Context Protocol (MCP) server. Supported clients include Claude Code, Cursor, Cline, Windsurf, GitHub Copilot, Zed, Codex CLI, Junie, Kiro, and Antigravity. Run `cloudwright integrate --harness <name>` to generate the wiring for your client. See [integrations.md](integrations.md).
+Cloudwright exposes 26 tools across 10 groups through a Model Context Protocol (MCP) server. Supported clients include Claude Code, Cursor, Cline, Windsurf, GitHub Copilot, Zed, Codex CLI, Junie, Kiro, and Antigravity. Run `cloudwright integrate --harness <name>` to generate the wiring for your client. See [integrations.md](integrations.md).
 
 Related: [Getting Started](getting-started.md) | [CLI Reference](cli-reference.md) | [Troubleshooting](troubleshooting.md) | [README](../README.md)
 
@@ -167,13 +167,14 @@ Read-only deployability check. Never applies changes.
 
 ---
 
-### migration (2 tools)
+### migration (3 tools)
 
 Read-only migration planning and evidence checks. These tools do not need an LLM or cloud credential, and they do not write infrastructure.
 
 | Tool | Description |
 |---|---|
 | `plan_migration` | Build dependency-ordered migration waves, supplied-cost economics, and acceptance gates from a `MigrationProject`. Read-only. |
+| `import_migration_inventory` | Build a draft `MigrationProject` from dated inventory, preserving discovery limits and review decisions. See [Inventory migration](inventory-migration.md). |
 | `verify_migration` | Rebuild the assessment from a `MigrationProject`, check `EvidenceInput`, and return the closure decision with every failed or missing gate. |
 
 ---

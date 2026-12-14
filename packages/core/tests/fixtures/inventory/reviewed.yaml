@@ -1,0 +1,17 @@
+inventory_digest: 6d01a084dbae5254edb8805fd70cdb12cba3412e9aa41e49ec80156038fad419
+dependencies:
+  5823bf7a9e4d0cca394d31f196259df07d4413ac50b5f45d0848a4a403d7638f: confirmed
+mappings:
+  - source_asset_id: frontend-01
+    target_asset_ids: [erp-app-target]
+    disposition: rehost
+    owner: business-systems
+    rollback: Restore the original frontend.
+  - source_asset_id: frontend-02
+    disposition: retain
+    owner: business-systems
+  - source_asset_id: db-01
+    target_asset_ids: [erp-db-target]
+    disposition: replatform
+    owner: data-team
+    rollback: Resume writes to the prior database.

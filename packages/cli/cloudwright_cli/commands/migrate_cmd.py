@@ -10,6 +10,7 @@ from typing import Annotated
 
 import typer
 import yaml
+from cloudwright.importer.inventory import InventoryMigrationInput
 from cloudwright.migration import (
     EvidenceEvaluator,
     EvidenceInput,
@@ -24,6 +25,7 @@ from cloudwright.migration.packs import list_packs
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 
 from cloudwright_cli.output import (
     emit_stream,
@@ -255,6 +257,60 @@ def packs(ctx: typer.Context) -> None:
         for summary in summaries:
             table.add_row(summary.name, summary.title, summary.version, summary.jurisdiction or "General")
         console.print(table)
+    except typer.Exit:
+        raise
+    except Exception as exc:
+        handle_error(ctx, exc)
+
+
+@migrate_app.command("inventory")
+def import_inventory(
+    ctx: typer.Context,
+    inventory_file: Annotated[Path, typer.Argument(help="Dated inventory YAML or JSON file")],
+    project_file: Annotated[Path, typer.Argument(help="Migration project used for targets and evidence scope")],
+    observed_at: Annotated[str | None, typer.Option(help="Exact snapshot timestamp with timezone")] = None,
+    review_file: Annotated[Path | None, typer.Option("--review", help="Reviewed dependencies and mappings")] = None,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Write a draft migration project YAML file")
+    ] = None,
+) -> None:
+    """Import local inventory and prepare a migration project for review."""
+    try:
+        request = InventoryMigrationInput(
+            inventory=_read_mapping(inventory_file, "dated inventory"),
+            project=_read_mapping(project_file, "migration project"),
+            observed_at=observed_at,
+            review=_read_mapping(review_file, "inventory review") if review_file else None,
+        )
+        draft = request.build()
+        if draft.project:
+            _write_yaml(ctx, draft.project, output)
+        if is_json_mode(ctx):
+            _emit_machine(ctx, draft.as_dict())
+            return
+        intake = draft.intake
+        console.print(f"Inventory at {intake.observed_at.isoformat()}: {intake.coverage}", markup=False)
+        console.print(f"Snapshot digest: {intake.snapshot_digest}", markup=False)
+        if intake.dependencies:
+            dependencies = Table(title="Inventory dependencies")
+            dependencies.add_column("Dependency")
+            dependencies.add_column("Origin")
+            dependencies.add_column("Decision")
+            dependencies.add_column("ID")
+            for row in intake.dependencies:
+                decision = row.decision or "pending"
+                if not row.source_observed or not row.target_observed:
+                    decision += " (endpoint unobserved)"
+                dependencies.add_row(Text(f"{row.source} → {row.target}"), row.origin, decision, row.id)
+            console.print(dependencies)
+        for warning in intake.blockers():
+            console.print(warning, markup=False)
+        if intake.unmapped_assets:
+            console.print("Unmapped assets: " + ", ".join(intake.unmapped_assets), markup=False)
+        if draft.project is None:
+            console.print("No observed assets are available for a project draft.")
+        elif output:
+            console.print(f"Draft project written to {output}", markup=False)
     except typer.Exit:
         raise
     except Exception as exc:

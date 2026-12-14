@@ -53,7 +53,7 @@ fixture proves the same planner works without that pack. Missing blocking eviden
 `closed: false` and makes `migrate verify` exit with code 2. Each evidence file carries the deterministic
 assessment ID, so observations from an older target or cutover plan cannot close a revised assessment.
 
-MCP clients use the same engine through `plan_migration` and `verify_migration` in the `migration` tool group.
+MCP clients use `plan_migration`, `verify_migration`, and `import_migration_inventory` in the `migration` tool group. See [Inventory migration](docs/inventory-migration.md) to draft a project from dated observations.
 
 See [Migration planning and evidence](docs/migrations.md) for the file contract, Python API, HTTP routes,
 domain-pack format, limits, and recording commands.
@@ -102,7 +102,7 @@ Copilot, Zed, Codex CLI, Junie, Kiro and Antigravity. Aider gets a CLI-pipe reci
 no MCP. Every client wants a different shape: Zed wants `context_servers`, Copilot wants `servers`, and Codex
 wants a TOML table.
 
-The server exposes 25 tools in 10 groups: design, cost, validate, analyze, export, session, review, compliance,
+The server exposes 26 tools in 10 groups: design, cost, validate, analyze, export, session, review, compliance,
 plan and migration. Full matrix in [docs/integrations.md](docs/integrations.md).
 
 ## Commands to grade, scan, compare, and plan

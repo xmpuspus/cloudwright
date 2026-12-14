@@ -91,6 +91,17 @@ def test_validated_archive_is_rendered_locally_and_never_repeats_candidate_free_
         publisher.render(checked, REPO, RUN, tuple(reversed(PAIR)))
 
 
+def test_hidden_spec_path_and_price_delta_are_checked_for_publication():
+    report = {**REPORT, "head_spec": ".cloudwright/spec.json"}
+    assert "`.cloudwright/spec.json`" in publisher.render(report, REPO, RUN, PAIR)
+    with pytest.raises(publisher.PublishError, match="spec path"):
+        publisher.render({**report, "head_spec": "../spec.json"}, REPO, RUN, PAIR)
+    for wrong in (-140.16, 140.15):
+        review = {**REPORT["review"], "cost": {**REPORT["review"]["cost"], "delta_monthly": wrong}}
+        with pytest.raises(publisher.PublishError, match="change does not match"):
+            publisher.render({**report, "review": review}, REPO, RUN, PAIR)
+
+
 @pytest.mark.parametrize(
     ("payload", "name", "mode"),
     [
@@ -169,7 +180,8 @@ def test_uses_authoritative_pull_lookup_when_the_run_lacks_associations(monkeypa
     assert publisher.resolve_pull(REPO, REPO_ID, run) == (42, PAIR)
 
 
-def test_writer_rejects_an_artifact_from_a_prior_attempt(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("report_run", "report_attempt"), [(RUN, 1), (RUN + 1, 2)])
+def test_writer_rejects_an_artifact_from_a_different_run_or_attempt(tmp_path, monkeypatch, report_run, report_attempt):
     repository = {"id": REPO_ID, "full_name": REPO}
     run = {
         "id": RUN,
@@ -190,7 +202,9 @@ def test_writer_rejects_an_artifact_from_a_prior_attempt(tmp_path, monkeypatch):
     monkeypatch.setattr(publisher, "api", lambda endpoint: run)
     monkeypatch.setattr(publisher, "resolve_pull", lambda *args: (42, PAIR))
     monkeypatch.setattr(
-        publisher, "get_review", lambda *args: {**REPORT, "source_run_id": RUN, "source_run_attempt": 1}
+        publisher,
+        "get_review",
+        lambda *args: {**REPORT, "source_run_id": report_run, "source_run_attempt": report_attempt},
     )
     with pytest.raises(publisher.PublishError, match="different run or attempt"):
         publisher.main()

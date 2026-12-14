@@ -82,3 +82,17 @@ class TestReviewChange:
         result = register_tools(review)["review_change"](head={"components": [{"id": "bad id"}]})
         assert result.isError
         assert result.structuredContent is None
+
+
+def test_pricing_failure_carries_structured_evidence(register_tools, monkeypatch):
+    from cloudwright.cost import CostEngine
+    from cloudwright_mcp.tools import review
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("price unavailable")
+
+    monkeypatch.setattr(CostEngine, "estimate", unavailable)
+    tool = register_tools(review)["review_change"]
+    result = tool(base=_flawed_spec_dict(), head=_flawed_spec_dict(), requirements=["no-introduced-blockers"])
+    assert result.isError
+    assert result.structuredContent["review"]["decision"] == "missing-evidence"

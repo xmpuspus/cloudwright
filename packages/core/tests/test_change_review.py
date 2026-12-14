@@ -144,7 +144,63 @@ def test_failed_pricing_and_missing_saved_quote_have_distinct_statuses(monkeypat
         raise RuntimeError("test pricing unavailable")
 
     monkeypatch.setattr(CostEngine, "estimate", unavailable)
-    failed = review_change(base, head)
+    failed = review_change(base, head, ChangeReviewOptions(requirements=["no-introduced-blockers"]))
+    assert failed.decision == "missing-evidence"
+    assert next(check for check in failed.checks if check.name == "pricing").status == "failed"
     assert failed.cost.head.status == "failed"
     assert failed.cost.head.reason
     assert failed.cost.delta_monthly is None
+
+
+def test_required_review_cannot_remove_declared_baseline_policy():
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+    from cloudwright.spec import Constraints
+
+    baseline = spec("with-controls").model_copy(update={"constraints": Constraints(compliance=["soc2"])})
+    proposal = spec("base").model_copy(update={"constraints": Constraints(compliance=[])})
+    result = review_change(baseline, proposal, ChangeReviewOptions(requirements=["no-introduced-blockers"]))
+    assert result.pricing_inputs.compliance == ["soc2"]
+    assert result.decision == "violated"
+    assert result.introduced_blockers == 2
+
+
+def test_review_reports_module_and_gcp_deployment_targets():
+    from cloudwright.change_review import review_change
+
+    base = ArchSpec(name="Workspace", provider="gcp", metadata={"gcp_project": "project-old", "private_note": "one"})
+    head = base.model_copy(update={"metadata": {"gcp_project": "project-new", "private_note": "two"}})
+    changes = review_change(base, head).changes
+    assert [(change.path, change.before, change.after) for change in changes] == [
+        (["metadata", "gcp_project"], "project-old", "project-new")
+    ]
+
+
+def test_sending_an_encryption_blocker_to_another_store_introduces_a_blocker():
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+
+    base = ArchSpec(
+        name="Two stores",
+        components=[
+            Component(id="store_a", label="A", provider="aws", service="s3", config={"encryption_at_rest": True}),
+            Component(id="store_b", label="B", provider="aws", service="s3", config={"encryption_at_rest": False}),
+        ],
+    )
+    head = base.model_copy(deep=True)
+    head.components[0].config["encryption_at_rest"] = False
+    head.components[1].config["encryption_at_rest"] = True
+    report = review_change(
+        base, head, ChangeReviewOptions(compliance=["soc2"], requirements=["no-introduced-blockers"])
+    )
+    assert report.decision == "violated"
+    assert any(row.introduced_blocker and row.after.component == "store_a" for row in report.findings)
+    assert any(row.disposition == "resolved" and row.before.component == "store_b" for row in report.findings)
+
+
+def test_saved_quote_summary_uses_its_currency():
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+
+    base, head = spec("base"), spec("head-saved")
+    base.cost_estimate.currency = head.cost_estimate.currency = "EUR"
+    head.cost_estimate.monthly_total = 715.75
+    report = review_change(base, head, ChangeReviewOptions(saved=True))
+    assert "+140.16 EUR/month" in report.summary_line()

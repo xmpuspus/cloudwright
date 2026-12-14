@@ -9,6 +9,7 @@ from cloudwright import ArchSpec
 from cloudwright.change_review import ChangeReviewOptions, review_change
 from cloudwright.critique import critique
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from cloudwright_web.middleware import check_api_key, check_component_limit, check_rate_limit
@@ -68,8 +69,11 @@ async def compare_revisions(req: ChangeReviewRequest, request: Request):
         report = await asyncio.to_thread(
             review_change, base, head, options, base_git_sha=req.base_sha, head_git_sha=req.head_sha
         )
-        return {"review": report.model_dump(mode="json"), "summary": report.summary_line()}
-    except ValueError as exc:
+        payload = {"review": report.model_dump(mode="json"), "summary": report.summary_line()}
+        if report.cost.pricing_failed:
+            return JSONResponse(status_code=503, content=payload)
+        return payload
+    except (ValueError, TypeError, ArithmeticError) as exc:
         raise HTTPException(status_code=400, detail="Invalid architecture revision or review options.") from exc
     except Exception:
         log.exception("Paired review failed")

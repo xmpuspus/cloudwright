@@ -58,7 +58,7 @@ class Connection(BaseModel):
     label: str = ""
     protocol: str | None = None
     port: int | None = None
-    estimated_monthly_gb: float | None = None
+    estimated_monthly_gb: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     # Interaction shape (audit finding #18). Optional for back-compat with
     # specs created before v1.4 — None means "unspecified, treat as sync".
     kind: ConnectionKind | None = None
@@ -170,6 +170,7 @@ class ValidationCheck(BaseModel):
     severity: str = "medium"
     detail: str = ""
     recommendation: str = ""
+    subjects: list[str] = Field(default_factory=list, exclude=True)
 
 
 class ValidationResult(BaseModel):

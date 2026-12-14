@@ -16,6 +16,9 @@ env:
 
 jobs:
   test:
+    permissions:
+      contents: read
+      pull-requests: read
     uses: ./.github/workflows/ci.yml
 
   release-candidate:

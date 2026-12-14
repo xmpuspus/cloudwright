@@ -98,15 +98,17 @@ def critique(
     for vr in Validator().validate(spec, compliance=frameworks or [], well_architected=well_architected):
         for ch in vr.checks:
             if not ch.passed:
-                findings.append(
-                    CritiqueFinding(
-                        severity=_norm_severity(ch.severity),
-                        source="validator",
-                        code=f"{vr.framework}:{ch.name}",
-                        message=ch.detail or ch.name,
-                        recommendation=ch.recommendation,
+                for subject in ch.subjects or [None]:
+                    findings.append(
+                        CritiqueFinding(
+                            severity=_norm_severity(ch.severity),
+                            source="validator",
+                            code=f"{vr.framework}:{ch.name}",
+                            message=ch.detail or ch.name,
+                            recommendation=ch.recommendation,
+                            component=subject,
+                        )
                     )
-                )
 
     for d in result.dimensions:
         if d.score < 60:

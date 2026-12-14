@@ -102,6 +102,10 @@ class ReviewCosts(BaseModel):
     head: ReviewPrice
     delta_monthly: float | None = None
 
+    @property
+    def pricing_failed(self) -> bool:
+        return self.head.status == "failed" or (self.base is not None and self.base.status == "failed")
+
 
 class ReviewCheck(BaseModel):
     name: str
@@ -132,7 +136,7 @@ class ChangeReview(BaseModel):
         if self.base is None:
             return "Baseline unavailable. Current analysis only."
         delta = self.cost.delta_monthly
-        price = f"{delta:+,.2f} USD/month" if delta is not None else "monthly change unknown"
+        price = f"{delta:+,.2f} {self.cost.head.currency}/month" if delta is not None else "monthly change unknown"
         return f"{len(self.changes)} changes. {price}. {self.introduced_blockers} introduced blocking findings."
 
 
@@ -206,6 +210,16 @@ def _structure(base: ArchSpec, head: ArchSpec) -> list[ChangedField]:
         [],
         base.model_dump(include=fields, mode="json"),
         head.model_dump(include=fields, mode="json"),
+    )
+    exported_metadata = {"gcp_project", "gcp_region", "modules"}
+    changes.extend(
+        _field_changes(
+            "spec",
+            "architecture",
+            ["metadata"],
+            {key: base.metadata[key] for key in exported_metadata & base.metadata.keys()},
+            {key: head.metadata[key] for key in exported_metadata & head.metadata.keys()},
+        )
     )
     for scope, before, after in (
         ("component", base.components, head.components),
@@ -346,30 +360,30 @@ def _paired_cost(base: ReviewPrice | None, head: ReviewPrice) -> ReviewCosts:
     return ReviewCosts(base=base, head=head, delta_monthly=delta)
 
 
-def _decision(options: ChangeReviewOptions, introduced: int | None) -> Decision:
+def _decision(options: ChangeReviewOptions, introduced: int | None, costs: ReviewCosts) -> Decision:
     if not options.requirements:
         return "advisory"
     if "no-introduced-blockers" in options.requirements and introduced:
         return "violated"
-    if "preview" in options.requirements or introduced is None:
+    if "preview" in options.requirements or introduced is None or costs.pricing_failed:
         return "missing-evidence"
     return "satisfied"
 
 
 def _checks(base_known: bool, costs: ReviewCosts) -> list[ReviewCheck]:
+    if costs.pricing_failed:
+        pricing = ReviewCheck(name="pricing", status="failed", reason="At least one pricing calculation failed.")
+    elif costs.delta_monthly is None:
+        pricing = ReviewCheck(name="pricing", status="partial", reason="Comparable priced totals are unavailable.")
+    else:
+        pricing = ReviewCheck(name="pricing", status="passed", reason="Both revisions have comparable priced totals.")
     checks = [
         ReviewCheck(
             name="comparison",
             status="passed" if base_known else "unavailable",
             reason="Both architecture revisions loaded." if base_known else "Baseline was not supplied.",
         ),
-        ReviewCheck(
-            name="pricing",
-            status="passed" if costs.delta_monthly is not None else "partial",
-            reason="Both revisions have comparable priced totals."
-            if costs.delta_monthly is not None
-            else "Comparable priced totals are unavailable.",
-        ),
+        pricing,
         ReviewCheck(
             name="findings",
             status="passed" if base_known else "partial",
@@ -396,7 +410,12 @@ def review_change(
         options = ChangeReviewOptions.model_validate(
             {
                 **options.model_dump(),
-                "compliance": head.constraints.compliance if head.constraints else [],
+                "compliance": [
+                    framework
+                    for revision in (base, head)
+                    if revision and revision.constraints
+                    for framework in revision.constraints.compliance
+                ],
             }
         )
     engine = engine or CostEngine()
@@ -441,5 +460,5 @@ def review_change(
         changes=_structure(base, head) if base else [],
         findings=findings,
         introduced_blockers=introduced,
-        decision=_decision(options, introduced),
+        decision=_decision(options, introduced, costs),
     )

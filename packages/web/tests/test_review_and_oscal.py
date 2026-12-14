@@ -170,3 +170,24 @@ class TestPairedReview:
         assert current.json()["review"]["cost"]["delta_monthly"] is None
         bad = client.post("/api/review/change", json={"base": {}, "head": _sample_spec()})
         assert bad.status_code == 400
+
+
+def test_paired_pricing_failure_keeps_review_evidence_and_refuses_policy(client, monkeypatch):
+    from cloudwright.cost import CostEngine
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("price unavailable")
+
+    monkeypatch.setattr(CostEngine, "estimate", unavailable)
+    response = client.post(
+        "/api/review/change",
+        json={
+            "base": _sample_spec(),
+            "head": _sample_spec(),
+            "requirements": ["no-introduced-blockers"],
+        },
+    )
+    assert response.status_code == 503
+    report = response.json()["review"]
+    assert report["decision"] == "missing-evidence"
+    assert report["cost"]["delta_monthly"] is None

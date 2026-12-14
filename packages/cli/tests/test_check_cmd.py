@@ -63,3 +63,14 @@ def test_check_invalid_files_and_options_are_json_errors(tmp_path):
         result = run_check(*args)
         assert result.returncode == 2, (args, result.stderr)
         assert json.loads(result.stdout)["error"]["code"]
+
+
+@pytest.mark.parametrize(("old", "new"), [("count: 4", "count: null"), ("port: 5432", "estimated_monthly_gb: -100")])
+def test_check_rejects_unusable_config_and_negative_transfer(tmp_path, old, new):
+    broken = tmp_path / "invalid.yaml"
+    source = (FIXTURES / "head-fresh.yaml").read_text()
+    assert old in source
+    broken.write_text(source.replace(old, new, 1))
+    result = run_check(FIXTURES / "base.yaml", broken)
+    assert result.returncode == 2
+    assert json.loads(result.stdout)["error"]["code"]

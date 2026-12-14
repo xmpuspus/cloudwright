@@ -110,11 +110,12 @@ def register(mcp: FastMCP) -> None:
                 requirements=requirements or [],
             )
             result = compare_revisions(baseline, proposal, options, base_git_sha=base_sha, head_git_sha=head_sha)
-        except ValueError:
+        except (ValueError, TypeError, ArithmeticError):
             message = "Invalid architecture revision or review options."
             return CallToolResult(content=[TextContent(type="text", text=message)], isError=True)
         summary = result.summary_line()
         return CallToolResult(
             content=[TextContent(type="text", text=summary)],
             structuredContent={"review": result.model_dump(mode="json"), "summary": summary},
+            isError=result.cost.pricing_failed,
         )

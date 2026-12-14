@@ -45,6 +45,14 @@ def check(
         baseline = ArchSpec.from_file(base)
         proposal = ArchSpec.from_file(head)
         result = review_change(baseline, proposal, options, base_git_sha=base_sha, head_git_sha=head_sha)
+    except (TypeError, ArithmeticError):
+        emit_error(
+            ctx,
+            ValueError("An architecture configuration value could not be evaluated."),
+            code="invalid_configuration",
+            exit_code=2,
+        )
+        return
     except (OSError, ValueError, yaml.YAMLError, sqlite3.Error, RuntimeError, RecursionError) as exc:
         emit_error(ctx, exc, exit_code=2)
         return
@@ -53,7 +61,7 @@ def check(
         emit_success(ctx, {"review": result.model_dump(mode="json")})
     else:
         _print_review(result)
-    if result.cost.head.status == "failed" or (result.cost.base and result.cost.base.status == "failed"):
+    if result.cost.pricing_failed:
         typer.echo("One or both pricing calculations failed.", err=True)
         raise typer.Exit(2)
     if result.decision in {"violated", "missing-evidence"}:

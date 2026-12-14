@@ -289,6 +289,7 @@ def _check_hipaa(spec: ArchSpec) -> ValidationResult:
             name="encryption_at_rest",
             category="data_protection",
             passed=len(unencrypted) == 0,
+            subjects=sorted(unencrypted),
             severity="critical",
             detail=(
                 "All data stores have encryption enabled"
@@ -414,6 +415,7 @@ def _check_pci_dss(spec: ArchSpec) -> ValidationResult:
             name="encryption",
             category="data_protection",
             passed=len(unencrypted) == 0,
+            subjects=sorted(unencrypted),
             severity="critical",
             detail=("Data stores encrypted" if not unencrypted else f"Unencrypted stores: {', '.join(unencrypted)}"),
             recommendation="Enable encryption at rest on all storage and database components.",
@@ -491,6 +493,7 @@ def _check_soc2(spec: ArchSpec) -> ValidationResult:
             name="encryption_at_rest",
             category="data_protection",
             passed=len(unencrypted) == 0,
+            subjects=sorted(unencrypted),
             severity="high",
             detail=(
                 "All data stores have encryption enabled"
@@ -703,6 +706,7 @@ def _check_fedramp(spec: ArchSpec) -> ValidationResult:
             name="fips_encryption",
             category="data_protection",
             passed=len(unencrypted) == 0,
+            subjects=sorted(unencrypted),
             severity="critical",
             detail=(
                 "All data stores have FIPS-compliant encryption"
@@ -847,6 +851,7 @@ def _check_gdpr(spec: ArchSpec) -> ValidationResult:
             name="encryption_at_rest",
             category="data_protection",
             passed=len(unencrypted) == 0,
+            subjects=sorted(unencrypted),
             severity="critical",
             detail=(
                 "All data stores encrypted at rest"

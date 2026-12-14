@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -168,13 +170,19 @@ def test_dependency_unavailable_keeps_export_useful_and_missing_policy_evidence_
 
 
 @pytest.mark.parametrize("version", ["1.74.0", "2.0.0"])
-def test_unpinned_validator_is_unavailable(base, tmp_path, version):
-    path = tmp_path / "calm"
-    path.write_text(f'#!/bin/sh\nprintf "%s\\n" "{version}"\n', encoding="utf-8")
-    path.chmod(0o700)
+def test_unpinned_validator_is_unavailable(base, monkeypatch, version):
+    path = Path(sys.executable).resolve()
+    calls = []
+
+    def fake_validator(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout=version + "\n", stderr="")
+
+    monkeypatch.setattr("cloudwright.calm.subprocess.run", fake_validator)
     result = validate(project(base).architecture, executable=path)
     assert result.schema.state == "unavailable"
     assert VALIDATOR_VERSION in result.schema.reason
+    assert calls == [[str(path), "--version"]]
 
 
 @pytest.mark.parametrize(

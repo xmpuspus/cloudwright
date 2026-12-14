@@ -1,11 +1,17 @@
 .PHONY: install test lint format build clean
 
+PYTEST ?= pytest
+PYTEST_ARGS ?= -x -q
+
 install:
 	pip install -e packages/core -e packages/cli -e packages/web -e packages/mcp
 	pip install pytest pytest-timeout pytest-cov ruff
 
 test:
-	pytest packages/core/tests/ packages/web/tests/ packages/cli/tests/ -x -q
+	$(PYTEST) packages/core/tests/ $(PYTEST_ARGS)
+	$(PYTEST) packages/web/tests/ $(PYTEST_ARGS)
+	$(PYTEST) packages/cli/tests/ $(PYTEST_ARGS)
+	$(PYTEST) packages/mcp/tests/ $(PYTEST_ARGS)
 
 test-cov:
 	pytest --cov=cloudwright --cov=cloudwright_cli --cov=backend --cov-report=term-missing

@@ -178,7 +178,6 @@ class Catalog:
             return
         conn = sqlite3.connect(str(self.db_path))
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
         try:
             yield conn
             conn.commit()
@@ -211,6 +210,8 @@ class Catalog:
 
     def _ensure_db(self):
         with self._connect() as conn:
+            if conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+                conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
             # Only auto-seed the bundled DB; explicit paths are caller-managed
             if self.db_path == _BUNDLED_DB:

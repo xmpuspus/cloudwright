@@ -160,6 +160,33 @@ def test_uses_authoritative_pull_lookup_when_the_run_lacks_associations(monkeypa
     assert publisher.resolve_pull(REPO, REPO_ID, run) == (42, PAIR)
 
 
+def test_writer_rejects_an_artifact_from_a_prior_attempt(tmp_path, monkeypatch):
+    repository = {"id": REPO_ID, "full_name": REPO}
+    run = {
+        "id": RUN,
+        "run_attempt": 2,
+        "head_sha": PAIR[1],
+        "path": publisher.WORKFLOW,
+        "event": "pull_request",
+        "status": "completed",
+        "conclusion": "failure",
+        "repository": repository,
+        "head_repository": repository,
+    }
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"action": "completed", "repository": repository, "workflow_run": run}))
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_run")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setattr(publisher, "api", lambda endpoint: run)
+    monkeypatch.setattr(publisher, "resolve_pull", lambda *args: (42, PAIR))
+    monkeypatch.setattr(
+        publisher, "get_review", lambda *args: {**REPORT, "source_run_id": RUN, "source_run_attempt": 1}
+    )
+    with pytest.raises(publisher.PublishError, match="different run or attempt"):
+        publisher.main()
+
+
 def test_delivery_rechecks_revision_and_neutralizes_stale_patch(monkeypatch):
     current = iter((pull(), pull(sha="c" * 40)))
     monkeypatch.setattr(publisher, "live_pull", lambda *args: next(current))

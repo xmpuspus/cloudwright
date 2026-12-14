@@ -385,6 +385,11 @@ def main():
     if report is None:
         print("This run did not produce the trusted comment artifact.")
         return
+    require(
+        positive_id(report.get("source_run_id")) == run_id
+        and positive_id(report.get("source_run_attempt")) == positive_id(run.get("run_attempt")),
+        "Candidate review names a different run or attempt.",
+    )
     body = render(report, repository, run_id, pair)
     if deliver(repository, number, pair, body):
         print("Published the current Cloudwright review.")

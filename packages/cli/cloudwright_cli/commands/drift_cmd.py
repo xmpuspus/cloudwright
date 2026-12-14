@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -22,7 +23,7 @@ def drift(
     spec_file: Annotated[str, typer.Argument(help="Path to the design ArchSpec YAML")],
     infra_file: Annotated[str, typer.Argument(help="Path to Terraform .tfstate or CloudFormation template")],
     fmt: Annotated[
-        str, typer.Option("--format", "-f", help="Infrastructure format: auto, terraform, cloudformation")
+        str, typer.Option("--format", "-f", help="Format: inventory, terraform-state, terraform, cloudformation, auto")
     ] = "auto",
     remediate: Annotated[
         bool,
@@ -35,6 +36,8 @@ def drift(
         bool,
         typer.Option("--run-plan", help="With --remediate: attempt a real terraform plan (needs credentials)."),
     ] = False,
+    observed_at: Annotated[str | None, typer.Option(help="Select or supply an RFC 3339 observation time.")] = None,
+    max_age_hours: Annotated[int | None, typer.Option(min=0, help="Maximum age for a current observation.")] = None,
 ) -> None:
     """Compare design spec against deployed infrastructure to detect drift."""
     try:
@@ -47,6 +50,12 @@ def drift(
             err_console.print(f"[red]Error:[/red] Infrastructure file not found: {infra_file}")
             raise typer.Exit(1)
 
+        if fmt in {"inventory", "terraform-state"} or (fmt == "auto" and observed_at is not None):
+            if run_plan:
+                raise ValueError("Inventory drift can produce a local remediation summary without requesting a plan.")
+            _run_inventory_drift(ctx, spec_file, infra_file, fmt, observed_at, max_age_hours, remediate)
+            return
+
         with console.status("Detecting drift..."):
             report = detect_drift(spec_file, infra_file, infra_format=fmt)
 
@@ -56,6 +65,7 @@ def drift(
 
         if is_json_mode(ctx):
             result = {
+                "evidence_kind": "imported-design-projection",
                 "drift_score": report.drift_score,
                 "drifted_components": report.drifted_components,
                 "extra_components": report.extra_components,
@@ -109,6 +119,61 @@ def drift(
         raise
     except Exception as e:
         handle_error(ctx, e)
+
+
+def _run_inventory_drift(
+    ctx: typer.Context,
+    spec_file: str,
+    infra_file: str,
+    fmt: str,
+    observed_at: str | None,
+    max_age_hours: int | None,
+    remediate: bool,
+) -> None:
+    from cloudwright.importer.inventory import DatedInventory
+    from cloudwright.importer.terraform_state import TerraformStateImporter
+    from cloudwright.inventory_drift import compare_inventory
+    from cloudwright.spec import ArchSpec
+
+    approved = ArchSpec.from_file(Path(spec_file))
+    when = datetime.fromisoformat(observed_at) if observed_at else None
+    if fmt == "terraform-state" or (fmt == "auto" and Path(infra_file).suffix == ".tfstate"):
+        if when is None:
+            raise ValueError("Reading Terraform state as an observation requires --observed-at.")
+        source = TerraformStateImporter().read_observation(
+            infra_file, observed_at=when, provider=approved.provider, region=approved.region
+        )
+    else:
+        source = DatedInventory.model_validate_json(Path(infra_file).read_bytes())
+    report = compare_inventory(
+        source,
+        approved=approved,
+        observed_at=when,
+        max_age=timedelta(hours=max_age_hours) if max_age_hours is not None else None,
+    )
+    preview = None
+    if remediate:
+        preview = {
+            "mode": "preview",
+            "status": "ready" if report.complete else "incomplete-evidence",
+            "resources_with_verified_drift": [
+                row.identity for row in report.resources if row.status in {"changed", "missing", "extra"}
+            ],
+        }
+    if is_json_mode(ctx):
+        emit_success(
+            ctx, {"drift": report.model_dump(mode="json") | {"complete": report.complete}, "remediation": preview}
+        )
+        return
+    print(f"Inventory observed {report.observed_at.isoformat()} in {report.provider}/{report.region}")
+    print(f"Coverage: {report.coverage}. Evidence {'complete' if report.complete else 'incomplete'}.")
+    for row in report.resources:
+        print(f"{row.identity} ({row.service}): {row.status}")
+        for field in row.attributes:
+            found = str(field.observed) if field.known else "unobserved"
+            print(f"  {field.attribute}: approved {field.approved}, observed {found}")
+    if preview is not None:
+        print(f"Remediation preview: {preview['status']}")
 
 
 def _run_remediate(ctx: typer.Context, report: Any, *, run_plan: bool) -> None:

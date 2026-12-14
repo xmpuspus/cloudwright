@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
+from cloudwright.spec import ArchSpec, Component
 from cloudwright_cli.main import app
 from typer.testing import CliRunner
 
@@ -26,3 +28,47 @@ def test_drift_help():
     result = runner.invoke(app, ["drift", "--help"])
     assert result.exit_code == 0
     assert "drift" in result.output.lower() or "infrastructure" in result.output.lower()
+
+
+def test_inventory_drift_shows_partial_coverage_and_zero_values(tmp_path):
+    fixture = Path(__file__).parents[2] / "core/tests/fixtures/dated-inventory.json"
+    inventory = json.loads(fixture.read_text())
+    design = ArchSpec(
+        name="Approved architecture",
+        provider="aws",
+        region="us-east-1",
+        components=[
+            Component(
+                id=row["id"],
+                service=row["service"],
+                provider="aws",
+                label=row["id"],
+                config={key: value for key, value in row.items() if key not in {"id", "service"}},
+            )
+            for row in inventory["approved"]
+        ],
+    )
+    path = tmp_path / "approved.yaml"
+    path.write_text(design.to_yaml())
+    result = runner.invoke(
+        app,
+        [
+            "--json",
+            "drift",
+            str(path),
+            str(fixture),
+            "--format",
+            "inventory",
+            "--observed-at",
+            inventory["snapshots"][1]["at"],
+            "--remediate",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    comparison = json.loads(result.stdout)["data"]
+    assert comparison["drift"]["coverage"] == "partial"
+    assert not comparison["drift"]["complete"]
+    rows = {resource["identity"]: resource for resource in comparison["drift"]["resources"]}
+    assert rows["frontend-01"]["attributes"][0]["observed"] == 0
+    assert rows["db-01"]["attributes"][0]["observed"] is False
+    assert comparison["remediation"]["mode"] == "preview"

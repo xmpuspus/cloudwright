@@ -243,14 +243,17 @@ class Architect:
             }
         ]
         stage2_start = time.perf_counter()
+        projection_system = DESIGN_PROJECTION_SYSTEM + _build_constraint_prompt(
+            constraints or Constraints(), provider=provider
+        )
         try:
-            text, stage2_usage = self.llm.generate_fast(stage2_messages, DESIGN_PROJECTION_SYSTEM, max_tokens=10000)
+            text, stage2_usage = self.llm.generate_fast(stage2_messages, projection_system, max_tokens=10000)
             data = _extract_json(text)
         except (ValueError, json.JSONDecodeError) as first_err:
             log.warning("Stage 2 projection failed: %s — retrying with explicit JSON-only nudge", first_err)
             stage2_messages.append({"role": "assistant", "content": "Let me output only JSON."})
             stage2_messages.append({"role": "user", "content": "Output ONLY the JSON object. No prose. Start with {."})
-            text, stage2_usage = self.llm.generate_fast(stage2_messages, DESIGN_PROJECTION_SYSTEM, max_tokens=10000)
+            text, stage2_usage = self.llm.generate_fast(stage2_messages, projection_system, max_tokens=10000)
             data = _extract_json(text)
         stage2_enriched = self._enrich_usage(stage2_usage, stage2_start)
 
@@ -363,16 +366,24 @@ class Architect:
             "current setup",
         }
         migrate_keywords = {"migrate", "migrating", "re-architect", "modernize", "move to", "transition to"}
-        compare_phrases = {"compare", "comparing", "versus", "cost comparison", "vs", "tco"}
+        compare_targets = (
+            r"\b(?:architectures?|deployments?|providers?|clouds?|aws|gcp|azure|databricks|hosting costs?)\b"
+        )
 
         def has_intent(phrases: set[str]) -> bool:
             return any(re.search(rf"\b{re.escape(phrase)}\b", desc_lower) for phrase in phrases)
 
         if has_intent(import_keywords):
             return IMPORT_SYSTEM
-        if has_intent(migrate_keywords):
+        if has_intent(migrate_keywords) or re.search(r"\bmigration\b.{0,100}\b(?:to|from)\b", desc_lower):
             return MIGRATION_SYSTEM
-        if has_intent(compare_phrases):
+        comparison = re.search(r"\b(?:compare|comparing|versus|vs)\b", desc_lower)
+        if comparison and (
+            not desc_lower[: comparison.start()].strip()
+            or (re.search(compare_targets, desc_lower) and re.search(compare_targets, desc_lower[comparison.end() :]))
+        ):
+            return COMPARISON_SYSTEM
+        if re.search(r"^\s*(?:cost comparison|tco)\b", desc_lower):
             return COMPARISON_SYSTEM
         return DESIGN_SYSTEM
 

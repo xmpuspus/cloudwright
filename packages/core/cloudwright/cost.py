@@ -463,6 +463,9 @@ class CostEngine:
         spec: ArchSpec,
         providers: list[str],
         workload_profile: str | None = None,
+        *,
+        pricing_tier: str = "on_demand",
+        require_known: bool = False,
     ) -> list[Alternative]:
         """Price the architecture across multiple cloud providers."""
         alternatives: list[Alternative] = []
@@ -499,7 +502,9 @@ class CostEngine:
                     "components": mapped_components,
                 }
             )
-            alt_estimate = self.estimate(alt_spec, workload_profile=workload_profile)
+            alt_estimate = self.estimate(
+                alt_spec, pricing_tier=pricing_tier, workload_profile=workload_profile, require_known=require_known
+            )
 
             alternatives.append(
                 Alternative(

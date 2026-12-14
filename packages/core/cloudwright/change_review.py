@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import sqlite3
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
@@ -351,6 +352,8 @@ def _price(spec: ArchSpec, options: ChangeReviewOptions, engine: CostEngine | No
         return _failed_price(spec, "Pricing inputs could not be evaluated.")
     if estimate is None:
         return spec, ReviewPrice(status="missing", region=region, reason="No saved quote in this revision.")
+    if not math.isfinite(estimate.monthly_total) or not math.isfinite(estimate.data_transfer_monthly):
+        return _failed_price(spec, "The priced total is outside the supported range.")
     return spec.model_copy(update={"cost_estimate": estimate}), _price_details(estimate, options.saved)
 
 
@@ -375,10 +378,22 @@ def _omitted_edges(spec: ArchSpec, price: ReviewPrice) -> Counter | None:
     omitted = price.omitted_transfer_connections
     if any(index < 0 or index >= len(spec.connections) for index in omitted):
         return None
-    return Counter(
-        _canonical(spec.connections[index].model_dump(mode="json", exclude={"estimated_monthly_gb", "label"}))
-        for index in omitted
-    )
+    components = {component.id: component for component in spec.components}
+    exposure: Counter = Counter()
+    for index in omitted:
+        connection = spec.connections[index]
+        source = components.get(connection.source)
+        target = components.get(connection.target)
+        if source is None or target is None:
+            return None
+        terms = (
+            source.provider or spec.provider,
+            source.service,
+            target.provider,
+            _canonical(connection.model_dump(mode="json", exclude={"estimated_monthly_gb", "label"})),
+        )
+        exposure[terms] += 1
+    return exposure
 
 
 def _paired_cost(

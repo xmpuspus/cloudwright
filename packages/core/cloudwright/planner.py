@@ -213,6 +213,10 @@ def _diagnostic(name: str, output: str, seconds: float, *, provider_mirror: bool
         return PlanStep(
             "blocked", f"{name} requires input variables. See the tool output.", "missing_variables", seconds
         )
+    if _INVALID_CONFIG_RE.search(output):
+        return PlanStep(
+            "failed", f"{name} failed: generated configuration is invalid.", "invalid_configuration", seconds
+        )
     if _CREDENTIALS_RE.search(output):
         return PlanStep("blocked", f"{name} needs valid provider credentials or permissions.", "credentials", seconds)
     if _NETWORK_RE.search(output):
@@ -220,10 +224,6 @@ def _diagnostic(name: str, output: str, seconds: float, *, provider_mirror: bool
     if _PROVIDER_SCHEMA_RE.search(output):
         return PlanStep(
             "unavailable", f"{name} could not load the provider schemas.", "provider_schema_unavailable", seconds
-        )
-    if _INVALID_CONFIG_RE.search(output):
-        return PlanStep(
-            "failed", f"{name} failed: generated configuration is invalid.", "invalid_configuration", seconds
         )
     if provider_mirror:
         providers = ", ".join(sorted(set(_PROVIDER_RE.findall(output))))

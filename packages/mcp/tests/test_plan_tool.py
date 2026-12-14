@@ -27,6 +27,18 @@ def _spec_dict() -> dict:
 
 
 class TestPlanInfrastructure:
+    @pytest.mark.parametrize("run_plan", [True, False])
+    def test_module_declarations_stop_before_export(self, register_tools, run_plan):
+        import cloudwright_mcp.tools.plan as mod
+
+        spec = _spec_dict()
+        spec["metadata"] = {"modules": {"instances": {"fixture": {}}}}
+        with mock.patch("cloudwright.planner._terraform_binary") as executable:
+            result = register_tools(mod)["plan_infrastructure"](spec_json=spec, run_plan=run_plan)
+
+        executable.assert_not_called()
+        assert result == {"error": "Terraform module declarations require planning from a trusted local file."}
+
     @pytest.mark.parametrize("seconds", [0, -1, 181, 86_400])
     def test_timeout_is_bounded_before_calling_the_planner(self, register_tools, seconds):
         import cloudwright_mcp.tools.plan as mod

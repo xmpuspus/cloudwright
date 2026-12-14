@@ -140,6 +140,8 @@ def _subprocess_env() -> dict[str, str]:
     only credential-shaped keys are merged from a project ``.env``.
     """
     env = {k: v for k, v in os.environ.items() if k not in _APP_SECRET_KEYS}
+    if env.get("PYTHON_DOTENV_DISABLED") == "1":
+        return env
     for base in (Path.cwd(), Path(__file__).resolve().parents[3]):
         dotenv = base / ".env"
         if dotenv.is_file():
@@ -296,6 +298,31 @@ def _terraform_init_args(tmp: str, env: dict[str, str]) -> list[str]:
     return args
 
 
+def _terraform_json_summary(output: str) -> tuple[dict[str, int] | None, bool]:
+    """Read counts from the Terraform machine UI without exposing its other data."""
+    machine_output = False
+    for line in output.splitlines():
+        if not line.lstrip().startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("@module") == "terraform.ui" or (event.get("type") == "version" and "ui" in event):
+            machine_output = True
+        if event.get("type") != "change_summary":
+            continue
+        machine_output = True
+        changes = event.get("changes")
+        if isinstance(changes, dict) and changes.get("operation") == "plan":
+            counts = {
+                key: changes.get(field) for key, field in (("add", "add"), ("change", "change"), ("destroy", "remove"))
+            }
+            if all(type(count) is int and count >= 0 for count in counts.values()):
+                return counts, True
+    return None, machine_output
+
+
 def plan_terraform(
     spec: ArchSpec,
     *,
@@ -373,16 +400,21 @@ def plan_terraform(
             env,
             accepted_codes=(0, 2),
         )
+        json_summary, machine_output = _terraform_json_summary(output)
         summary = None
         if preview.status == "passed":
-            if match := _PLAN_RE.search(output):
+            if machine_output:
+                summary = json_summary
+            elif match := _PLAN_RE.search(output):
                 summary = dict(zip(("add", "change", "destroy"), map(int, match.groups()), strict=True))
             elif _NO_RESOURCE_CHANGES_RE.search(output):
                 summary = {"add": 0, "change": 0, "destroy": 0}
-            else:
+            if summary is None:
                 preview = PlanStep(
                     "failed", "Terraform plan returned no recognizable result.", "invalid_output", preview.seconds
                 )
+        if machine_output:
+            output = preview.message
         return _result(
             tool, validation, preview, run_plan=run_plan, initialization=initialization, summary=summary, output=output
         )
@@ -477,10 +509,21 @@ def plan_pulumi(
         return _result(tool, validation, preview, run_plan=True, initialization=initialization, output=output)
 
 
-def plan(spec: ArchSpec, target: str = "terraform", *, run_plan: bool = True, timeout: int = 180) -> PlanResult:
+def plan(
+    spec: ArchSpec,
+    target: str = "terraform",
+    *,
+    run_plan: bool = True,
+    timeout: int = 180,
+    allow_terraform_modules: bool = True,
+) -> PlanResult:
     """Dispatch to the right planner for the given target."""
     target = target.lower().strip()
     if target in ("terraform", "tf"):
+        if not allow_terraform_modules:
+            modules = spec.metadata.get("modules")
+            if isinstance(modules, dict) and modules.get("instances"):
+                raise ValueError("Terraform module declarations require planning from a trusted local file.")
         return plan_terraform(spec, run_plan=run_plan, timeout=timeout)
     if target in ("pulumi-python", "pulumi-py", "pulumi"):
         return plan_pulumi(spec, language="python", run_plan=run_plan, timeout=timeout)

@@ -44,10 +44,25 @@ def _isolate_planner_configuration(monkeypatch):
         monkeypatch.delenv(variable, raising=False)
 
 
+def test_disable_dotenv_keeps_project_credentials_out_of_tool_environment(monkeypatch, tmp_path):
+    (tmp_path / ".env").write_text("TF_VAR_fixture=local-test-value\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    monkeypatch.delenv("TF_VAR_fixture", raising=False)
+    assert "TF_VAR_fixture" not in planner._subprocess_env()
+
+
 class TestDispatch:
     def test_unknown_target_raises(self):
         with pytest.raises(ValueError, match="Unknown plan target"):
             plan(_spec(), target="bogus")
+
+    def test_local_plan_still_dispatches_specs_with_module_metadata(self):
+        spec = _spec()
+        spec.metadata["modules"] = {"instances": {"fixture": {}}}
+        with mock.patch("cloudwright.planner.plan_terraform") as run:
+            plan(spec, run_plan=False)
+        run.assert_called_once_with(spec, run_plan=False, timeout=180)
 
     def test_pulumi_missing_binary_graceful(self):
         with mock.patch("cloudwright.planner.shutil.which", return_value=None):
@@ -334,20 +349,40 @@ def _inject_terraform_fixture(monkeypatch, tmp_path, fixture):
 
 @pytest.mark.skipif(shutil.which("terraform") is None, reason="terraform not installed")
 class TestTerraformIntegration:
+    @pytest.mark.skipif(
+        not (os.environ.get("CLOUDWRIGHT_TEST_TF_EXPORT_MIRROR") and os.environ.get("CLOUDWRIGHT_TEST_TF_EXPORT_LOCK")),
+        reason="set both CLOUDWRIGHT_TEST_TF_EXPORT_MIRROR and CLOUDWRIGHT_TEST_TF_EXPORT_LOCK for offline export validation",
+    )
     def test_real_validate_passes_on_exported_spec(self, monkeypatch):
-        # Real terraform init+validate against the actual exported artifact.
         monkeypatch.setattr(planner, "_terraform_binary", lambda: (shutil.which("terraform"), "terraform"))
+        monkeypatch.setattr(
+            planner,
+            "_subprocess_env",
+            lambda: {
+                "PATH": os.defpath,
+                "CHECKPOINT_DISABLE": "1",
+                "TF_IN_AUTOMATION": "1",
+                "AWS_EC2_METADATA_DISABLED": "true",
+                "CLOUDWRIGHT_TF_MIRROR": os.environ["CLOUDWRIGHT_TEST_TF_EXPORT_MIRROR"],
+                "CLOUDWRIGHT_TF_LOCK_FILE": os.environ["CLOUDWRIGHT_TEST_TF_EXPORT_LOCK"],
+            },
+        )
         r = plan_terraform(_spec(), run_plan=False, timeout=180)
         assert r.available is True
         assert r.validated is True, r.output_tail
         assert r.ok is True
 
-    def test_real_builtin_resource_preview(self, monkeypatch, tmp_path):
-        _inject_terraform_fixture(monkeypatch, tmp_path, "built-in")
+    @pytest.mark.parametrize("machine_output", [False, True])
+    def test_real_builtin_resource_preview(self, monkeypatch, tmp_path, machine_output):
+        _, env = _inject_terraform_fixture(monkeypatch, tmp_path, "built-in")
+        if machine_output:
+            env["TF_CLI_ARGS_plan"] = "-json"
         result = plan(_spec(), timeout=30)
         assert result.ok and result.validated and result.plan_ran, result.output_tail
         assert result.summary == {"add": 1, "change": 0, "destroy": 0}
         assert all(step.seconds >= 0 for step in (result.initialization, result.validation, result.preview))
+        if machine_output:
+            assert result.output_tail == "terraform plan succeeded."
 
     @pytest.mark.skipif(not os.environ.get("CLOUDWRIGHT_TEST_TF_MIRROR"), reason="set up the pinned provider mirror")
     def test_cold_and_mirrored_initialization(self, monkeypatch, tmp_path):

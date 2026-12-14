@@ -10,7 +10,7 @@ from cloudwright.catalog import _PRICING_MULTIPLIERS, Catalog
 from cloudwright.catalog.formula import PRICING_FORMULAS, default_managed_price, has_managed_fallback
 from cloudwright.providers import get_equivalent
 from cloudwright.registry import ServiceRegistry, get_registry
-from cloudwright.spec import Alternative, ArchSpec, Component, ComponentCost, CostEstimate
+from cloudwright.spec import CALM_UNMAPPED_SERVICE, Alternative, ArchSpec, Component, ComponentCost, CostEstimate
 
 log = logging.getLogger(__name__)
 
@@ -336,8 +336,12 @@ class CostEngine:
         unpriced_components: list[str] = []
         region = spec.region or "us-east-1"
         rmult = _region_multiplier(region)
+        require_known = require_known or "calm_import" in spec.metadata
 
         for comp in spec.components:
+            if comp.service == CALM_UNMAPPED_SERVICE:
+                unpriced_components.append(comp.id)
+                continue
             effective = _apply_profile(comp, workload_profile) if workload_profile else comp
             monthly, confidence, is_estimated = self._price_component_with_meta(
                 effective, spec.provider, region, pricing_tier, rmult, require_known=require_known
@@ -628,6 +632,11 @@ class CostEngine:
         omitted = []
         defaulted = []
         for index, conn in enumerate(spec.connections):
+            source = component_map.get(conn.source)
+            target = component_map.get(conn.target)
+            if any(comp and comp.service == CALM_UNMAPPED_SERVICE for comp in (source, target)):
+                omitted.append(index)
+                continue
             gb = conn.estimated_monthly_gb
             if gb is None:
                 if not profile_default_gb:
@@ -637,10 +646,8 @@ class CostEngine:
                 defaulted.append(index)
             if gb == 0:
                 continue
-            source = component_map.get(conn.source)
             if not source:
                 continue
-            target = component_map.get(conn.target)
 
             src_provider = source.provider or spec.provider
             tgt_provider = target.provider if target else src_provider

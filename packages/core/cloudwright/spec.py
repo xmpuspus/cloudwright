@@ -33,6 +33,7 @@ class Constraints(BaseModel):
 
 
 _ID_PATTERN = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_-]*$")
+CALM_UNMAPPED_SERVICE = "calm_unmapped"
 
 
 class Component(BaseModel):

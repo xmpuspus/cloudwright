@@ -97,6 +97,24 @@ def validate_export_config(config: dict, path: str = "") -> None:
 def export_spec(spec: ArchSpec, fmt: str, output: str | None = None, output_dir: str | None = None) -> str:
     """Export an ArchSpec to the given format. Returns the rendered string."""
     fmt = fmt.lower().strip()
+    if fmt in {
+        "terraform",
+        "opentofu",
+        "tofu",
+        "pulumi-ts",
+        "pulumi-typescript",
+        "pulumi-python",
+        "pulumi-py",
+        "cloudformation",
+        "cfn",
+    }:
+        from cloudwright.spec import CALM_UNMAPPED_SERVICE
+
+        unmapped = [comp.id for comp in spec.components if comp.service == CALM_UNMAPPED_SERVICE]
+        if unmapped:
+            raise ValueError(f"CALM nodes without deployment mappings cannot export to IaC: {', '.join(unmapped)}")
+        if "calm_import" in spec.metadata and not spec.components:
+            raise ValueError("CALM architecture has no mapped deployment components to export to IaC")
 
     if fmt == "calm":
         from cloudwright.exporter.calm import project

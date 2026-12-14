@@ -1,0 +1,35 @@
+{
+  "profile": "cloudwright-example-v1",
+  "scope": "illustrative target architecture, independent of observed infrastructure",
+  "provider": "aws",
+  "region": "us-east-1",
+  "nodes": {
+    "conference-website": {
+      "role": "external actor"
+    },
+    "load-balancer": {
+      "service": "alb"
+    },
+    "attendees": {
+      "service": "ec2",
+      "config": {
+        "instance_type": "m5.large",
+        "count": 2
+      }
+    },
+    "attendees-store": {
+      "service": "rds",
+      "config": {
+        "instance_class": "db.r5.large",
+        "engine": "postgres",
+        "multi_az": true,
+        "storage_gb": 100,
+        "encryption": true
+      }
+    },
+    "k8s-cluster": {
+      "role": "logical boundary",
+      "cost_coverage": "not priced"
+    }
+  }
+}

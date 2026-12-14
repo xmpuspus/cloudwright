@@ -38,7 +38,7 @@ Or add to your MCP client configuration:
 - **design**: Generate cloud architecture from natural language
 - **cost**: Estimate monthly infrastructure costs
 - **validate**: Check compliance against HIPAA, PCI-DSS, SOC 2, FedRAMP, GDPR
-- **export**: Export to Terraform, CloudFormation, Mermaid, D2, C4, SBOM
+- **export**: Export to Terraform, CloudFormation, Mermaid, D2, C4, SBOM, or import a FINOS CALM architecture with a mapping report and recoverable input
 - **compare**: Compare architectures across cloud providers
 - **review_architecture**: free, offline scorer + linter + validator critique (no LLM)
 - **review_change**: compares baseline and proposed ArchSpecs with current prices, field changes and paired findings

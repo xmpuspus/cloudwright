@@ -9,6 +9,7 @@ import yaml
 from cloudwright import ArchSpec
 from cloudwright.calm_review import CalmReviewInputs
 from cloudwright.change_review import ChangeReviewOptions
+from cloudwright.importer.calm import import_calm
 
 from cloudwright_cli.output import emit_error, is_json_mode, should_stream
 
@@ -40,6 +41,9 @@ def tui(
     calm_pattern: Annotated[Path | None, typer.Option(help="Trusted CALM pattern file to evaluate")] = None,
     calm_sha256: Annotated[str | None, typer.Option(help="Independently approved pattern SHA-256")] = None,
     calm_map: Annotated[Path | None, typer.Option(help="Versioned CALM relationship map")] = None,
+    import_calm_file: Annotated[bool, typer.Option("--import-calm", help="Open a FINOS CALM input")] = False,
+    mapping: Annotated[Path | None, typer.Option(help="CALM deployment and SKU mapping JSON")] = None,
+    schema_map: Annotated[Path | None, typer.Option(help="Local CALM schema URI map")] = None,
 ) -> None:
     """Review and edit an architecture in an interactive terminal."""
     if is_json_mode(ctx) or should_stream(ctx) or not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -51,7 +55,17 @@ def tui(
             exit_code=2,
         )
 
-    current = _load(ctx, spec, "Current architecture")
+    imported = None
+    if import_calm_file:
+        try:
+            imported = import_calm(spec, mapping=mapping, schema_map=schema_map)
+        except (OSError, ValueError, TypeError) as exc:
+            emit_error(ctx, exc, code="invalid_calm_import", exit_code=2)
+            return
+    elif mapping is not None or schema_map is not None:
+        emit_error(ctx, ValueError("Mapping and schema-map options require --import-calm."), exit_code=2)
+        return
+    current = imported.spec if imported is not None else _load(ctx, spec, "Current architecture")
     baseline = _load(ctx, base, "Baseline") if base is not None else None
     try:
         options = ChangeReviewOptions(
@@ -95,6 +109,7 @@ def tui(
         no_color=no_color,
         chat_enabled=not (ctx.obj and ctx.obj.get("dry_run")),
         calm_inputs=calm_inputs,
+        calm_import=imported,
     )
     terminal.run()
     if options.requirements and (

@@ -131,9 +131,13 @@ jobs:
           python -m pytest packages/cli/tests/test_check_cmd.py -x -q -k calm
           python -m pytest packages/web/tests/test_review_and_oscal.py -x -q -k calm
           python -m pytest packages/mcp/tests/test_review_tool.py -x -q -k calm
+          python -m pytest packages/core/tests/test_calm_import.py -x -q
+          python -m pytest packages/web/tests/test_calm_import_api.py -x -q
+          python -m pytest packages/mcp/tests/test_calm_import_tool.py -x -q
       - name: Inspect the real CALM policy result and relationship in Chromium
         env:
           CLOUDWRIGHT_BROWSER_CALM_POLICY: "1"
+          CLOUDWRIGHT_CALM_IMPORT_SCHEMA_MAP: ${{ github.workspace }}/packages/core/tests/fixtures/calm-import/mapping.json
           CLOUDWRIGHT_BROWSER_OUTPUT: ${{ runner.temp }}/calm-browser-evidence
           CLOUDWRIGHT_TEST_URL: http://127.0.0.1:18765
           CLOUDWRIGHT_TRUST_PROXY: "1"
@@ -150,7 +154,7 @@ jobs:
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
           curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-connrefused "$CLOUDWRIGHT_TEST_URL/api/health/live"
-          npm run test:e2e --prefix "$frontend" -- tests/calm.spec.ts
+          npm run test:e2e --prefix "$frontend" -- tests/calm.spec.ts tests/calm-import.spec.ts
       - name: Upload CALM browser evidence
         if: always()
         uses: actions/upload-artifact@v4

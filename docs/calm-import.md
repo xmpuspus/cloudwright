@@ -48,3 +48,19 @@ provides authored values for the URL, hostname, ports and image references. The
 local URI map resolves the workshop pattern's canonical URI and the alternate Hub
 lookup without contacting the Hub. The upstream workshop architecture is
 [FINOS Conference Signup 1.0.0](https://hub.calm.finos.org/api/calm/namespaces/workshop/architectures/1/versions/1.0.0).
+
+In the browser, open **Spec → Import CALM architecture**, select a local CALM
+document and optional deployment mapping, and import it. The resulting report
+offers the original, the mapping report, and the mapped projection as downloads.
+Open either projection explicitly to review and export it.
+
+For a terminal session, run `cloudwright tui --import-calm "$CALM/signup.filled.json"
+--schema-map "$CALM/mapping.json" --mapping "$CALM/sku-map.json"` and press **9**
+to inspect source node and relationship mappings.
+
+The HTTP `POST /api/spec/import-calm` endpoint and MCP `import_calm_architecture`
+tool accept `original_base64`, an optional display `filename`, an optional
+deployment `mapping` object, and optional `node_ids` and `relationship_ids`.
+Both return `spec`, `report`, `supported_projection`, and the original bytes
+as `original_base64`. For HTTP and MCP, an operator supplies
+`CLOUDWRIGHT_CALM_IMPORT_SCHEMA_MAP` as a local path to the approved URI map.

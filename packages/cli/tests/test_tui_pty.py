@@ -266,3 +266,29 @@ def test_missing_current_and_baseline_fail_at_entry_point(tmp_path):
             assert terminal.wait_for_exit() == 2
         finally:
             terminal.close()
+
+
+def test_calm_import_view_shows_retained_deployment_relationship():
+    fixtures = EXAMPLES.parents[0].parent / "packages/core/tests/fixtures/calm-import"
+    terminal = TerminalRun(
+        [
+            "--import-calm",
+            str(fixtures / "signup.filled.json"),
+            "--schema-map",
+            str(fixtures / "mapping.json"),
+            "--mapping",
+            str(fixtures / "sku-map.json"),
+            "--no-color",
+        ],
+        120,
+    )
+    try:
+        terminal.expect("9 CALM import")
+        report = terminal.send(b"9")
+        terminal.expect("5 source nodes · 4 source relationships", after=report)
+        terminal.expect("deployed-in-k8s-cluster · deployed-in", after=report)
+        terminal.send(b"q")
+        assert terminal.wait_for_exit() in (0, 1)
+        terminal.record("calm-import-deployment")
+    finally:
+        terminal.close()

@@ -8,6 +8,30 @@ from pydantic import Field
 
 def register(mcp: FastMCP) -> None:
     @mcp.tool()
+    def import_calm_architecture(
+        original_base64: Annotated[str, Field(description="Exact original CALM JSON bytes in base64.")],
+        filename: str = "architecture.json",
+        mapping: Annotated[dict | None, Field(description="Explicit deployment and SKU mapping.")] = None,
+        node_ids: list[str] | None = None,
+        relationship_ids: list[str] | None = None,
+    ) -> dict:
+        """Map selected CALM nodes and relationships locally and return original bytes and loss evidence."""
+        from cloudwright.importer.calm import import_calm_artifacts
+
+        try:
+            return import_calm_artifacts(
+                original_base64,
+                filename=filename,
+                mapping=mapping,
+                node_ids=node_ids,
+                relationship_ids=relationship_ids,
+            )
+        except OSError:
+            return {"error": "The local CALM schema map could not be read."}
+        except (ValueError, TypeError, RecursionError) as exc:
+            return {"error": str(exc)}
+
+    @mcp.tool()
     def export_architecture(
         spec_json: Annotated[
             dict,

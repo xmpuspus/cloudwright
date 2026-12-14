@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+from base64 import b64decode, b64encode
 from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
@@ -82,17 +84,21 @@ def _finite_number(raw: str) -> float:
 def _read(path: Path) -> tuple[bytes, dict]:
     with path.open("rb") as stream:
         raw = stream.read(_MAX_BYTES + 1)
+    return raw, _decode(raw, path.name)
+
+
+def _decode(raw: bytes, name: str) -> dict:
     if len(raw) > _MAX_BYTES:
-        raise ValueError(f"{path.name} exceeds the 8 MiB CALM input limit")
+        raise ValueError(f"{name} exceeds the 8 MiB CALM input limit")
     try:
         value = json.loads(
             raw, object_pairs_hook=_unique_object, parse_float=_finite_number, parse_constant=_finite_number
         )
     except (UnicodeError, ValueError, RecursionError) as exc:
-        raise ValueError(f"Invalid CALM JSON in {path.name}: {exc}") from exc
+        raise ValueError(f"Invalid CALM JSON in {name}: {exc}") from exc
     if not isinstance(value, dict):
-        raise ValueError(f"CALM JSON in {path.name} must contain an object")
-    return raw, value
+        raise ValueError(f"CALM JSON in {name} must contain an object")
+    return value
 
 
 def _schema(declared: object, schema_map: str | Path | None) -> dict:
@@ -231,6 +237,59 @@ def import_calm(
     """Read a CALM 1.3 architecture locally and produce a selected, loss-aware view."""
     path = Path(source)
     original, document = _read(path)
+    mapping_raw, deployment = _read(Path(mapping)) if mapping is not None else (None, {})
+    return _import_document(
+        original, document, path.stem, deployment, mapping_raw, schema_map, node_ids, relationship_ids
+    )
+
+
+def import_calm_artifacts(
+    original_base64: str,
+    *,
+    filename: str = "architecture.json",
+    mapping: dict | None = None,
+    node_ids: Collection[str] | None = None,
+    relationship_ids: Collection[str] | None = None,
+) -> dict:
+    """Return the visible draft, recovery envelope, and supported projection to local clients."""
+    if len(original_base64) > 4 * ((_MAX_BYTES + 2) // 3):
+        raise ValueError("CALM document exceeds the 8 MiB input limit")
+    if not filename or len(filename) > 255 or any(ch in filename for ch in "/\\\0\r\n"):
+        raise ValueError("Supply a CALM filename without a directory")
+    try:
+        original = b64decode(original_base64, validate=True)
+    except ValueError as exc:
+        raise ValueError("CALM document must be valid base64") from exc
+    document = _decode(original, filename)
+    mapping_raw = (
+        json.dumps(mapping, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+        if mapping is not None
+        else None
+    )
+    if mapping_raw is not None and len(mapping_raw) > _MAX_BYTES:
+        raise ValueError("CALM deployment mapping exceeds the 8 MiB input limit")
+    schema_map = os.environ.get("CLOUDWRIGHT_CALM_IMPORT_SCHEMA_MAP")
+    result = _import_document(
+        original, document, Path(filename).stem, mapping or {}, mapping_raw, schema_map, node_ids, relationship_ids
+    )
+    return {
+        "spec": result.spec.model_dump(mode="json"),
+        "report": result.report,
+        "supported_projection": result.supported_projection().model_dump(mode="json"),
+        "original_base64": b64encode(result.original).decode("ascii"),
+    }
+
+
+def _import_document(
+    original: bytes,
+    document: dict,
+    source_name: str,
+    deployment: dict,
+    mapping_raw: bytes | None,
+    schema_map: str | Path | None,
+    node_ids: Collection[str] | None,
+    relationship_ids: Collection[str] | None,
+) -> CalmImportResult:
     schema = _schema(document.get("$schema"), schema_map)
     nodes = _index(document, "nodes")
     relationships = _index(document, "relationships")
@@ -242,7 +301,6 @@ def import_calm(
     selected_edges = _select(relationships, relationship_ids, "relationship IDs")
     profile = _profile(document)
     use_profile = profile.get("profile") == "1.0"
-    mapping_raw, deployment = _read(Path(mapping)) if mapping is not None else (None, {})
     provider = deployment.get("provider", profile.get("provider") if use_profile else None)
     region = deployment.get("region", profile.get("region") if use_profile else None)
     if provider is not None and (not isinstance(provider, str) or not provider):
@@ -392,7 +450,7 @@ def import_calm(
     source_sha = hashlib.sha256(original).hexdigest()
     name = profile.get("name") if use_profile else None
     spec = ArchSpec(
-        name=name or path.stem,
+        name=name or source_name,
         provider=provider or "unmapped",
         region=region or "unmapped",
         components=components,

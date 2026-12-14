@@ -13,6 +13,7 @@ from cloudwright import ArchSpec
 from cloudwright.alternatives import CorrectionOptions, CorrectionReport, compare_corrections
 from cloudwright.calm_review import CalmReviewInputs
 from cloudwright.change_review import ChangedField, ChangeReview, ChangeReviewOptions, review_change
+from cloudwright.importer.calm import CalmImportResult
 from rich.text import Text
 from textual import on, work
 from textual.app import App, ComposeResult
@@ -26,8 +27,8 @@ from textual.worker import get_current_worker
 from cloudwright_cli.commands.compare import parse_demand_floors
 from cloudwright_cli.output import validate_output_path
 
-_VIEWS = ("Changes", "Findings", "Cost", "Spec", "Plan", "Chat", "CALM", "Corrections")
-_LIST_VIEWS = {"Changes", "Findings", "Cost", "CALM", "Corrections"}
+_VIEWS = ("Changes", "Findings", "Cost", "Spec", "Plan", "Chat", "CALM", "Corrections", "CALM import")
+_LIST_VIEWS = {"Changes", "Findings", "Cost", "CALM", "Corrections", "CALM import"}
 
 
 @dataclass(frozen=True)
@@ -305,6 +306,7 @@ class TerminalReview(App[None]):
         no_color: bool = False,
         chat_enabled: bool = True,
         calm_inputs: CalmReviewInputs | None = None,
+        calm_import: CalmImportResult | None = None,
     ) -> None:
         enable_mono = no_color and "NO_COLOR" not in os.environ
         if enable_mono:
@@ -318,6 +320,7 @@ class TerminalReview(App[None]):
         self.baseline = baseline
         self.options = options
         self.calm_inputs = calm_inputs
+        self.calm_import = calm_import
         self.current_path = current_path
         self.baseline_path = baseline_path
         self.report: ChangeReview | None = None
@@ -383,6 +386,7 @@ class TerminalReview(App[None]):
             "  ".join(
                 f"{index} {title}" if self.view != title else f"[{index} {title}]"
                 for index, title in enumerate(_VIEWS, 1)
+                if title != "CALM import" or self.calm_import is not None
             )
         )
         stale = self.report is not None and (self.revision != self.report_revision or self.draft_changed)
@@ -406,6 +410,26 @@ class TerminalReview(App[None]):
         self._chrome()
 
     def _rows(self) -> list[ReviewRow]:
+        if self.view == "CALM import" and self.calm_import is not None:
+            report = self.calm_import.report
+            source = ReviewRow(
+                "source",
+                f"{len(report['nodes'])} source nodes · {len(report['relationships'])} source relationships",
+                f"Source SHA-256: {report['source_sha256']}\nControl evidence: {report['control_evidence']}",
+            )
+            nodes = [
+                ReviewRow(f"node:{row['id']}", f"{row['id']} · {row['status']}", "\n".join(row["notes"]))
+                for row in report["nodes"]
+            ]
+            edges = [
+                ReviewRow(
+                    f"edge:{row['id']}",
+                    f"{row['id']} · {row['type']}",
+                    row["status"] + "\n" + "\n".join(note["code"] for note in row["notes"]),
+                )
+                for row in report["relationships"]
+            ]
+            return [source, *nodes, *edges]
         if self.view == "Corrections":
             if (
                 self.correction_report is not None
@@ -480,6 +504,8 @@ class TerminalReview(App[None]):
             self.query_one("#plan-summary", Static).update("No preview evidence is available.")
 
     def action_view(self, title: str) -> None:
+        if title == "CALM import" and self.calm_import is None:
+            return
         self.view = title
         self.inspected = None
         self.query_one("#review-body", Horizontal).remove_class("inspection")

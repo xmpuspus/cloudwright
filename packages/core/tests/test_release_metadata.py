@@ -208,10 +208,10 @@ def test_mcp_registry_matches_by_package_identity(metadata_checkout):
 
 
 @pytest.mark.parametrize(
-    "change", ["static", "path", "concatenated", "version-alias", "docstring", "annotated", "alias"]
+    "change", ["static", "path", "concatenated", "version-alias", "docstring", "annotated", "alias", "deletion"]
 )
 def test_checker_rejects_divergent_hatch_version_sources(metadata_checkout, change):
-    if change in {"concatenated", "version-alias", "docstring", "annotated", "alias"}:
+    if change in {"concatenated", "version-alias", "docstring", "annotated", "alias", "deletion"}:
         package = metadata_checkout / "packages/cli/cloudwright_cli/__init__.py"
         major, rest = cloudwright.__version__.split(".", 1)
         original = package.read_text()
@@ -221,6 +221,7 @@ def test_checker_rejects_divergent_hatch_version_sources(metadata_checkout, chan
             "docstring": '"""Example\n__version__ = "9.0.0"\n"""\n' + original,
             "annotated": original + '\n__version__: str = "9.0.0"\n',
             "alias": original + "\nfrom cloudwright import __name__ as __version__\n",
+            "deletion": original + "\ndel __version__\n",
         }[change]
         package.write_text(content)
     else:
@@ -234,6 +235,33 @@ def test_checker_rejects_divergent_hatch_version_sources(metadata_checkout, chan
     result = _check(metadata_checkout)
     assert result.returncode == 1
     assert "Hatch" in result.stderr or "assign __version__" in result.stderr
+
+
+def test_accepts_explicit_default_hatch_version_source(metadata_checkout):
+    path = metadata_checkout / "packages/cli/pyproject.toml"
+    path.write_text(path.read_text().replace("[tool.hatch.version]", '[tool.hatch.version]\nsource = "regex"'))
+    process = _check(metadata_checkout)
+    assert process.returncode == 0, process.stderr
+
+
+def test_checks_the_distribution_that_the_mcp_registry_references(metadata_checkout):
+    path = metadata_checkout / "packages/mcp/pyproject.toml"
+    path.write_text(path.read_text().replace('name = "cloudwright-ai-mcp"', 'name = "cloudwright-ai-mcp-preview"'))
+    process = _check(metadata_checkout)
+    assert process.returncode == 1
+    assert "packages/mcp/pyproject.toml must publish the distribution cloudwright-ai-mcp" in process.stderr
+
+
+def test_malformed_hatch_table_has_a_path_specific_error(metadata_checkout):
+    path = metadata_checkout / "packages/cli/pyproject.toml"
+    path.write_text(
+        path.read_text().replace(
+            '[tool.hatch.version]\npath = "cloudwright_cli/__init__.py"', "[tool.hatch]\nversion = false"
+        )
+    )
+    process = _check(metadata_checkout)
+    assert process.returncode == 1
+    assert "packages/cli/pyproject.toml version must be a TOML table" in process.stderr
 
 
 def test_bump_patch_preserves_crlf(metadata_checkout):
@@ -297,13 +325,17 @@ def test_ci_checks_the_workflow_tag_version(metadata_checkout):
         if "check_version_sync.py" in step.get("run", "")
     )
     other = "v2.0.1" if cloudwright.__version__ == "2.0.0" else "v2.0.0"
-    for tag, code in ((f"v{cloudwright.__version__}", 0), (other, 1)):
+    for ref_type, ref_name, code in (
+        ("tag", f"v{cloudwright.__version__}", 0),
+        ("tag", other, 1),
+        ("branch", "main", 0),
+    ):
         run = subprocess.run(
             ["bash", "-e", "-c", command],
             cwd=metadata_checkout,
             capture_output=True,
             text=True,
-            env=os.environ | {"GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": tag},
+            env=os.environ | {"GITHUB_REF_TYPE": ref_type, "GITHUB_REF_NAME": ref_name},
         )
         assert run.returncode == code
         if code:

@@ -25,6 +25,12 @@ INIT_FILES = (
     "packages/mcp/cloudwright_mcp/__init__.py",
 )
 CORE_PROJECT = "packages/core/pyproject.toml"
+DISTRIBUTIONS = {
+    "core": "cloudwright-ai",
+    "cli": "cloudwright-ai-cli",
+    "web": "cloudwright-ai-web",
+    "mcp": "cloudwright-ai-mcp",
+}
 CORE_EXTRAS = {
     "cli": {"cloudwright-ai-cli"},
     "web": {"cloudwright-ai-cli", "cloudwright-ai-web"},
@@ -87,7 +93,8 @@ def split_requirement(requirement: str) -> tuple[str, list[str]]:
 
 
 def read_init_version(source: str, path: str) -> str:
-    parsed = ast.parse(source, filename=path)
+    python_source = source.removeprefix("\ufeff")
+    parsed = ast.parse(python_source, filename=path)
     assignments = [
         node.value
         for node in parsed.body
@@ -100,21 +107,21 @@ def read_init_version(source: str, path: str) -> str:
         or not isinstance(assignments[0].value, str)
     ):
         raise SourceError(f"{path} must have one literal __version__ assignment")
-    literal = ast.get_source_segment(source, assignments[0])
+    literal = ast.get_source_segment(python_source, assignments[0])
     if literal not in {f'"{assignments[0].value}"', f"'{assignments[0].value}'"}:
         raise SourceError(f"{path} must use one plain string for Hatch's version")
-    stores = [
+    mutations = [
         node
         for node in ast.walk(parsed)
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id == "__version__"
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)) and node.id == "__version__"
     ]
     imports_version = any(
         (node.asname or node.name.split(".", 1)[0]) == "__version__"
         for node in ast.walk(parsed)
         if isinstance(node, ast.alias)
     )
-    if len(stores) != 1 or imports_version:
-        raise SourceError(f"{path} cannot assign __version__ a second time")
+    if len(mutations) != 1 or imports_version:
+        raise SourceError(f"{path} cannot assign __version__ a second time or delete it")
     hatch = HATCH_VERSION.search(source.replace("\r\n", "\n").replace("\r", "\n"))
     if hatch is None or hatch["version"] != assignments[0].value:
         raise SourceError(f"{path} gives Hatchling a different version than the Python initializer")
@@ -130,6 +137,13 @@ def read_requirement(requirements: list[str], distribution: str, label: str) -> 
     return matches[0]
 
 
+def table(document: dict, name: str, path: str) -> dict:
+    value = document.get(name)
+    if not isinstance(value, dict):
+        raise SourceError(f"{path} {name} must be a TOML table")
+    return value
+
+
 def collect_markers(sources: dict[str, str]) -> list[Marker]:
     markers = [Marker(path, "__version__", read_init_version(sources[path], path)) for path in INIT_FILES]
     metadata = {}
@@ -137,16 +151,21 @@ def collect_markers(sources: dict[str, str]) -> list[Marker]:
         _, package, initializer = item.path.split("/", 2)
         path = f"packages/{package}/pyproject.toml"
         document = tomllib.loads(sources[path])
-        project = document["project"]
-        version_source = document["tool"]["hatch"]["version"]
+        project = table(document, "project", path)
+        build = table(document, "build-system", path)
+        tool = table(document, "tool", path)
+        version_source = table(table(tool, "hatch", path), "version", path)
         dynamic = project.get("dynamic")
         hatch_path = version_source.get("path")
+        if project.get("name") != DISTRIBUTIONS[package]:
+            raise SourceError(f"{path} must publish the distribution {DISTRIBUTIONS[package]}")
         if (
-            document["build-system"]["build-backend"] != "hatchling.build"
+            build.get("build-backend") != "hatchling.build"
             or "version" in project
             or not isinstance(dynamic, list)
             or "version" not in dynamic
-            or version_source.keys() != {"path"}
+            or version_source.get("source", "regex") != "regex"
+            or version_source.keys() - {"path", "source"}
             or not isinstance(hatch_path, str)
             or posixpath.normpath(hatch_path) != initializer
         ):
@@ -174,7 +193,11 @@ def collect_markers(sources: dict[str, str]) -> list[Marker]:
             markers.append(Marker(path, "dependency", requirement, distribution, companion=True))
 
     server = json.loads(sources["server.json"])
-    matching_packages = [package for package in server["packages"] if package["identifier"] == "cloudwright-ai-mcp"]
+    matching_packages = [
+        package
+        for package in server["packages"]
+        if package["identifier"] == DISTRIBUTIONS["mcp"] and package.get("registryType") == "pypi"
+    ]
     if len(matching_packages) != 1:
         raise SourceError("server.json must list one cloudwright-ai-mcp package")
     markers.append(Marker("server.json", "server version", server["version"]))
@@ -212,7 +235,11 @@ def bump_patch(sources: dict[str, str], markers: list[Marker], version: str) -> 
             )
     server_source = sources["server.json"]
     server = json.loads(server_source)
-    package = next(record for record in server["packages"] if record["identifier"] == "cloudwright-ai-mcp")
+    package = next(
+        record
+        for record in server["packages"]
+        if record["identifier"] == DISTRIBUTIONS["mcp"] and record.get("registryType") == "pypi"
+    )
     if server["version"] != version or package["version"] != version:
         server["version"] = package["version"] = version
         newline = "\r\n" if "\r\n" in server_source else "\n"

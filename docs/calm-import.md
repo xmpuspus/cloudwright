@@ -16,7 +16,7 @@ cloudwright import "$CALM/signup.filled.json" --format calm \
   --schema-map "$CALM/mapping.json" --mapping "$CALM/sku-map.json" \
   --output selected.yaml --supported-output supported.yaml \
   --original-output original.json --report-output mapping-report.json
-cloudwright check supported.yaml
+cloudwright check selected.yaml supported.yaml --compliance soc2
 cloudwright cost selected.yaml
 cloudwright cost supported.yaml
 ```

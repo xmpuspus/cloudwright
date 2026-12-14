@@ -11,7 +11,8 @@ import typer
 import yaml
 from cloudwright import ArchSpec
 from cloudwright.calm_review import CalmReviewInputs
-from cloudwright.change_review import ChangeReview, ChangeReviewOptions, review_change
+from cloudwright.change_review import ChangeReview, ChangeReviewOptions, review_change, review_plan_only
+from cloudwright.terraform_plan import MAX_METADATA_BYTES, MAX_PLAN_BYTES, TerraformPlanReview, review_saved_plan
 
 from cloudwright_cli.output import emit_error, emit_success, is_json_mode
 
@@ -36,9 +37,26 @@ def check(
     calm_pattern: Annotated[Path | None, typer.Option(help="Trusted CALM pattern file to evaluate.")] = None,
     calm_sha256: Annotated[str | None, typer.Option(help="Independently approved pattern SHA-256.")] = None,
     calm_map: Annotated[Path | None, typer.Option(help="Versioned relationship map for this comparison.")] = None,
+    terraform_plan: Annotated[Path | None, typer.Option(help="Saved Terraform plan JSON file.")] = None,
+    terraform_plan_metadata: Annotated[
+        Path | None, typer.Option(help="Producer metadata accompanying the plan.")
+    ] = None,
+    terraform_only: Annotated[bool, typer.Option(help="Assess saved-plan evidence without an ArchSpec pair.")] = False,
 ) -> None:
     """Compare two revisions without invoking an LLM or an infrastructure preview."""
-    if base is None or head is None:
+    plan_only = (
+        base is None
+        and head is None
+        and (terraform_only or terraform_plan is not None or terraform_plan_metadata is not None)
+    )
+    if terraform_only and not plan_only:
+        emit_error(
+            ctx,
+            ValueError("Terraform-only review does not take architecture files."),
+            code="invalid_input",
+            exit_code=2,
+        )
+    if not plan_only and (base is None or head is None):
         emit_error(
             ctx, ValueError("Supply baseline and proposed architecture files."), code="missing_revision", exit_code=2
         )
@@ -55,11 +73,27 @@ def check(
         calm_inputs = None
         if calm_pattern is not None or calm_sha256 is not None or calm_map is not None:
             calm_inputs = CalmReviewInputs.from_files(calm_pattern, calm_sha256, calm_map)
-        baseline = ArchSpec.from_file(base)
-        proposal = ArchSpec.from_file(head)
-        result = review_change(
-            baseline, proposal, options, base_git_sha=base_sha, head_git_sha=head_sha, calm_inputs=calm_inputs
-        )
+        plan = None
+        if plan_only or terraform_plan or terraform_plan_metadata:
+            plan = review_saved_plan(
+                _read_bounded(terraform_plan, MAX_PLAN_BYTES),
+                _read_bounded(terraform_plan_metadata, MAX_METADATA_BYTES),
+                expected_revision=head_sha,
+            )
+        if plan_only:
+            result = review_plan_only(plan, options, head_git_sha=head_sha)
+        else:
+            baseline = ArchSpec.from_file(base)
+            proposal = ArchSpec.from_file(head)
+            result = review_change(
+                baseline,
+                proposal,
+                options,
+                base_git_sha=base_sha,
+                head_git_sha=head_sha,
+                calm_inputs=calm_inputs,
+                terraform_plan=plan,
+            )
     except (TypeError, ArithmeticError):
         emit_error(
             ctx,
@@ -74,16 +108,39 @@ def check(
 
     if is_json_mode(ctx):
         emit_success(ctx, {"review": result.model_dump(mode="json")})
-    else:
+    elif isinstance(result, ChangeReview):
         _print_review(result)
-    if result.cost.pricing_failed:
+    else:
+        typer.echo(result.summary_line())
+        _print_plan(result.terraform_plan)
+    if plan is not None and plan.status in {"invalid", "unsupported"}:
+        typer.echo(f"Terraform plan result: {plan.status}. {plan.reason}", err=True)
+        raise typer.Exit(2)
+    if isinstance(result, ChangeReview) and result.cost.pricing_failed:
         typer.echo("One or both pricing calculations failed.", err=True)
         raise typer.Exit(2)
     if result.decision in {"violated", "missing-evidence"}:
         typer.echo(f"Policy result: {result.decision}.", err=True)
         raise typer.Exit(1)
-    if result.introduced_blockers:
+    if isinstance(result, ChangeReview) and result.introduced_blockers:
         typer.echo(f"Advisory review found {result.introduced_blockers} introduced blocking findings.", err=True)
+
+
+def _read_bounded(path: Path | None, limit: int) -> bytes | None:
+    if path is None:
+        return None
+    with path.open("rb") as stream:
+        return stream.read(limit + 1)
+
+
+def _print_plan(plan: TerraformPlanReview) -> None:
+    if plan.counts is not None:
+        counts = plan.counts
+        typer.echo(
+            f"Terraform examined {plan.examined_resources} resource entries. "
+            f"{counts.create} create, {counts.update} update, {counts.delete} delete, "
+            f"{counts.replace} replace, {counts.move} move."
+        )
 
 
 def _print_review(report: ChangeReview) -> None:
@@ -97,6 +154,10 @@ def _print_review(report: ChangeReview) -> None:
         finding = item.after or item.before
         if finding and item.disposition in {"introduced", "worsened", "resolved"}:
             typer.echo(f"{item.disposition} {finding.code}: {finding.message}")
+    if report.terraform_plan is not None:
+        preview = next(check for check in report.checks if check.name == "preview")
+        typer.echo(f"Terraform preview: {preview.status}. {preview.reason}")
+        _print_plan(report.terraform_plan)
     if report.decision == "missing-evidence":
         for item in report.checks:
             if item.status != "passed":

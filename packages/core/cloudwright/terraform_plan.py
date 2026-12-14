@@ -8,9 +8,10 @@ import re
 from collections.abc import Iterable
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 MAX_PLAN_BYTES = 16 * 1024 * 1024
+MAX_METADATA_BYTES = 16 * 1024
 _REVISION = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
 _FORMAT = re.compile(r"[0-9]{1,3}\.[0-9]{1,3}")
 _VERSION = re.compile(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:[-+][A-Za-z0-9.+-]{1,40})?")
@@ -59,6 +60,16 @@ class TerraformPlanReview(BaseModel):
     unsupported_actions: int = 0
     counts: PlanCounts | None = None
     changes: list[PlannedResource] = Field(default_factory=list)
+
+
+class TerraformPlanMetadata(BaseModel):
+    """Attestation accompanying a plan from a trusted producer."""
+
+    model_config = ConfigDict(extra="forbid")
+    producer: Literal["terraform"]
+    producer_version: str = Field(pattern=f"^{_VERSION.pattern}$")
+    source_revision: str = Field(pattern=f"^{_REVISION.pattern}$")
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class InvalidPlan(ValueError):
@@ -241,4 +252,33 @@ def review_terraform_plan(
     except (UnicodeError, ValueError, RecursionError):
         report.reason = "Malformed Terraform plan JSON."
 
+    return report
+
+
+def review_saved_plan(
+    content: bytes | str | None,
+    metadata: bytes | dict | None,
+    *,
+    expected_revision: str | None = None,
+) -> TerraformPlanReview:
+    """Check the producer metadata and raw-plan digest before accepting plan evidence."""
+    if content is None:
+        if metadata is None:
+            return review_terraform_plan(None)
+        return TerraformPlanReview(status="invalid", reason="Plan producer metadata was supplied without a plan.")
+    if metadata is None:
+        return TerraformPlanReview(status="missing", reason="Trusted plan producer metadata is required.")
+    try:
+        if isinstance(metadata, bytes):
+            if len(metadata) > MAX_METADATA_BYTES:
+                raise InvalidPlan("Plan metadata exceeds the size limit.")
+            metadata = json.loads(metadata, object_pairs_hook=_unique_keys, parse_constant=_invalid_constant)
+        proof = TerraformPlanMetadata.model_validate(metadata)
+    except (UnicodeError, ValueError, RecursionError):
+        return TerraformPlanReview(status="invalid", reason="Invalid plan producer metadata.")
+    report = review_terraform_plan(content, source_revision=proof.source_revision, expected_revision=expected_revision)
+    if report.digest is not None and report.digest != proof.digest:
+        return TerraformPlanReview(status="invalid", reason="The plan digest differs from the producer metadata.")
+    if report.producer_version is not None and report.producer_version != proof.producer_version:
+        return TerraformPlanReview(status="invalid", reason="The Terraform version differs from the producer metadata.")
     return report

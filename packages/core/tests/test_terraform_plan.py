@@ -5,10 +5,39 @@ import json
 from pathlib import Path
 
 import pytest
-from cloudwright.terraform_plan import review_terraform_plan
+from cloudwright.terraform_plan import review_saved_plan, review_terraform_plan
 
 FIXTURE = Path(__file__).parent / "fixtures" / "terraform_plan" / "mixed.json"
 SOURCE = "a" * 40
+
+
+def test_saved_plan_changes_comparison_fingerprint_and_requires_verified_source():
+    from cloudwright.change_review import ChangeReviewOptions, review_plan_only
+
+    raw = FIXTURE.read_bytes()
+    metadata = {
+        "producer": "terraform",
+        "producer_version": "1.9.8",
+        "source_revision": SOURCE,
+        "digest": hashlib.sha256(raw).hexdigest(),
+    }
+    options = ChangeReviewOptions(requirements=["preview"])
+    matched = review_saved_plan(raw, metadata, expected_revision=SOURCE)
+    first = review_plan_only(matched, options, head_git_sha=SOURCE)
+    assert first.decision == "satisfied"
+
+    unverified = review_saved_plan(raw, metadata)
+    assert review_plan_only(unverified, options, head_git_sha=None).decision == "missing-evidence"
+    assert review_plan_only(matched, options, head_git_sha="b" * 40).decision == "missing-evidence"
+
+    changed = raw + b"\n"
+    evidence = review_saved_plan(
+        changed, {**metadata, "digest": hashlib.sha256(changed).hexdigest()}, expected_revision=SOURCE
+    )
+    assert evidence.counts == matched.counts
+    later = review_plan_only(evidence, options, head_git_sha=SOURCE)
+    assert later.decision == "satisfied"
+    assert later.fingerprint != first.fingerprint
 
 
 def run_with(rows, **metadata):

@@ -1,6 +1,6 @@
 # MCP Reference
 
-Cloudwright exposes 25 tools across 10 groups through a Model Context Protocol (MCP) server. Supported clients include Claude Code, Cursor, Cline, Windsurf, GitHub Copilot, Zed, Codex CLI, Junie, Kiro, and Antigravity. Run `cloudwright integrate --harness <name>` to generate the wiring for your client. See [integrations.md](integrations.md).
+Cloudwright exposes 26 tools across 10 groups through a Model Context Protocol (MCP) server. Supported clients include Claude Code, Cursor, Cline, Windsurf, GitHub Copilot, Zed, Codex CLI, Junie, Kiro, and Antigravity. Run `cloudwright integrate --harness <name>` to generate the wiring for your client. See [integrations.md](integrations.md).
 
 Related: [Getting Started](getting-started.md) | [CLI Reference](cli-reference.md) | [Troubleshooting](troubleshooting.md) | [README](../README.md)
 
@@ -47,7 +47,7 @@ Restart Claude Desktop after editing the file.
 ## Start the server manually
 
 ```bash
-# All 25 tools, stdio transport (default)
+# All 26 tools, stdio transport (default)
 cloudwright mcp
 
 # Subset of tool groups
@@ -75,14 +75,15 @@ LLM-powered tools for creating and changing architectures. These tools need `ANT
 
 ---
 
-### cost (2 tools)
+### cost (3 tools)
 
-Pricing computation. Both tools calculate offline, with no LLM, network, or API cost.
+Forecasting and billing reconciliation. The tools run offline without a model call.
 
 | Tool | Description |
 |---|---|
-| `estimate_cost` | Estimate the monthly bill for an ArchSpec. Returns a per-component breakdown and total. Supports pricing tiers: `on_demand`, `reserved_1yr`, `reserved_3yr`, `spot`. |
+| `estimate_cost` | Forecast the monthly charges for an ArchSpec. Returns a per-component breakdown and total. Supports pricing tiers: `on_demand`, `reserved_1yr`, `reserved_3yr`, `spot`. |
 | `compare_provider_costs` | Compare the monthly cost totals of an ArchSpec across cloud providers. Returns one numeric cost summary per provider. |
+| `reconcile_aws_focus` | Compare explicitly supplied AWS FOCUS CSV data with scoped forecasts. Returns a redacted breakdown of billed and effective charges, coverage and variance. |
 
 ---
 

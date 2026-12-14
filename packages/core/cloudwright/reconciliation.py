@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 
 MAX_INPUT_BYTES = 8 * 1024 * 1024
 MAX_ROWS = 50_000
+MAX_SOURCES = 16
+MAX_MANIFEST_BYTES = 512 * 1024
 _ZERO = Decimal(0)
 _REQUIRED_COLUMNS = frozenset(
     {
@@ -101,6 +104,51 @@ class ReconciliationRequest(BaseModel):
         if any(item.component_id not in self.forecasts for item in self.mappings):
             raise ValueError("Each resource mapping must point to a declared forecast.")
         return self
+
+
+class ReconciliationSubmission(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mapping: ReconciliationRequest
+    csv_sources: list[str] = Field(min_length=1, max_length=MAX_SOURCES, repr=False)
+
+
+def _unique_fields(items: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in items:
+        if key in result:
+            raise ReconciliationInputError("Reconciliation JSON contains a duplicate field.")
+        result[key] = value
+    return result
+
+
+def _read_document(data: bytes) -> object:
+    try:
+        return json.loads(data, object_pairs_hook=_unique_fields)
+    except (ValueError, UnicodeError, RecursionError) as exc:
+        if isinstance(exc, ReconciliationInputError):
+            raise
+        raise ReconciliationInputError("Reconciliation input must be valid JSON.") from None
+
+
+def read_reconciliation_manifest(data: bytes) -> ReconciliationRequest:
+    """Parse a local manifest without including its billing values in errors."""
+    if len(data) > MAX_MANIFEST_BYTES:
+        raise ReconciliationInputError("The reconciliation manifest exceeds the allowed size.")
+    try:
+        return ReconciliationRequest.model_validate(_read_document(data))
+    except ValidationError:
+        raise ReconciliationInputError("The reconciliation manifest has invalid scope, mapping or forecasts.") from None
+
+
+def read_reconciliation_submission(data: bytes) -> ReconciliationSubmission:
+    """Parse an API body without reflecting confidential request values."""
+    try:
+        return ReconciliationSubmission.model_validate(_read_document(data))
+    except ValidationError:
+        raise ReconciliationInputError(
+            "Supply valid reconciliation scope, mappings, forecasts and CSV inputs."
+        ) from None
 
 
 class ChargeComparison(BaseModel):
@@ -309,6 +357,8 @@ def _sum_supported(changes: list[Decimal | None]) -> Decimal | None:
 
 def reconcile_aws_focus(csv_sources: list[str], request: ReconciliationRequest) -> ReconciliationReport:
     """Return Decimal bill totals and release-safe details from untrusted local contents."""
+    if not 1 <= len(csv_sources) <= MAX_SOURCES:
+        raise ReconciliationInputError(f"Supply between 1 and {MAX_SOURCES} actual CSV inputs.")
     if sum(len(source.encode("utf-8")) for source in csv_sources) > MAX_INPUT_BYTES:
         raise ReconciliationInputError("Actual CSV inputs exceed the allowed source size.")
     try:

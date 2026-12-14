@@ -9,3 +9,12 @@ The report keeps billed and effective totals separate and serializes money as de
 The signed variance uses billed actuals minus forecast. Usage and rate attribution require a complete-period source and compatible quantities, pricing units and list prices on the related usage rows. A discount uses the supported difference between contracted and list cost when the contracted amount equals billed cost. A credit with no supported explanation stays in the unexplained matched variance or the unmatched charges. The report keeps unexplained variance and unmatched forecasts separate from both budget and published rates.
 
 [Prepared public excerpts and their mapping](../examples/finops-reconciliation/)
+
+## Run the local samples
+
+```sh
+cloudwright --json reconcile-cost examples/finops-reconciliation/aws-mapping.json \
+  --actual examples/finops-reconciliation/aws-four.csv
+```
+
+Omit `--json` for a terminal table. Repeat `--actual` only for disjoint extracts. The web endpoint is `POST /api/cost/reconcile` and the MCP tool is `reconcile_aws_focus` in the `cost` group. Both accept `mapping` with the parsed JSON manifest and `csv_sources` with the file contents. The web endpoint follows the app's API key and request-size settings.

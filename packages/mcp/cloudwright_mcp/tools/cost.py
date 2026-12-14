@@ -3,7 +3,8 @@ from __future__ import annotations
 from typing import Annotated
 
 from mcp.server.fastmcp import FastMCP
-from pydantic import Field
+from mcp.types import CallToolResult, TextContent
+from pydantic import Field, ValidationError
 
 
 def register(mcp: FastMCP) -> None:
@@ -31,13 +32,13 @@ def register(mcp: FastMCP) -> None:
             ),
         ] = "on_demand",
     ) -> dict:
-        """Estimate the monthly cloud bill for an architecture spec.
+        """Forecast monthly cloud costs for an architecture spec.
 
         Returns a structured estimate with per-component breakdown, total
         monthly cost, data-transfer costs, and currency. Deterministic: same
         spec + tier yields same result.
 
-        When to use: You need the numeric bill for one architecture on one
+        When to use: You need a modeled cost for one architecture on one
         provider+tier combination. For multi-provider comparison of just the
         costs, use `compare_provider_costs`. For side-by-side architecture +
         cost comparison across providers, use `compare_providers` + this tool.
@@ -81,7 +82,7 @@ def register(mcp: FastMCP) -> None:
         When to use vs `compare_providers`: This tool returns only **cost numbers**.
         `compare_providers` returns full alternative **architectures** (components,
         connections, tiers). If you want both the re-drawn architecture and its
-        bill, call `compare_providers` first, then `estimate_cost` on each returned
+        forecast, call `compare_providers` first, then `estimate_cost` on each returned
         spec — or call both in parallel.
 
         Behavior: Pure computation — no LLM, no network, no API costs. Uses the
@@ -93,3 +94,30 @@ def register(mcp: FastMCP) -> None:
         spec = ArchSpec.model_validate(spec_json)
         comparisons = CostEngine().compare_providers(spec, providers)
         return [c.model_dump(exclude_none=True) for c in comparisons]
+
+    @mcp.tool()
+    def reconcile_aws_focus(
+        mapping: Annotated[dict, Field(description="Billing scope, resource mappings and scoped forecast.")],
+        csv_sources: Annotated[list[str], Field(description="Explicit AWS FOCUS CSV contents from local inputs.")],
+    ) -> CallToolResult:
+        """Reconcile scoped AWS FOCUS charges with a forecast and return a redacted report."""
+        from cloudwright.reconciliation import ReconciliationInputError, ReconciliationSubmission
+        from cloudwright.reconciliation import reconcile_aws_focus as reconcile
+
+        try:
+            submission = ReconciliationSubmission(mapping=mapping, csv_sources=csv_sources)
+            report = reconcile(submission.csv_sources, submission.mapping)
+        except ValidationError:
+            message = "Supply valid reconciliation scope, mappings, forecasts and CSV inputs."
+        except ReconciliationInputError as exc:
+            message = str(exc)
+        else:
+            summary = (
+                f"Reconciled {report.total.actual_rows} AWS FOCUS rows with {report.coverage} coverage. "
+                f"Billed total {report.total.billed:f} {report.currency}."
+            )
+            return CallToolResult(
+                content=[TextContent(type="text", text=summary)],
+                structuredContent=report.model_dump(mode="json"),
+            )
+        return CallToolResult(content=[TextContent(type="text", text=message)], isError=True)

@@ -5,7 +5,7 @@ import SummaryBar from "./components/SummaryBar";
 import ValidationPanel from "./components/ValidationPanel";
 import CompliancePanel from "./components/CompliancePanel";
 import PlanPanel from "./components/PlanPanel";
-import ReviewPanel from "./components/ReviewPanel";
+import ReviewPanel, { type ReviewSelection } from "./components/ReviewPanel";
 import MigrationPanel from "./components/MigrationPanel";
 import ExportPanel from "./components/ExportPanel";
 import SpecPanel from "./components/SpecPanel";
@@ -262,13 +262,22 @@ function App() {
   const [input, setInput] = useState("");
   const [loadingStage, setLoadingStage] = useState<LoadingStage>("idle");
   const [currentSpec, setCurrentSpec] = useState<ArchSpec | null>(null);
+  const [currentFileName, setCurrentFileName] = useState("");
   const [baselineSpec, setBaselineSpec] = useState<ArchSpec | null>(null);
   const [baselineName, setBaselineName] = useState("");
   const [generationConfigured, setGenerationConfigured] = useState<boolean | null>(null);
+  const [catalogReady, setCatalogReady] = useState<boolean | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
+  const [analysisPending, setAnalysisPending] = useState(false);
   const [revision, setRevision] = useState(0);
-  const [analysisTarget, setAnalysisTarget] = useState<{ spec: ArchSpec; revision: number } | null>(null);
+  const [analysisTarget, setAnalysisTarget] = useState<{
+    spec: ArchSpec;
+    reviewSpec: ArchSpec;
+    revision: number;
+  } | null>(null);
+  const [inspection, setInspection] = useState<ReviewSelection | null>(null);
+  const [returnToFinding, setReturnToFinding] = useState<ReviewSelection | null>(null);
   const [activeTab, setActiveTab] = useState<TabKey>("diagram");
   const [visited, setVisited] = useState<Set<TabKey>>(() => new Set<TabKey>(["diagram"]));
   const [mobilePane, setMobilePane] = useState<"chat" | "workspace">("chat");
@@ -302,6 +311,7 @@ function App() {
       .then((body) => {
         if (!controller.signal.aborted) {
           setGenerationConfigured(body.capabilities?.generation_configured === true);
+          setCatalogReady(body.capabilities?.catalog_ready === true);
         }
       })
       .catch(() => {
@@ -326,6 +336,7 @@ function App() {
     setLoadingStage("idle");
     setValidationSummary(null);
     setAnalysisTarget(null);
+    setAnalysisPending(false);
     const nextRevision = ++revisionRef.current;
     setRevision(nextRevision);
     return nextRevision;
@@ -341,6 +352,7 @@ function App() {
       if (controller.signal.aborted || requestedRevision !== revisionRef.current) return;
       if (analysis.estimate) syncSpec({ ...spec, cost_estimate: analysis.estimate });
       setValidationSummary(analysis.validation ?? null);
+      setAnalysisPending(false);
     }, 180);
     return () => {
       window.clearTimeout(timeout);
@@ -516,8 +528,11 @@ function App() {
     beginRevision();
     setConfirmReset(false);
     syncSpec(null);
+    setCurrentFileName("");
     setBaselineSpec(null);
     setBaselineName("");
+    setInspection(null);
+    setReturnToFinding(null);
     setLoadError(null);
     undoHistory.current = [];
     setMessages([]);
@@ -558,18 +573,19 @@ function App() {
     [currentSpec, notify],
   );
 
-  const commitSpec = useCallback((spec: ArchSpec) => {
+  const commitSpec = useCallback((spec: ArchSpec, preserveSavedQuote = false) => {
     const nextRevision = beginRevision();
     const current = { ...spec, cost_estimate: undefined };
     syncSpec(current);
     setLastUsage(null);
-    setAnalysisTarget({ spec: current, revision: nextRevision });
+    setAnalysisPending(true);
+    setAnalysisTarget({ spec: current, reviewSpec: preserveSavedQuote ? spec : current, revision: nextRevision });
   }, [beginRevision, syncSpec]);
 
-  const handleSpecChange = useCallback((spec: ArchSpec) => {
+  const handleSpecChange = useCallback((spec: ArchSpec, preserveSavedQuote = false) => {
     const previous = currentSpecRef.current;
     if (previous) undoHistory.current = [...undoHistory.current.slice(-49), previous];
-    commitSpec(spec);
+    commitSpec(spec, preserveSavedQuote);
   }, [commitSpec]);
 
   const undo = useCallback(() => {
@@ -578,9 +594,15 @@ function App() {
   }, [commitSpec]);
 
   const recheck = useCallback(() => {
-    const spec = currentSpecRef.current;
-    if (spec) commitSpec(spec);
-  }, [commitSpec]);
+    const spec = analysisTarget?.reviewSpec ?? currentSpecRef.current;
+    if (spec) commitSpec(spec, true);
+  }, [analysisTarget, commitSpec]);
+
+  const closeReviewInspection = useCallback(() => {
+    if (!inspection) return;
+    setReturnToFinding(inspection);
+    setInspection(null);
+  }, [inspection]);
 
   const openSpec = useCallback(async (file?: File, target: "current" | "baseline" = "current") => {
     openAbortRef.current?.abort();
@@ -613,7 +635,10 @@ function App() {
         setBaselineSpec(spec);
         setBaselineName(file?.name ?? spec.name);
       } else {
-        handleSpecChange(spec);
+        setInspection(null);
+        setReturnToFinding(null);
+        setCurrentFileName(file?.name ?? "");
+        handleSpecChange(spec, true);
         selectTab("diagram");
         tabRefs.current.diagram?.focus();
       }
@@ -679,6 +704,9 @@ function App() {
   );
 
   const specRecord = currentSpec as unknown as Record<string, unknown>;
+  const reviewSpecRecord = (analysisTarget?.reviewSpec ?? currentSpec) as unknown as Record<string, unknown>;
+  const reviewActive = activeTab === "review" && currentSpec !== null;
+  const showReviewDiagram = reviewActive && inspection?.component !== null;
 
   const panelPlaceholder = (label: string) => (
     <EmptyState
@@ -891,19 +919,31 @@ function App() {
           usage={lastUsage}
         />
 
-        <div className="panel-host">
+        <div className={[
+          "panel-host",
+          reviewActive ? "panel-host--review" : "",
+          showReviewDiagram ? "panel-host--review-diagram" : "",
+          reviewActive && inspection?.component ? "panel-host--inspecting" : "",
+        ].join(" ")}>
           {visited.has("diagram") && (
             <section
-              className="panel"
+              className="panel panel--diagram"
               id="panel-diagram"
-              role="tabpanel"
-              aria-labelledby="tab-diagram"
-              hidden={activeTab !== "diagram"}
+              role={showReviewDiagram ? "region" : "tabpanel"}
+              aria-labelledby={showReviewDiagram ? undefined : "tab-diagram"}
+              aria-label={showReviewDiagram ? "Architecture under review" : undefined}
+              hidden={activeTab !== "diagram" && !showReviewDiagram}
               style={{ overflow: "hidden" }}
             >
               {currentSpec ? (
                 <div className="diagram">
-                  <ArchitectureDiagram spec={currentSpec} onSpecChange={handleSpecChange} />
+                  <ArchitectureDiagram
+                    spec={currentSpec}
+                    onSpecChange={handleSpecChange}
+                    reviewMode={showReviewDiagram}
+                    reviewComponent={reviewActive ? inspection?.component ?? undefined : undefined}
+                    onCloseReview={reviewActive ? closeReviewInspection : undefined}
+                  />
                   {busy && (
                     <div className="canvas-status">
                       <span className="dot-pulse" />
@@ -927,9 +967,15 @@ function App() {
 
           {visited.has("cost") && (
             <section className="panel" id="panel-cost" role="tabpanel" aria-labelledby="tab-cost" hidden={activeTab !== "cost"}>
-              {currentSpec?.cost_estimate
-                ? <CostTable estimate={currentSpec.cost_estimate} />
-                : panelPlaceholder("the cost breakdown")}
+              {currentSpec ? (
+                currentSpec.cost_estimate ? <CostTable estimate={currentSpec.cost_estimate} /> : (
+                  <EmptyState
+                    icon="layers"
+                    title={analysisPending || busy ? "Estimating cost..." : "Cost estimate unavailable"}
+                    hint={catalogReady === false ? "The pricing catalog is unavailable." : undefined}
+                  />
+                )
+              ) : panelPlaceholder("the cost breakdown")}
             </section>
           )}
 
@@ -987,10 +1033,24 @@ function App() {
                       }}
                     />
                   </div>
+                  <div className="review-current-file" aria-live="polite">
+                    Current: {currentFileName || currentSpec.name}
+                  </div>
                   {loadError && mobilePane === "workspace" && (
                     <p className="editor-file-message" role="alert">{loadError}</p>
                   )}
-                  <ReviewPanel spec={specRecord} apiBase={API_BASE} revision={revision} disabled={busy} />
+                  <ReviewPanel
+                    spec={reviewSpecRecord}
+                    baseline={baselineSpec as unknown as Record<string, unknown> | null}
+                    apiBase={API_BASE}
+                    revision={revision}
+                    disabled={busy}
+                    inspection={inspection}
+                    onInspect={setInspection}
+                    onCloseInspection={closeReviewInspection}
+                    returnToFinding={returnToFinding}
+                    onRestoredFocus={() => setReturnToFinding(null)}
+                  />
                 </>
               ) : panelPlaceholder("the review")}
             </section>

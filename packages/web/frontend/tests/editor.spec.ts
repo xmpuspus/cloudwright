@@ -1,6 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 
+test.beforeEach(async ({ context }, testInfo) => {
+  // The loopback acceptance server trusts the local fixture proxy header.
+  const octet = (testInfo.line % 250) + 1;
+  await context.setExtraHTTPHeaders({ "X-Forwarded-For": "192.0.2." + octet });
+});
+
 async function openExample(page: Page) {
   await page.goto("/");
   await expect(page.getByText("Prompt-based design requires a configured model key.")).toBeVisible();
@@ -60,16 +66,40 @@ test("open, edit, undo, recheck, download and reopen without generation", async 
   expect(await readFile(await diagram.path(), "utf8")).toContain("# C4 Level 2");
 });
 
-test("open the example on mobile and preserve the selected workspace tab", async ({ page }, testInfo) => {
+test("keep the mobile finding filter and restore keyboard focus when a resource changes", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await openExample(page);
   await page.screenshot({ path: testInfo.outputPath("mobile-editor.png") });
   const workspace = page.getByRole("main");
   const sidebar = page.getByRole("complementary").first();
-  await page.getByRole("tab", { name: "spec", exact: true }).click();
+  await page.getByRole("tab", { name: "review", exact: true }).click();
+  await page.getByRole("button", { name: "Run review", exact: true }).click();
+  const backup = page.getByRole("button", { name: /Inspect .*has no backup or point-in-time recovery/ });
+  await expect(backup).toBeVisible();
+  await page.getByLabel("Filter findings").selectOption("resource");
   await workspace.getByRole("button", { name: "Chat", exact: true }).click();
   await sidebar.getByRole("button", { name: "Workspace", exact: true }).click();
-  await expect(page.getByRole("tab", { name: "spec", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "review", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByLabel("Filter findings")).toHaveValue("resource");
+
+  await backup.focus();
+  const scrollTop = await page.locator("#panel-review").evaluate((panel) => panel.scrollTop);
+  await page.keyboard.press("Enter");
+  const inspector = page.getByRole("complementary", { name: "Edit PostgreSQL Database" });
+  await expect(inspector.getByRole("button", { name: "Back to finding" })).toBeFocused();
+  await page.screenshot({ path: testInfo.outputPath("mobile-finding-inspector.png"), animations: "disabled" });
+  await page.keyboard.press("Escape");
+  await expect(backup).toBeFocused();
+  expect(await page.locator("#panel-review").evaluate((panel) => panel.scrollTop)).toBe(scrollTop);
+
+  await page.keyboard.press("Enter");
+  const config = inspector.getByLabel("Configuration, one key=value per line");
+  await config.fill((await config.inputValue()) + "\nbackup=true");
+  await inspector.getByRole("button", { name: "Apply", exact: true }).click();
+  await inspector.getByRole("button", { name: "Back to finding" }).click();
+  await expect(backup).toHaveCount(0);
+  await expect(page.getByText("The original finding is no longer in this view.", { exact: false })).toBeVisible();
+  await expect(page.getByLabel("Filter findings")).toHaveValue("resource");
 });
 
 test("late cost, validation and review responses cannot overwrite an edit", async ({ page }) => {
@@ -95,6 +125,7 @@ test("late cost, validation and review responses cannot overwrite an edit", asyn
   const initialValidation = await page.locator(".summary .badge").textContent();
   await editWeb(page, 3, false);
   await page.getByRole("tab", { name: "review", exact: true }).click();
+  await page.getByLabel("Include Well-Architected checks").check();
   await page.getByRole("button", { name: "Run review", exact: true }).click();
   await expect(page.locator("body")).toHaveAttribute("data-held-analysis", "3");
 
@@ -104,6 +135,57 @@ test("late cost, validation and review responses cannot overwrite an edit", asyn
   await expect(page.locator(".summary .badge")).toHaveText(initialValidation ?? "");
   await page.evaluate(() => window.dispatchEvent(new Event("complete-older-analysis")));
   await page.getByRole("tab", { name: "review", exact: true }).click();
+  await expect(page.getByRole("heading", { name: /^Findings/ })).toBeVisible();
+  await expect(page.getByText("No auto-scaling on compute components", { exact: true })).toHaveCount(0);
   await expect(page.locator(".summary")).toContainText("$716/mo");
   await expect(page.locator(".summary .badge")).toHaveText(initialValidation ?? "");
+});
+
+test("compare files using the real review API and return from global findings", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openExample(page);
+  const base = await page.evaluate(async () => (await (await fetch("/api/spec/example")).json()).spec);
+  const head = JSON.parse(JSON.stringify(base));
+  head.components.find((component: { id: string }) => component.id === "web").config.count = 4;
+  head.cost_estimate = { monthly_total: 575.59 };
+  await page.getByLabel("Current architecture file").setInputFiles({
+    name: "current.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(head)),
+  });
+  await expect(page.locator(".summary")).toContainText("$716/mo");
+  await page.getByRole("tab", { name: "review", exact: true }).click();
+  await expect(page.getByText("Current: current.json", { exact: true })).toBeVisible();
+  await page.getByLabel("Baseline architecture file").setInputFiles({
+    name: "baseline.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(base)),
+  });
+  await expect(page.getByText("Baseline: baseline.json", { exact: true })).toBeVisible();
+  const [request] = await Promise.all([
+    page.waitForRequest((candidate) => candidate.url().endsWith("/api/review/change")),
+    page.getByRole("button", { name: "Run review", exact: true }).click(),
+  ]);
+  expect(request.postDataJSON().head.cost_estimate.monthly_total).toBe(575.59);
+  await expect(page.getByText("web.config.count", { exact: true })).toBeVisible();
+  await expect(page.getByText("$575.59", { exact: true })).toBeVisible();
+  await expect(page.getByText("$715.75", { exact: true })).toBeVisible();
+  await expect(page.getByText("$140.16", { exact: true }).first()).toBeVisible();
+  const diagram = page.getByRole("region", { name: "Architecture under review" });
+  await expect.poll(async () => {
+    const node = await diagram.locator('.react-flow__node[data-id="web"]').boundingBox();
+    const pane = await diagram.boundingBox();
+    return !!node && !!pane && node.x >= pane.x && node.x + node.width <= pane.x + pane.width;
+  }).toBe(true);
+  await page.locator("#panel-review").evaluate((panel) => { panel.scrollTop = 0; });
+  await page.screenshot({ path: testInfo.outputPath("desktop-review-summary.png"), animations: "disabled" });
+  const logging = page.getByRole("button", { name: /Inspect No logging service found/ });
+  await logging.focus();
+  await page.keyboard.press("Enter");
+  const global = page.getByRole("region", { name: "Report-level finding" });
+  await expect(global.getByRole("button", { name: "Back to finding" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(logging).toBeFocused();
+  await expect(diagram).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("desktop-change-review.png") });
 });

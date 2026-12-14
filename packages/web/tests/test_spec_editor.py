@@ -53,6 +53,18 @@ def test_open_spec_rejects_bad_fields_duplicates_and_oversized_file(client):
     assert oversized.status_code == 413
 
 
+def test_open_yaml_preserves_bounded_aliases_and_rejects_recursive_metadata(client):
+    receiver = "/api/spec/open"
+    bounded = {"format": "yaml", "document": "name: Fixture\nmetadata: {first: &data [0, 1], second: *data}"}
+    accepted = client.post(receiver, json=bounded)
+    assert accepted.status_code == 200
+    assert accepted.json()["spec"]["metadata"] == {"first": [0, 1], "second": [0, 1]}
+    recursive = {"format": "yaml", "document": "name: Fixture\nmetadata: &metadata\n  linked: *metadata"}
+    rejected = client.post(receiver, json=recursive)
+    assert rejected.status_code == 422
+    assert "complex" in rejected.json()["detail"]
+
+
 def test_open_spec_requires_existing_api_auth(client, monkeypatch):
     from cloudwright_web import middleware
 

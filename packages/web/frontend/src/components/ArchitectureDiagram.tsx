@@ -590,23 +590,31 @@ const DELETE_KEYS = ["Backspace", "Delete"];
 /** ReactFlow's `fitView` prop only fires when nodes exist at mount, and this
  *  diagram builds its nodes in an effect. Refit whenever the node set changes,
  *  but not when a drag only moves one, so a hand-placed layout survives. */
-function FitOnChange({ signature }: { signature: string }) {
+function FitOnChange({ signature, component }: { signature: string; component?: string }) {
   const { fitView } = useReactFlow();
   useEffect(() => {
     const id = window.setTimeout(() => {
-      void fitView({ ...FIT_VIEW_OPTIONS, duration: 250 });
+      void fitView(component
+        ? { ...FIT_VIEW_OPTIONS, nodes: [{ id: component }], maxZoom: 0.9, duration: 250 }
+        : { ...FIT_VIEW_OPTIONS, duration: 250 });
     }, 60);
     return () => window.clearTimeout(id);
-  }, [signature, fitView]);
+  }, [signature, component, fitView]);
   return null;
 }
 
 function ArchitectureDiagram({
   spec,
   onSpecChange,
+  reviewMode = false,
+  reviewComponent,
+  onCloseReview,
 }: {
   spec: ArchSpec;
   onSpecChange: (spec: ArchSpec) => void | Promise<void>;
+  reviewMode?: boolean;
+  reviewComponent?: string;
+  onCloseReview?: () => void;
 }) {
   const [showBoundaries, setShowBoundaries] = useState(true);
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
@@ -615,6 +623,15 @@ function ArchitectureDiagram({
     { kind: "component"; id: string; label: string } | { kind: "edges"; ids: string[] } | null
   >(null);
   const { notify } = useToast();
+
+  useEffect(() => {
+    if (reviewComponent) setSelectedNode(reviewComponent);
+  }, [reviewComponent]);
+
+  const closeInspector = useCallback(() => {
+    setSelectedNode(null);
+    if (reviewComponent) onCloseReview?.();
+  }, [onCloseReview, reviewComponent]);
 
   const applySpec = useCallback((nextSpec: ArchSpec) => {
     setStandardsResult(null);
@@ -668,16 +685,17 @@ function ArchitectureDiagram({
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
 
-  // Changes only when the graph gains or loses a node, never on a drag.
+  // Refit on layout or review-pane changes without erasing a dragged position.
   const layoutSignature = useMemo(
-    () => `${showBoundaries}:${spec.components.map((c) => c.id).sort().join(",")}`,
-    [showBoundaries, spec.components],
+    () => `${reviewMode}:${showBoundaries}:${spec.components.map((c) => c.id).sort().join(",")}`,
+    [reviewMode, showBoundaries, spec.components],
   );
 
   useEffect(() => {
-    setNodes(buildNodes(spec, showBoundaries, costMap));
+    const nodes = buildNodes(spec, showBoundaries, costMap);
+    setNodes(reviewComponent ? nodes.map((node) => ({ ...node, selected: node.id === reviewComponent })) : nodes);
     setEdges(buildEdges(spec));
-  }, [spec, showBoundaries, costMap, setNodes, setEdges]);
+  }, [spec, showBoundaries, costMap, reviewComponent, setNodes, setEdges]);
 
   const onNodeClick = useCallback((_event: React.MouseEvent, node: Node) => {
     if (!node.id.startsWith("boundary-")) {
@@ -769,9 +787,9 @@ function ArchitectureDiagram({
       boundaries: updateBoundariesAfterDelete(spec.boundaries, componentId),
       metadata,
     });
-    setSelectedNode(null);
+    closeInspector();
     setPendingDelete(null);
-  }, [applySpec, pendingDelete, spec]);
+  }, [applySpec, closeInspector, pendingDelete, spec]);
 
   const handleApplyComponent = useCallback((updated: Component) => {
     applySpec({
@@ -937,7 +955,7 @@ function ArchitectureDiagram({
       >
         <Background color="var(--canvas-dot)" gap={20} />
         <Controls />
-        <FitOnChange signature={layoutSignature} />
+        <FitOnChange signature={layoutSignature} component={reviewComponent} />
       </ReactFlow>
       <DiagramLegend components={spec.components} />
       <DiagramControls
@@ -949,7 +967,8 @@ function ArchitectureDiagram({
       <NodeSidePanel
         component={selectedComponent ?? null}
         cost={selectedCost}
-        onClose={() => setSelectedNode(null)}
+        onClose={closeInspector}
+        fromReview={Boolean(reviewComponent)}
         onApply={(component) => handleApplyComponent({
           ...component,
           description: component.description ?? "",

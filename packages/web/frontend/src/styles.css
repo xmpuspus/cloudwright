@@ -410,6 +410,92 @@ select {
   display: none;
 }
 
+.panel-host--review-diagram {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(330px, 46%);
+}
+
+.panel-host--review-diagram .panel--diagram {
+  border-right: 1px solid var(--border);
+}
+
+.review-totals,
+.review-checks,
+.review-before-after {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: var(--space-3) 0;
+}
+
+.review-totals dt,
+.review-checks dt,
+.review-before-after dt {
+  color: var(--text-muted);
+}
+
+.review-totals dd,
+.review-checks dd,
+.review-before-after dd {
+  margin: 0;
+}
+
+.review-totals dd {
+  font-weight: 650;
+}
+
+.review-options {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  margin: var(--space-3) 0;
+}
+
+.review-details {
+  border-block-start: 1px solid var(--border);
+  padding-block: var(--space-2);
+}
+
+.review-details summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.review-changes {
+  margin-block: var(--space-4);
+}
+
+.review-current-file {
+  color: var(--text-muted);
+  padding-inline: var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+.review-pricing-note {
+  color: var(--text-muted);
+  margin-block: var(--space-2);
+}
+
+.review-announcement:not(:empty) {
+  margin-block: var(--space-2);
+}
+
+@media (min-width: 1200px) {
+  .panel-host--inspecting .react-flow {
+    max-width: 52%;
+  }
+  .panel-host--inspecting .drawer--right {
+    width: 48%;
+  }
+}
+
+.review-field-value {
+  max-height: 10rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .panel__body {
   padding: var(--space-6) var(--space-8);
   max-width: 1000px;
@@ -1772,6 +1858,16 @@ dialog.modal::backdrop {
     display: flex;
     flex-direction: column;
   }
+  .panel-host--review-diagram {
+    display: block;
+  }
+  .panel-host--review-diagram .panel--diagram,
+  .panel-host--inspecting #panel-review {
+    display: none;
+  }
+  .panel-host--inspecting .panel--diagram {
+    display: block;
+  }
   .sidebar {
     border-right: none;
   }
@@ -1830,11 +1926,10 @@ dialog.modal::backdrop {
     font-size: var(--text-sm);
   }
   .summary__actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     margin-left: 0;
     width: 100%;
-  }
-  .summary__actions .btn {
-    flex: 1;
   }
   .tab {
     padding: 0 var(--space-3);

@@ -1,12 +1,13 @@
-import React, { useState, useCallback, useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { parseApiError } from "../lib/apiError";
 import EmptyState from "./EmptyState";
 import FindingCard from "./FindingCard";
 
-interface CritiqueFinding {
+interface Finding {
   severity: string;
   source: string;
   code: string;
+  rule_id?: string;
   message: string;
   recommendation: string;
   component: string | null;
@@ -15,142 +16,368 @@ interface CritiqueFinding {
 interface CritiqueReport {
   score: number;
   grade: string;
-  findings: CritiqueFinding[];
+  findings: Finding[];
   blocking_count: number;
-  summary: string;
+}
+
+interface FindingChange {
+  id: string;
+  disposition: string;
+  before: Finding | null;
+  after: Finding | null;
+  introduced_blocker: boolean;
+}
+
+interface Price {
+  status: string;
+  reason?: string | null;
+  monthly_total: number | null;
+  breakdown: { component_id: string; monthly: number }[];
+  unpriced_components: string[];
+  omitted_transfer_connections: number[];
+}
+
+interface FieldChange {
+  scope: string;
+  subject: string;
+  path: string[];
+  operation: string;
+  before: unknown;
+  after: unknown;
+}
+
+interface ReviewCheck {
+  name: string;
+  status: string;
+  reason: string;
+}
+
+interface ChangeReview {
+  changes: FieldChange[];
+  findings: FindingChange[];
+  cost: { base: Price | null; head: Price | null; delta_monthly: number | null };
+  decision: string;
+  checks: ReviewCheck[];
+  introduced_blockers: number | null;
+  fingerprint: string;
+}
+
+interface FindingRow {
+  id: string;
+  finding: Finding;
+  disposition?: string;
+  introducedBlocker?: boolean;
+}
+
+export interface ReviewSelection {
+  id: string;
+  alternatives: string[];
+  component: string | null;
+  finding: Finding;
+  scrollTop: number;
 }
 
 interface ReviewPanelProps {
   spec: Record<string, unknown>;
+  baseline: Record<string, unknown> | null;
   apiBase: string;
   revision: number;
   disabled?: boolean;
+  inspection: ReviewSelection | null;
+  onInspect: (selection: ReviewSelection) => void;
+  onCloseInspection: () => void;
+  returnToFinding: ReviewSelection | null;
+  onRestoredFocus: () => void;
 }
 
-export default function ReviewPanel({ spec, apiBase, revision, disabled }: ReviewPanelProps) {
+type ReviewResult = { kind: "single"; value: CritiqueReport } | { kind: "change"; value: ChangeReview };
+
+function reportRows(report: ReviewResult | null): FindingRow[] {
+  if (!report) return [];
+  if (report.kind === "change") {
+    return report.value.findings.flatMap((row) => {
+      const finding = row.after ?? row.before;
+      return finding ? [{
+        id: row.id,
+        finding,
+        disposition: row.disposition,
+        introducedBlocker: row.introduced_blocker,
+      }] : [];
+    });
+  }
+  const seen = new Map<string, number>();
+  return report.value.findings.map((finding) => {
+    const subject = [finding.source, finding.rule_id ?? finding.code, finding.component].join(":");
+    const occurrence = (seen.get(subject) ?? 0) + 1;
+    seen.set(subject, occurrence);
+    return { id: subject + ":" + occurrence, finding };
+  });
+}
+
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+function money(value?: number | null) {
+  return typeof value === "number" ? usd.format(value) : "Unknown";
+}
+
+function fieldValue(value: unknown) {
+  return value === undefined ? "Absent" : JSON.stringify(value, null, 2);
+}
+
+function ChangeSummary({ report }: { report: ChangeReview }) {
+  const { base, head, delta_monthly } = report.cost;
+  const basePrices = new Map(base?.breakdown?.map((line) => [line.component_id, line.monthly]));
+  const headPrices = new Map(head?.breakdown?.map((line) => [line.component_id, line.monthly]));
+  const changedCosts = [...new Set([...basePrices.keys(), ...headPrices.keys()])].filter(
+    (id) => basePrices.get(id) !== headPrices.get(id),
+  ).sort();
+  return (
+    <>
+      <dl className="review-totals">
+        <div><dt>Base / month</dt><dd>{money(base?.monthly_total)}</dd></div>
+        <div><dt>Current / month</dt><dd>{money(head?.monthly_total)}</dd></div>
+        <div><dt>Change / month</dt><dd>{money(delta_monthly)}</dd></div>
+        <div><dt>Policy verdict</dt><dd>{report.decision}</dd></div>
+        <div><dt>Introduced blockers</dt><dd>{report.introduced_blockers ?? "Unknown"}</dd></div>
+      </dl>
+      <dl className="review-checks">
+        {report.checks.map(({ name, status, reason }) => (
+          <div key={name}>
+            <dt>{name.replaceAll("_", " ")}</dt>
+            <dd>{status}{reason && " · " + reason}</dd>
+          </div>
+        ))}
+      </dl>
+      {([["Base", base], ["Current", head]] as const).map(([label, price]) => price && (
+        price.unpriced_components.length > 0 || price.omitted_transfer_connections.length > 0 || price.reason
+      ) && (
+        <p key={label} className="review-pricing-note">
+          {label}: {price.reason ?? "Some costs are outside this estimate."}
+          {price.unpriced_components.length > 0 && " Unpriced components: " + price.unpriced_components.join(", ") + "."}
+          {price.omitted_transfer_connections.length > 0 &&
+            " Transfer omitted for " + price.omitted_transfer_connections.length + " connections."}
+        </p>
+      ))}
+      {changedCosts.length > 0 && (
+        <details className="review-details" open>
+          <summary>Cost by changed component</summary>
+          <div className="table-wrap">
+            <table className="data">
+              <thead><tr><th>Component</th><th>Base / month</th><th>Current / month</th></tr></thead>
+              <tbody>
+                {changedCosts.map((id) => (
+                  <tr key={id}><th scope="row">{id}</th><td>{money(basePrices.get(id))}</td><td>{money(headPrices.get(id))}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
+      <section className="review-changes" aria-label="Changed fields">
+        <h3>Changed fields ({report.changes.length})</h3>
+        {report.changes.length === 0 && <p>No field changes.</p>}
+        {report.changes.map((change) => {
+          const path = change.path.join(".");
+          return (
+            <details className="review-details" key={JSON.stringify([change.scope, change.subject, change.path, change.operation])}>
+              <summary><code>{path || change.subject}</code> {change.operation}</summary>
+              <dl className="review-before-after">
+                <div><dt>Before</dt><dd><pre className="review-field-value">{fieldValue(change.operation === "added" ? undefined : change.before)}</pre></dd></div>
+                <div><dt>After</dt><dd><pre className="review-field-value">{fieldValue(change.operation === "removed" ? undefined : change.after)}</pre></dd></div>
+              </dl>
+            </details>
+          );
+        })}
+      </section>
+    </>
+  );
+}
+
+export default function ReviewPanel({
+  spec, baseline, apiBase, revision, disabled, inspection, onInspect,
+  onCloseInspection, returnToFinding, onRestoredFocus,
+}: ReviewPanelProps) {
   const [wellArchitected, setWellArchitected] = useState(false);
-  const [result, setResult] = useState<{ revision: number; report: CritiqueReport } | null>(null);
+  const [framework, setFramework] = useState("soc2");
+  const [requestCount, requestReview] = useState(0);
+  const [filter, setFilter] = useState("all");
+  const [result, setResult] = useState<{
+    revision: number;
+    baseline: ReviewPanelProps["baseline"];
+    framework: string;
+    wellArchitected: boolean;
+    report: ReviewResult;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const request = useRef<AbortController | null>(null);
-  const report = result?.revision === revision ? result.report : null;
+  const [announcement, setAnnouncement] = useState("");
+  const rowButtons = useRef(new Map<string, HTMLButtonElement>());
+  const runButton = useRef<HTMLButtonElement>(null);
+  const globalBack = useRef<HTMLButtonElement>(null);
+  const report = result?.revision === revision && result.baseline === baseline &&
+    result.framework === framework && result.wellArchitected === wellArchitected ? result.report : null;
+  const rows = reportRows(report);
+  const shownRows = rows.filter(({ finding, disposition, introducedBlocker }) => {
+    if (filter === "introduced") return introducedBlocker;
+    if (filter === "resolved") return disposition === "resolved";
+    if (filter === "blocking") return finding.severity === "critical" || finding.severity === "high";
+    if (filter === "resource") return Boolean(finding.component);
+    return true;
+  });
+  const reportLevel = inspection && !inspection.component;
 
   useEffect(() => {
-    setLoading(false);
-    setError(null);
-    return () => request.current?.abort();
-  }, [revision]);
-
-  const run = useCallback(async () => {
-    request.current?.abort();
+    if (!requestCount || disabled) return;
     const controller = new AbortController();
-    request.current = controller;
     setLoading(true);
     setError(null);
-    try {
-      const res = await fetch(`${apiBase}/review`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ spec, well_architected: wellArchitected }),
-        signal: controller.signal,
-      });
-      if (!res.ok) throw new Error(await parseApiError(res));
-      const report = await res.json() as CritiqueReport;
-      if (!controller.signal.aborted) setResult({ revision, report });
-    } catch (e) {
-      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Review failed");
-    } finally {
-      if (request.current === controller) {
-        request.current = null;
-        setLoading(false);
+    const timeout = window.setTimeout(async () => {
+      const pair = baseline !== null;
+      try {
+        const response = await fetch(apiBase + "/review" + (pair ? "/change" : ""), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(pair
+            ? { base: baseline, head: spec, compliance: [framework], well_architected: wellArchitected }
+            : { spec, well_architected: wellArchitected }),
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error(await parseApiError(response));
+        const data = await response.json();
+        const report: ReviewResult = pair ? { kind: "change", value: data.review } : { kind: "single", value: data };
+        if (!controller.signal.aborted) setResult({ revision, baseline, framework, wellArchitected, report });
+      } catch (error) {
+        if (!controller.signal.aborted) setError(error instanceof Error ? error.message : "Review failed");
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
       }
+    }, 180);
+    return () => {
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [apiBase, baseline, disabled, framework, requestCount, revision, spec, wellArchitected]);
+
+  useEffect(() => {
+    if (!reportLevel) return;
+    globalBack.current?.focus();
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) onCloseInspection();
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [onCloseInspection, reportLevel]);
+
+  useEffect(() => {
+    if (!returnToFinding || loading || (!report && !error)) return;
+    const same = rowButtons.current.get(returnToFinding.id);
+    const next = returnToFinding.alternatives.map((id) => rowButtons.current.get(id)).find(Boolean);
+    const first = rowButtons.current.values().next().value;
+    if (!same) {
+      setAnnouncement("The original finding is no longer in this view." + (next || first ? " Focus moved to another finding." : ""));
     }
-  }, [spec, apiBase, revision, wellArchitected]);
+    if (same) {
+      same.focus({ preventScroll: true });
+      const panel = same.closest("#panel-review");
+      if (panel) panel.scrollTop = returnToFinding.scrollTop;
+    } else {
+      (next ?? first ?? runButton.current)?.focus();
+    }
+    onRestoredFocus();
+  }, [error, loading, onRestoredFocus, report, returnToFinding]);
+
+  const inspect = (row: FindingRow, index: number) => {
+    const components = spec.components as { id: string }[] | undefined;
+    const component = row.finding.component;
+    const alternatives = [...shownRows.slice(index + 1), ...shownRows.slice(0, index).reverse()].map(({ id }) => id);
+    setAnnouncement("");
+    onInspect({
+      id: row.id,
+      alternatives,
+      component: component && components?.some(({ id }) => id === component) ? component : null,
+      finding: row.finding,
+      scrollTop: rowButtons.current.get(row.id)?.closest("#panel-review")?.scrollTop ?? 0,
+    });
+  };
 
   return (
     <div className="panel__body">
-      <h2 className="panel__title">Architecture Review</h2>
-      <p className="panel__lede">
-        The scorer, the linter and the validator merged into one severity-ranked report. Runs
-        offline, with no LLM call, so the result is the same every time.
-      </p>
-
-      <label className="checkbox" style={{ marginBottom: "var(--space-4)" }}>
-        <input
-          type="checkbox"
-          checked={wellArchitected}
-          onChange={(e) => setWellArchitected(e.target.checked)}
-        />
+      <h2 className="panel__title">{baseline ? "Change review" : "Architecture review"}</h2>
+      {baseline ? (
+        <label className="review-options">
+          Policy
+          <select value={framework} className="field" onChange={(event) => setFramework(event.target.value)}>
+            <option value="soc2">SOC 2</option>
+            <option value="hipaa">HIPAA</option>
+            <option value="pci-dss">PCI DSS</option>
+            <option value="fedramp">FedRAMP</option>
+            <option value="gdpr">GDPR</option>
+          </select>
+        </label>
+      ) : <p className="panel__lede">Review the current architecture. Open a baseline to compare revisions.</p>}
+      <label className="checkbox review-options">
+        <input type="checkbox" checked={wellArchitected} onChange={(event) => setWellArchitected(event.target.checked)} />
         Include Well-Architected checks
       </label>
+      <button ref={runButton} className="btn btn--primary" onClick={() => requestReview((count) => count + 1)} disabled={loading || disabled}>
+        {loading ? "Reviewing..." : "Run review"}
+      </button>
 
-      <div>
-        <button className="btn btn--primary" onClick={run} disabled={loading || disabled}>
-          {loading && <span className="spinner" />}
-          {loading ? "Reviewing..." : "Run review"}
-        </button>
-      </div>
-
-      {error && (
-        <div className="callout callout--danger" style={{ marginTop: "var(--space-4)" }}>
-          {error}
-        </div>
+      {error && <p role="alert" className="callout callout--danger">{error}</p>}
+      <p className="review-announcement" role="status">{announcement}</p>
+      {reportLevel && (
+        <section className="callout" aria-label="Report-level finding">
+          <button ref={globalBack} className="btn btn--sm" onClick={onCloseInspection}>Back to finding</button>
+          <h3>{inspection.finding.component ? "Finding from an earlier revision" : "Architecture-wide finding"}</h3>
+          <p>{inspection.finding.message}</p>
+          <p>{inspection.finding.recommendation}</p>
+        </section>
       )}
-
+      {report?.kind === "change" && <ChangeSummary report={report.value} />}
+      {report?.kind === "single" && (
+        <dl className="review-totals">
+          <div><dt>Grade</dt><dd>{report.value.grade} ({report.value.score.toFixed(0)}/100)</dd></div>
+          <div><dt>Blocking findings</dt><dd>{report.value.blocking_count}</dd></div>
+        </dl>
+      )}
       {report && (
-        <div style={{ marginTop: "var(--space-6)" }}>
-          <div className="stat-grid" style={{ marginBottom: "var(--space-5)" }}>
-            <div className="stat">
-              <div className="stat__value">
-                {report.score.toFixed(0)}
-                <span style={{ fontSize: "var(--text-md)", color: "var(--text-subtle)" }}>/100</span>
-              </div>
-              <div className="stat__label">Score, grade {report.grade}</div>
-            </div>
-            <div className="stat">
-              <div
-                className="stat__value"
-                style={{ color: report.blocking_count === 0 ? "var(--success)" : "var(--danger)" }}
+        <section aria-label="Findings">
+          <h3>Findings ({rows.length})</h3>
+          <label className="review-options">
+            Filter findings
+            <select className="field" value={filter} onChange={(event) => setFilter(event.target.value)}>
+              <option value="all">All findings</option>
+              <option value="blocking">Blocking</option>
+              <option value="resource">Resource findings</option>
+              {baseline && <option value="introduced">Introduced blockers</option>}
+              {baseline && <option value="resolved">Resolved</option>}
+            </select>
+          </label>
+          {shownRows.length === 0 && <p>No findings in this view.</p>}
+          {shownRows.map((row, index) => (
+            <FindingCard
+              key={row.id}
+              severity={row.finding.severity}
+              title={row.finding.message}
+              source={row.finding.source}
+              detail={row.finding.recommendation}
+              component={row.finding.component}
+            >
+              {row.disposition && <p>Lifecycle: {row.disposition.replaceAll("_", " ")}</p>}
+              <button
+                ref={(node) => { if (node) rowButtons.current.set(row.id, node); else rowButtons.current.delete(row.id); }}
+                className="btn btn--sm"
+                onClick={() => inspect(row, index)}
+                aria-label={"Inspect " + row.finding.message}
+                aria-pressed={inspection?.id === row.id}
               >
-                {report.blocking_count}
-              </div>
-              <div className="stat__label">Blocking findings</div>
-            </div>
-            <div className="stat">
-              <div className="stat__value">{report.findings.length}</div>
-              <div className="stat__label">Findings in total</div>
-            </div>
-          </div>
-
-          <h3 style={{ fontSize: "var(--text-lg)", marginBottom: "var(--space-3)" }}>
-            Findings ({report.findings.length})
-          </h3>
-
-          {report.findings.length === 0 ? (
-            <div className="callout callout--success">
-              No findings. This architecture passes every critic.
-            </div>
-          ) : (
-            report.findings.map((f, i) => (
-              <FindingCard
-                key={i}
-                severity={f.severity}
-                title={f.message}
-                source={f.source}
-                detail={f.recommendation}
-                component={f.component}
-              />
-            ))
-          )}
-        </div>
+                Inspect {row.finding.component ?? "finding"}
+              </button>
+            </FindingCard>
+          ))}
+        </section>
       )}
-
       {!report && !loading && !error && (
-        <EmptyState
-          icon="alert"
-          title="No review has run yet."
-          hint="The review reads the current spec and ranks what it finds, from critical down to low."
-        />
+        <EmptyState icon="alert" title="No review has run yet." hint="Run a review to see findings for this architecture." />
       )}
     </div>
   );

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { getCategoryColor, getServiceCategory, getCategoryIconPath } from "../lib/icons";
 import Icon from "./Icon";
 
@@ -22,20 +22,22 @@ interface CostBreakdownItem {
 interface NodeSidePanelProps {
   component: ComponentData | null;
   cost?: CostBreakdownItem | null;
+  fromReview?: boolean;
   onClose: () => void;
   onApply: (component: ComponentData) => void;
   onDelete: (componentId: string) => void;
 }
 
 function formatValue(value: unknown): string {
-  if (typeof value === "boolean") return value ? "true" : "false";
-  if (value === null || value === undefined) return "";
-  return String(value);
+  if (typeof value === "string" && value.trim() === value && !/[\r\n]/.test(value) && parseScalar(value) === value) {
+    return value;
+  }
+  return JSON.stringify(value) ?? "";
 }
 
 function stringifyKeyValue(config: Record<string, unknown> | undefined, omitTags: boolean): string {
   return Object.entries(config ?? {})
-    .filter(([key, value]) => value !== null && value !== undefined && (!omitTags || key !== "tags"))
+    .filter(([key, value]) => value !== undefined && (!omitTags || key !== "tags"))
     .map(([key, value]) => `${key}=${formatValue(value)}`)
     .join("\n");
 }
@@ -52,30 +54,39 @@ function parseScalar(value: string): unknown {
   const trimmed = value.trim();
   if (trimmed === "true") return true;
   if (trimmed === "false") return false;
-  if (trimmed !== "" && !Number.isNaN(Number(trimmed))) return Number(trimmed);
+  if (trimmed === "null") return null;
+  if (/^["{\[]/.test(trimmed)) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return value;
+    }
+  }
+  if (trimmed !== "" && Number.isFinite(Number(trimmed))) return Number(trimmed);
   return value;
 }
 
 function parseKeyValue(text: string): Record<string, unknown> {
-  const result: Record<string, unknown> = {};
+  const entries: [string, unknown][] = [];
   for (const line of text.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     const equalsIndex = trimmed.indexOf("=");
     if (equalsIndex === -1) {
-      result[trimmed] = true;
+      entries.push([trimmed, true]);
       continue;
     }
     const key = trimmed.slice(0, equalsIndex).trim();
     if (!key) continue;
-    result[key] = parseScalar(trimmed.slice(equalsIndex + 1));
+    entries.push([key, parseScalar(trimmed.slice(equalsIndex + 1))]);
   }
-  return result;
+  return Object.fromEntries(entries);
 }
 
 export default function NodeSidePanel({
   component,
   cost,
+  fromReview,
   onClose,
   onApply,
   onDelete,
@@ -85,6 +96,12 @@ export default function NodeSidePanel({
   const [tier, setTier] = useState("2");
   const [configText, setConfigText] = useState("");
   const [tagsText, setTagsText] = useState("");
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const componentId = component?.id;
+
+  useEffect(() => {
+    if (fromReview && componentId) closeButton.current?.focus();
+  }, [componentId, fromReview]);
 
   useEffect(() => {
     if (!component) return;
@@ -169,8 +186,13 @@ export default function NodeSidePanel({
               {component.label}
             </span>
           </span>
-          <button className="btn btn--ghost btn--icon" onClick={onClose} aria-label="Close panel">
-            <Icon name="close" size={15} />
+          <button
+            ref={closeButton}
+            className={fromReview ? "btn btn--sm" : "btn btn--ghost btn--icon"}
+            onClick={onClose}
+            aria-label={fromReview ? "Back to finding" : "Close panel"}
+          >
+            {fromReview ? "Back to finding" : <Icon name="close" size={15} />}
           </button>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", marginTop: "var(--space-2)" }}>

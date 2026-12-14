@@ -27,15 +27,26 @@ pytest packages/cli/tests/ -x -q
 # MCP tests
 pytest packages/mcp/tests/ -x -q
 
-# Frontend build and browser tests
+# With coverage
+pytest --cov=cloudwright --cov-report=term-missing
+```
+
+For browser tests, install the candidate core and web wheels in a clean environment.
+Serve the packaged frontend on loopback with model keys and web API authentication
+unset. Trusted forwarding on this loopback test server keeps fixture clients in
+separate rate-limit buckets.
+
+```bash
+env -u ANTHROPIC_API_KEY -u OPENAI_API_KEY -u CLOUDWRIGHT_API_KEY -u CLOUDWRIGHT_REQUIRE_AUTH \
+  CLOUDWRIGHT_TRUST_PROXY=1 python -m uvicorn cloudwright_web.app:app --host 127.0.0.1 --port 18765
+```
+
+```bash
 cd packages/web/frontend
 npm ci
 npm run build
 npx playwright install chromium
 CLOUDWRIGHT_TEST_URL=http://127.0.0.1:18765 npm run test:e2e
-
-# With coverage
-pytest --cov=cloudwright --cov-report=term-missing
 ```
 
 ## Linting

@@ -21,6 +21,24 @@ class OpenSpecRequest(BaseModel):
     format: Literal["json", "yaml"]
 
 
+def _load_yaml(document: str) -> ArchSpec:
+    parsed = yaml.safe_load(document)
+    # SafeLoader retains alias references. Bound the expanded tree before it
+    # reaches model validation and JSON serialization.
+    queue = [(parsed, 0)]
+    remaining = 20_000
+    while queue:
+        value, depth = queue.pop()
+        if depth > 64 or remaining == 0:
+            raise HTTPException(status_code=422, detail="Architecture YAML is too deeply nested or complex")
+        remaining -= 1
+        if isinstance(value, dict):
+            queue.extend((child, depth + 1) for child in value.values())
+        elif isinstance(value, list):
+            queue.extend((child, depth + 1) for child in value)
+    return ArchSpec.model_validate(parsed)
+
+
 @router.get("/spec/example")
 def example_spec(request: Request):
     if err := check_rate_limit(request):
@@ -37,7 +55,7 @@ def open_spec(req: OpenSpecRequest, request: Request):
     if len(req.document.encode("utf-8")) > MAX_SPEC_FILE_BYTES:
         raise HTTPException(status_code=413, detail="Architecture files must be at most 256 KiB")
     try:
-        spec = ArchSpec.model_validate_json(req.document) if req.format == "json" else ArchSpec.from_yaml(req.document)
+        spec = ArchSpec.model_validate_json(req.document) if req.format == "json" else _load_yaml(req.document)
     except ValidationError as exc:
         errors = exc.errors(include_input=False, include_context=False, include_url=False)
         # Field paths identify errors without echoing user-supplied values.

@@ -212,6 +212,7 @@ def check_web(static: Path, work: Path, env: dict[str, str], frontend_build: Pat
                 evidence = Path(env["CLOUDWRIGHT_RELEASE_ARTIFACTS"]).resolve() / "browser"
                 evidence.mkdir(parents=True, exist_ok=True)
                 browser_env = env | {
+                    "HOME": os.environ.get("HOME", str(work)),
                     "CLOUDWRIGHT_TEST_URL": base_url,
                     "CLOUDWRIGHT_BROWSER_OUTPUT": str(evidence),
                 }

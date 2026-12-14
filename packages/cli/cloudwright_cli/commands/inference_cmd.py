@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-from cloudwright.inference_cost import InferenceComparison, compare_inference_costs, mlperf_server_operating_point
+from cloudwright.inference_cost import InferenceComparison, InferenceRequest, MLPerfMeasurement
 from rich.console import Console
 from rich.table import Table
 
@@ -38,21 +38,20 @@ def inference_cost(
     ] = None,
 ) -> None:
     """Compare hosted and GPU inference pricing without running a benchmark."""
-    source = _read_object(workload)
+    source = InferenceComparison.model_validate(_read_object(workload))
+    measurement = None
     if mlperf_result:
         if not measurement_source:
             raise ValueError("Provide --measurement-source with --mlperf-result")
-        gpu = source.get("gpu")
-        if not isinstance(gpu, dict) or gpu.get("operating_point") is not None:
-            raise ValueError("Provide a GPU quote without an embedded operating point when using --mlperf-result")
-        point = mlperf_server_operating_point(
-            _read_object(mlperf_result), source=measurement_source, max_in_flight_per_replica=max_in_flight
+        measurement = MLPerfMeasurement(
+            summary=_read_object(mlperf_result),
+            source=measurement_source,
+            max_in_flight_per_replica=max_in_flight,
         )
-        gpu["operating_point"] = point.model_dump()
     elif measurement_source or max_in_flight is not None:
         raise ValueError("Provide --mlperf-result with its measurement options")
 
-    report = compare_inference_costs(InferenceComparison.model_validate(source))
+    report = InferenceRequest(comparison=source, measurement=measurement).evaluate()
     if is_json_mode(ctx):
         emit_success(ctx, {"inference": report.model_dump(mode="json")})
         return

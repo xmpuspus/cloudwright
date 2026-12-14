@@ -84,6 +84,36 @@ class InferenceComparison(InputModel):
     gpu: GPUQuote
 
 
+class MLPerfMeasurement(InputModel):
+    source: Annotated[str, Field(min_length=1, max_length=500)]
+    summary: dict
+    max_in_flight_per_replica: Replicas | None = None
+
+
+class InferenceRequest(InputModel):
+    comparison: InferenceComparison
+    measurement: MLPerfMeasurement | None = None
+
+    @model_validator(mode="after")
+    def check_measurement(self) -> InferenceRequest:
+        if self.measurement is not None and self.comparison.gpu.operating_point is not None:
+            raise ValueError("Supply a GPU quote without an embedded operating point when giving an MLPerf result")
+        return self
+
+    def evaluate(self) -> InferenceCosts:
+        comparison = self.comparison
+        if self.measurement is not None:
+            point = mlperf_server_operating_point(
+                self.measurement.summary,
+                source=self.measurement.source,
+                max_in_flight_per_replica=self.measurement.max_in_flight_per_replica,
+            )
+            comparison = comparison.model_copy(
+                update={"gpu": comparison.gpu.model_copy(update={"operating_point": point})}
+            )
+        return compare_inference_costs(comparison)
+
+
 class Feasibility(InputModel):
     status: Literal["within_limits", "over_limit", "unknown"]
     exceeded: tuple[str, ...] = ()

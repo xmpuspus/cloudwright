@@ -31,6 +31,7 @@ def test_cost_group_lists_and_reconciles_actuals_over_stdio():
             tools = await session.list_tools()
             assert {tool.name for tool in tools.tools} == {
                 "compare_provider_costs",
+                "compare_inference_costs",
                 "estimate_cost",
                 "reconcile_aws_focus",
             }

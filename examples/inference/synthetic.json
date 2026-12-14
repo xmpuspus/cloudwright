@@ -1,0 +1,40 @@
+{
+  "workload": {
+    "successes": 100000,
+    "period_hours": 700,
+    "input_tokens_per_attempt": 1000,
+    "output_tokens_per_attempt": 1000,
+    "cached_input_fraction": "0.5",
+    "attempts_per_success": "1.2",
+    "latency_limits": {
+      "p99_ms": 1000
+    }
+  },
+  "hosted": {
+    "source": "Synthetic hosted rates",
+    "as_of": "2026-12-14",
+    "currency": "USD",
+    "input_per_million": 1,
+    "output_per_million": 3,
+    "cached_input_per_million": 0,
+    "latency": {
+      "p99_ms": 500
+    }
+  },
+  "gpu": {
+    "source": "Synthetic GPU rates",
+    "as_of": "2026-12-14",
+    "currency": "USD",
+    "hourly_rate_per_replica": "0.6",
+    "billed_hours": 700,
+    "replicas": 1,
+    "operating_point": {
+      "source": "Synthetic capacity assumption",
+      "attempts_per_replica_in_period": 300000,
+      "latency": {
+        "p99_ms": 500
+      },
+      "percentile_method": "assumed"
+    }
+  }
+}

@@ -31,6 +31,7 @@ from cloudwright_web.routers import (
     diagram_router,
     export_router,
     health_router,
+    inference_router,
     migration_router,
     modules_router,
     plan_router,
@@ -121,6 +122,7 @@ def create_app() -> FastAPI:
     application.include_router(health_router, prefix="/api")
     application.include_router(design_router, prefix="/api")
     application.include_router(cost_router, prefix="/api")
+    application.include_router(inference_router, prefix="/api")
     application.include_router(validate_router, prefix="/api")
     application.include_router(compliance_router, prefix="/api")
     application.include_router(plan_router, prefix="/api")

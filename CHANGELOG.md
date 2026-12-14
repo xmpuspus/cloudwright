@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0]
+
+### Added
+
+- Compare an approved design with dated AWS inventory or an observation from a local Terraform state
+  file. Drift reports keep provider resource identities, timestamps, explicit zero and false values,
+  and collection gaps. Inventory remediation produces a local preview summary. [Inventory drift](docs/inventory-drift.md)
+- Record approval, review, inventory, CALM and migration evidence in a local append-only project
+  timeline. Read a record in the terminal, canvas, API or MCP, and restore a versioned JSON backup in
+  another project directory. Earlier reviews remain historical after their inputs change. [Project history](docs/project-history.md)
+- Approve and pin an exact CALM pattern version and canonical digest for each project. Maintainer and
+  reviewer roles control local approval and lookup. An explicit Hub refresh preserves the approved
+  bytes if the Hub is unavailable or returns a different version or digest. Approved rollback
+  records another event in the local history. [Pattern approvals](docs/project-patterns.md)
+
+### Compatibility
+
+- The four Cloudwright distributions use aligned 2.x versions. For 2.0.0, companion requirements
+  accept core `>=2.0.0,<3`, and standalone MCP also requires CLI `>=2.0.0,<3`. Existing 1.x ArchSpec
+  files and their saved revisions import into 2.0. [Upgrade and rollback](docs/major-version-upgrade.md)
 
 ## [1.14.0]
 

@@ -31,6 +31,22 @@ fields, fresh prices, and the findings each revision introduces or resolves.
 Add `--require no-introduced-blockers` to enforce that policy. The same report
 is available in the browser and MCP. [Change review guide](docs/change-review.md)
 
+## Review an approved design against observed infrastructure
+
+Compare a saved design with dated inventory or local Terraform state. The drift result shows
+confirmed changes and collection gaps separately. [Inventory drift](docs/inventory-drift.md)
+
+```bash
+cloudwright --json drift approved.yaml inventory.json --format inventory --remediate
+```
+
+Project history keeps approvals, inputs and review digests after the design changes. Use
+`cloudwright history --project payments timeline` with the CLI's `tui` extra to browse the records,
+or open History in a configured canvas. [Project history](docs/project-history.md)
+
+Pin a CALM rule to an exact version and digest. The local project store provides the approved rule
+to subsequent reviews, including when a refresh cannot reach FINOS Hub. [Pattern approvals](docs/project-patterns.md)
+
 ## Migration plans stop when evidence is missing
 
 <p align="center"><img src="examples/cloudwright-migration-web-demo.gif" alt="The Migration tab runs the PH telecommunications proof project. It reports five ordered waves, migration economics, 22 passing evidence gates, and a Ready to close result. The view then scrolls through the dependency route and evidence groups." width="820"></p>
@@ -167,6 +183,8 @@ canvas interaction fixes (v1.9.0). Full history in [CHANGELOG.md](CHANGELOG.md).
 - Models: Anthropic (Claude Sonnet, Haiku) and OpenAI (GPT-5+ family), auto-detected from env.
 - Clouds: AWS, GCP, Azure, Databricks. 114 service keys total.
 - Install variants: `cloudwright-ai[cli]`, `cloudwright-ai[web]`, `cloudwright-ai-mcp`.
+
+For 2.0 dependency requirements, portable history backups and restoring an existing 1.x project, see the [upgrade and rollback guide](docs/major-version-upgrade.md).
 
 ## Contributing, license, changelog
 

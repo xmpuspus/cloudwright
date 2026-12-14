@@ -107,14 +107,17 @@ def critique(
                 subjects = [(subject, None) for subject in ch.subjects]
                 subjects.extend((None, edge) for edge in ch.connection_subjects)
                 for subject, connection in subjects or [(None, None)]:
+                    region = subject if ch.subject_kind == "region" else None
+                    code = f"{vr.framework}:{ch.name}"
                     findings.append(
                         CritiqueFinding(
                             severity=_norm_severity(ch.severity),
                             source="validator",
-                            code=f"{vr.framework}:{ch.name}",
-                            message=ch.detail or ch.name,
+                            code=code,
+                            message=f"Unauthorized region: {region}" if region else ch.detail or ch.name,
                             recommendation=ch.recommendation,
-                            component=subject,
+                            component=None if region else subject,
+                            rule_id=f"{code}:{region}" if region else None,
                             connection=connection,
                         )
                     )

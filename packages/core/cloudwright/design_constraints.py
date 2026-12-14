@@ -10,7 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from cloudwright.cost import VALID_WORKLOAD_PROFILES, CostEngine
+from cloudwright.cost import VALID_WORKLOAD_PROFILES, CostEngine, has_invalid_pricing_quantities
 from cloudwright.prompts import DATABASE_SERVICES
 from cloudwright.spec import ArchSpec, Constraints
 from cloudwright.validator import Validator
@@ -20,33 +20,6 @@ log = logging.getLogger(__name__)
 Status = Literal["met", "violated", "unknown"]
 HIGH_AVAILABILITY_TARGET = 0.995
 PRICING_TIERS = ("on_demand", "reserved_1yr", "reserved_3yr", "spot")
-_PRICING_QUANTITIES = frozenset(
-    {
-        "avg_duration_ms",
-        "count",
-        "dbu_per_hour",
-        "desired_count",
-        "estimated_gb",
-        "hosted_zones",
-        "hours_per_month",
-        "memory_gb",
-        "memory_mb",
-        "monthly_active_users",
-        "monthly_queries",
-        "monthly_query_tb",
-        "monthly_requests",
-        "node_count",
-        "num_nodes",
-        "policies",
-        "price_per_hour",
-        "read_capacity",
-        "rules",
-        "shards",
-        "storage_gb",
-        "throughput_units",
-        "write_capacity",
-    }
-)
 
 
 @dataclass(frozen=True)
@@ -83,12 +56,7 @@ def design_options(
 
 def assess_design(spec: ArchSpec, options: DesignOptions) -> ArchSpec:
     """Replace saved pricing and assess the proposed architecture."""
-    invalid_quantities = any(
-        isinstance(value, (int, float)) and (value < 0 or (isinstance(value, float) and not math.isfinite(value)))
-        for component in spec.components
-        for key, value in component.config.items()
-        if key in _PRICING_QUANTITIES
-    )
+    invalid_quantities = has_invalid_pricing_quantities(spec)
     priced = spec.model_copy(update={"cost_estimate": None}) if invalid_quantities else _price_design(spec, options)
     constraints = priced.constraints or Constraints()
     results = (

@@ -112,6 +112,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Build and verify the packaged frontend
+        run: |
+          npm ci --prefix packages/web/frontend --no-audit --no-fund
+          npm run build --prefix packages/web/frontend
+          diff -qr packages/web/frontend/dist packages/web/cloudwright_web/static
       - run: pip install hatchling build
       - name: Build core wheel
         run: python -m build packages/core

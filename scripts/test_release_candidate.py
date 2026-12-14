@@ -121,7 +121,7 @@ def check_web(static: Path, work: Path, env: dict[str, str], frontend_build: Pat
         server = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", "cloudwright_web.app:app", "--fd", str(fd)],
             cwd=work,
-            env=env,
+            env=env | {"CLOUDWRIGHT_TRUST_PROXY": "1"} if browser else env,
             pass_fds=(fd,),
             stdout=log,
             stderr=subprocess.STDOUT,

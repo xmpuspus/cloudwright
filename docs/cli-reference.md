@@ -131,7 +131,7 @@ cloudwright chat --resume abc123 # resume prior session
 
 ### `cost`
 
-Show monthly cost breakdown for an existing spec. Runs offline.
+Price an existing spec from the current catalog. Use `--saved` for the quote embedded in the file. Runs offline.
 
 ```bash
 cloudwright cost <spec.yaml> [options]
@@ -140,6 +140,7 @@ cloudwright cost <spec.yaml> [options]
 | Option | Default | Description |
 |---|---|---|
 | `--compare` | none | Comma-separated providers for multi-cloud cost comparison |
+| `--saved` | off | Show the historical quote stored in the file |
 | `--pricing-tier` | `on_demand` | `on_demand`, `reserved_1yr`, `reserved_3yr`, `spot` |
 | `--workload-profile` / `-w` | none | `small`, `medium`, `large`, `enterprise`. Sets realistic traffic and storage defaults |
 
@@ -257,6 +258,17 @@ cloudwright --json review spec.yaml
 
 ---
 
+### `check`
+
+```bash
+cloudwright --json check base.yaml head.yaml --compliance soc2 --require no-introduced-blockers
+```
+
+In JSON mode, read `data.review`. The command exits with 0 on a completed
+advisory review or satisfied policy, 1 on a rejected policy or missing required
+evidence, and 2 on invalid input or execution failure. A preview requirement
+needs preview evidence. [Change review guide](change-review.md)
+
 ## Export and plan
 
 ### `export`
@@ -290,7 +302,7 @@ cloudwright export spec.yaml --format sbom -o sbom.json
 
 For a Terraform export, Cloudwright runs `init -backend=false`, then `validate` to check configuration and provider schemas. Validation needs no cloud credentials and does not check remote state or provider APIs. Initialization can need network access to fetch providers or modules. [Terraform validation reference](https://developer.hashicorp.com/terraform/cli/commands/validate)
 
-The Terraform target uses OpenTofu or Terraform on PATH and attempts a plan by default. Pulumi targets run `pulumi preview`. A plan or preview can require credentials. Check `plan_ran` in JSON output to see whether it completed. The CLI can report `DEPLOYABLE` after validation alone. Deploying requires a separate apply or Pulumi update.
+The Terraform target uses OpenTofu or Terraform on PATH and attempts a plan by default. Pulumi targets run `pulumi preview`. A plan or preview can require credentials. Read `validation` and `preview` independently in JSON. If you request a preview, `ok` requires it to succeed. Both Pulumi targets report validate-only as unsupported. [Read-only preview guide](infrastructure-preview.md)
 
 ```bash
 cloudwright plan <spec.yaml> [options]

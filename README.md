@@ -4,47 +4,32 @@
 
 [![PyPI](https://img.shields.io/pypi/v/cloudwright-ai.svg)](https://pypi.org/project/cloudwright-ai/) [![CI](https://github.com/xmpuspus/cloudwright/actions/workflows/ci.yml/badge.svg)](https://github.com/xmpuspus/cloudwright/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Python 3.12+](https://img.shields.io/pypi/pyversions/cloudwright-ai)](https://pypi.org/project/cloudwright-ai/) [![xmpuspus/cloudwright MCP server](https://glama.ai/mcp/servers/xmpuspus/cloudwright/badges/score.svg)](https://glama.ai/mcp/servers/xmpuspus/cloudwright)
 
-<p align="center"><img src="examples/cloudwright-hero.gif" alt="A terminal runs cloudwright init, cost, compliance and plan. The compliance table maps every finding to a HIPAA and SOC 2 control ID. The plan step ends on a DEPLOYABLE verdict from terraform validate." width="820"></p>
+<p align="center"><img src="docs/screenshots/cloudwright-change-review.png" alt="The browser shows a four-component design beside the changed web server count and the SOC 2 review findings." width="820"></p>
 
 ```bash
 pip install 'cloudwright-ai[cli]'
-export ANTHROPIC_API_KEY=sk-ant-...
-cloudwright design "HIPAA healthcare API on AWS with Postgres and Redis"
+cloudwright init --template three_tier_web
+cloudwright migrate demo
 ```
 
-Cloudwright turns one line of English into a typed spec, a cost breakdown, a control-mapped compliance report,
-and infrastructure code. A source estate and target become ordered migration waves, explicit costs,
-and evidence gates. It covers AWS, GCP, Azure and Databricks across 114 service keys. Only `design`, `modify`,
-`chat` and `adr` call a model. The plan command needs no model API key, but it can use the network.
-
-[Quickstart](#quickstart) &middot; [Migrations](#migration-plans-stop-when-evidence-is-missing) &middot; [Compliance](#every-finding-carries-the-control-id-it-violates) &middot; [Agents](#one-mcp-server-reaches-11-coding-agents) &middot; [Docs](docs/) &middot; [Changelog](CHANGELOG.md)
-
-## A prompt produces a spec, a cost, a control-mapped report, and Terraform
-
-- **Spec.** Typed YAML you commit, diff and review. Everything below reads from it.
-- **Cost.** Per component and region-aware, with a confidence flag on every line.
-- **Compliance.** HIPAA, SOC 2, PCI-DSS, FedRAMP, GDPR, ISO 27001 and NIST 800-53 control IDs.
-- **Infrastructure code.** Terraform, OpenTofu, Pulumi (TypeScript or Python) and CloudFormation.
-- **Diagrams.** ASCII, Mermaid, D2, and a web canvas you can edit by hand.
-- **An MCP server**, so any coding agent runs the same checks inside its own loop.
-
-Exports carry safe defaults. S3 gets a public-access block, SSE and versioning. RDS gets encryption, multi-AZ
-and deletion protection. EC2 gets IMDSv2. A compliance framework overrides the workload profile, and always
-forces encryption and high availability.
-
-## Quickstart
+Use the filename printed by `init` for cost, validation, export, or review. To
+open the browser editor, install the web extra first.
 
 ```bash
-cloudwright design "HIPAA healthcare API on AWS with Postgres and Redis"
-cloudwright cost spec.yaml --workload-profile medium
-cloudwright compliance spec.yaml --frameworks hipaa,soc2
-cloudwright export spec.yaml --format terraform -o ./infra
-cloudwright plan spec.yaml --target terraform          # validates the export and attempts a plan
-cloudwright migrate demo                               # packaged migration proof, fully offline
-cloudwright chat --web                                 # canvas at http://localhost:8765
+python -m pip install 'cloudwright-ai[web]'
+cloudwright chat --web
 ```
 
-Add `--json` before any subcommand for machine-readable output, or `--stream` to watch tokens arrive. Set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` for the four commands that need a model.
+The packaged example and open-file editor run without a model key. Prompt-based
+generation uses `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`. Put `--json` before
+the subcommand for machine output.
+
+## Review a change before shipping it
+
+Use `cloudwright --json check BASE HEAD --compliance soc2` to compare exact
+fields, fresh prices, and the findings each revision introduces or resolves.
+Add `--require no-introduced-blockers` to enforce that policy. The same report
+is available in the browser and MCP. [Change review guide](docs/change-review.md)
 
 ## Migration plans stop when evidence is missing
 

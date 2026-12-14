@@ -5,7 +5,7 @@ Cloudwright’s PR Preview compares the configured ArchSpec at the pull request�
 ## Set up a review
 
 1. Copy `.github/workflows/cloudwright-pr-preview.yml` and `.github/actions/cloudwright-pr-comment/` into your repository. To use the Architecture Check adapter, copy `.github/actions/cloudwright/` as well.
-2. Set `spec-path` to the repository-relative ArchSpec path. Cloudwright’s own workflows read `CLOUDWRIGHT_SPEC_PATH` or use `examples/healthcare-app.yaml`.
+2. Set `spec-path` to the repository-relative ArchSpec path. Cloudwright’s own workflows read `CLOUDWRIGHT_SPEC_PATH` or use `packages/core/cloudwright/data/templates/three_tier_web.yaml`.
 3. Use `install-source: release` and a published `release-version` in a repository that consumes the action. Cloudwright’s own workflows set `install-source: candidate` to build and install both core and CLI from the checkout. For a local action, check out the PR head with base history available. Use `persist-credentials: false` for that checkout.
 4. Give the review job `contents: read`. For comment delivery from trusted same-repository branches, add `pull-requests: write`. Use `comment: 'false'` with a read-only job. Fork and Dependabot runs use the summary and artifact.
 

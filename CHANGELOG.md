@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.0] - 2026-12-14
+
+### Added
+
+- Compare base and proposed architectures with `cloudwright check`, the browser Review panel,
+  `POST /api/review/change`, and the `review_change` MCP tool. The report identifies changed
+  fields, priced costs, policy evidence, and introduced or resolved findings.
+- Open and edit a packaged example or your own ArchSpec in the browser without a model key.
+  The review panel returns keyboard focus to the originating finding after inspection.
+- Run paired reviews on exact GitHub pull request revisions. The advisory comment, job summary
+  and redacted artifact show the checks that ran.
+- Build, test and publish the same four wheel artifacts in the tag workflow. Verify public
+  wheel hashes before updating the MCP Registry.
+
+### Fixed
+
+- Price current costs from the catalog when a file contains a saved estimate. Use `--saved`
+  for the historical quote. Reports identify unpriced components and omitted transfer.
+- Report Terraform validation and preview independently. An unsuccessful requested preview
+  returns a nonzero exit. Pulumi validate-only reports unsupported before invoking Pulumi.
+
 ## [1.10.0] - 2026-08-24
 
 ### Added

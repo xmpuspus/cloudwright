@@ -61,21 +61,37 @@ def test_two_operator_projects_use_independent_approvals(tmp_path, monkeypatch):
     assert "retail-owner" not in result.stdout
 
 
+@pytest.mark.parametrize(("project", "version"), [("retail", "1.0.0"), ("platform", "2.0.0")])
 @pytest.mark.asyncio
-async def test_terminal_uses_approved_pin_when_reviewing_an_edited_edge(tmp_path, monkeypatch):
+async def test_cli_and_terminal_require_the_project_pin(tmp_path, monkeypatch, project, version):
     pytest.importorskip("textual")
     from cloudwright_cli.terminal_review import TerminalReview
 
     if not shutil.which(os.environ.get("CLOUDWRIGHT_CALM_BIN", "calm")):
         pytest.skip("The pinned validator is needed for project terminal review")
     store = PatternStore(tmp_path / "patterns.db")
-    store.initialize_project("retail", "owner")
-    store.grant("retail", "owner", "reviewer", "reviewer")
     source = ROOT / "examples/calm/by-id.pattern.json"
-    document = PatternDocument.from_file(PatternRef("local", "three-tier", "1.0.0"), source)
-    digest = document.approved_pattern.digest
-    store.approve("retail", "owner", "three-tier", document, digest)
-    for key, value in {"DB": str(store.path), "PROJECT": "retail", "ACTOR": "reviewer", "NAME": "three-tier"}.items():
+    digests = {}
+    for namespace, release in (("retail", "1.0.0"), ("platform", "2.0.0")):
+        owner, reviewer = f"{namespace}-owner", f"{namespace}-reviewer"
+        store.initialize_project(namespace, owner)
+        store.grant(namespace, owner, reviewer, "reviewer")
+        ref = PatternRef("local", "three-tier", release)
+        policy = json.loads(source.read_text())
+        policy["description"] = f"{namespace} project pattern {release}"
+        document = PatternDocument.from_bytes(ref, json.dumps(policy).encode())
+        digest = document.approved_pattern.digest
+        store.approve(namespace, owner, "three-tier", document, digest)
+        digests[namespace] = digest
+    assert len(set(digests.values())) == 2
+    digest = digests[project]
+    assert store.resolve(project, f"{project}-reviewer", "three-tier").ref.version == version
+    for key, value in {
+        "DB": str(store.path),
+        "PROJECT": project,
+        "ACTOR": f"{project}-reviewer",
+        "NAME": "three-tier",
+    }.items():
         monkeypatch.setenv(f"CLOUDWRIGHT_PATTERN_{key}", value)
     monkeypatch.setenv("CLOUDWRIGHT_CALM_RELATIONSHIPS_FILE", str(source.with_name("by-id.relationships.json")))
     monkeypatch.delenv("CLOUDWRIGHT_CALM_PATTERN_FILE", raising=False)
@@ -84,11 +100,19 @@ async def test_terminal_uses_approved_pin_when_reviewing_an_edited_edge(tmp_path
     base = ArchSpec.from_file(baseline)
     proposal = base.model_copy(deep=True)
     proposal.connections[-1].source = "alb"
+    current = tmp_path / "proposal.yaml"
+    current.write_text(proposal.to_yaml())
+    result = RUNNER.invoke(app, ["--json", "check", str(baseline), str(current), "--require", "calm-pattern"])
+    assert result.exit_code == 1, result.output
+    review = json.loads(result.stdout)["data"]["review"]
+    assert review["decision"] == "violated"
+    assert review["calm"]["pattern_digest"] == digest
+
     terminal = TerminalReview(
         proposal,
         base,
         ChangeReviewOptions(requirements=["calm-pattern"]),
-        current_path=tmp_path / "proposal.yaml",
+        current_path=current,
         baseline_path=baseline,
     )
     async with terminal.run_test(size=(100, 30)) as pilot:

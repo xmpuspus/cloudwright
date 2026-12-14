@@ -125,8 +125,8 @@ jobs:
           PYTHON_DOTENV_DISABLED: "1"
           AWS_EC2_METADATA_DISABLED: "true"
         run: |
-          python -m pip install -e ./packages/core -e ./packages/cli -e ./packages/web -e ./packages/mcp
-          python -m pip install pytest
+          python -m pip install -e ./packages/core -e './packages/cli[tui]' -e ./packages/web -e ./packages/mcp
+          python -m pip install pytest pytest-asyncio
           python -m pytest packages/core/tests/test_calm.py -x -q
           python -m pytest packages/cli/tests/test_check_cmd.py -x -q -k calm
           python -m pytest packages/web/tests/test_review_and_oscal.py -x -q -k calm
@@ -134,6 +134,10 @@ jobs:
           python -m pytest packages/core/tests/test_calm_import.py -x -q
           python -m pytest packages/web/tests/test_calm_import_api.py -x -q
           python -m pytest packages/mcp/tests/test_calm_import_tool.py -x -q
+          python -m pytest packages/core/tests/test_pattern_store.py -x -q
+          python -m pytest packages/cli/tests/test_project_pattern_cli.py -x -q
+          python -m pytest packages/web/tests/test_project_pattern_review.py -x -q
+          python -m pytest packages/mcp/tests/test_approved_pattern_tool.py -x -q
       - name: Inspect the real CALM policy result and relationship in Chromium
         env:
           CLOUDWRIGHT_BROWSER_CALM_POLICY: "1"

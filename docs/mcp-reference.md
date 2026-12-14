@@ -144,7 +144,9 @@ Offline architecture critique. No LLM, no network, no API key.
 | Tool | Description |
 |---|---|
 | `review_architecture` | Run the deterministic critics (scorer, linter, validator) against an ArchSpec and return a severity-ranked report: `{score, grade, findings, blocking_count, summary}`. Accepts optional `compliance` frameworks and a `well_architected` flag. This is the same engine as the `cloudwright review` CLI command. |
-| `review_change` | Compare two ArchSpecs under a common catalog and policy. Accepts `base`, `head`, and review options. Returns a text summary and structured `review` with prices, field changes, finding lifecycle and a decision. |
+| `review_change` | Compare two ArchSpecs under a common catalog and policy. Accepts `base`, `head`, and review options. Returns a text summary, structured `review` with prices, field changes, findings and a decision, and a `diagram` keyed by component and connection identifiers. |
+
+The `review` group exposes `ui://cloudwright/review-change.html` to MCP Apps hosts. The read-only diagram identifies the reviewed head, opens details for a component or connection, and rechecks the current inputs. To review an edit, call `review_change` again with the new head. The packaged UI has no remote assets or network permissions. Text-only and stdio clients receive the same assessment through the tool's text and structured results.
 
 ---
 

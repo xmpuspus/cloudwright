@@ -3,8 +3,10 @@ from __future__ import annotations
 from typing import Annotated
 
 from mcp.server.fastmcp import FastMCP
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import Field
+
+from cloudwright_mcp import review_app
 
 
 def register(mcp: FastMCP) -> None:
@@ -75,7 +77,10 @@ def register(mcp: FastMCP) -> None:
         report = critique(spec, compliance=compliance, well_architected=well_architected)
         return report.as_dict()
 
-    @mcp.tool()
+    @mcp.tool(
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+        meta=review_app.register_resource(mcp),
+    )
     def review_change(
         head: Annotated[dict, Field(description="Proposed ArchSpec to review.")],
         base: Annotated[dict | None, Field(description="Baseline ArchSpec for the comparison.")] = None,
@@ -130,8 +135,9 @@ def register(mcp: FastMCP) -> None:
         except (ValueError, TypeError, ArithmeticError):
             message = "Invalid architecture revision or review options."
             return CallToolResult(content=[TextContent(type="text", text=message)], isError=True)
+        summary = review_app.text_summary(result, payload["summary"])
         return CallToolResult(
-            content=[TextContent(type="text", text=payload["summary"])],
-            structuredContent=payload,
+            content=[TextContent(type="text", text=summary)],
+            structuredContent={**payload, "summary": summary, "diagram": review_app.diagram(proposal, result)},
             isError=result.cost.pricing_failed,
         )

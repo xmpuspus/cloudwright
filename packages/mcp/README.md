@@ -41,7 +41,7 @@ Or add to your MCP client configuration:
 - **export**: Export to Terraform, CloudFormation, Mermaid, D2, C4, SBOM, or import a FINOS CALM architecture with a mapping report and recoverable input
 - **compare**: Compare architectures across cloud providers
 - **review_architecture**: free, offline scorer + linter + validator critique (no LLM)
-- **review_change**: compares baseline and proposed ArchSpecs with current prices, field changes and paired findings
+- **review_change**: compares baseline and proposed ArchSpecs with current prices, field changes and paired findings. Hosts supporting MCP Apps can open the bundled read-only diagram, focus a component or connection, and recheck the same inputs. Text and structured results also work over stdio with no UI.
 - **scan_compliance_controls**: Map findings to framework control IDs with optional OSCAL 1.1.2 output
 - **plan_infrastructure**: validates the Terraform export by default. Set `run_plan=true` to request a Terraform plan or Pulumi preview. Read the separate validation and preview states. Pulumi validate-only reports unsupported.
 - **plan_migration**: builds dependency-ordered waves, supplied-cost economics, and acceptance gates

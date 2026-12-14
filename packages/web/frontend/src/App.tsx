@@ -739,7 +739,8 @@ function App() {
   const specRecord = currentSpec as unknown as Record<string, unknown>;
   const reviewSpecRecord = (analysisTarget?.reviewSpec ?? currentSpec) as unknown as Record<string, unknown>;
   const reviewActive = activeTab === "review" && currentSpec !== null;
-  const showReviewDiagram = reviewActive && inspection?.component !== null;
+  const inspectingDiagram = Boolean(inspection?.component || inspection?.edgeId);
+  const showReviewDiagram = reviewActive && (!inspection || inspectingDiagram);
 
   const panelPlaceholder = (label: string) => (
     <EmptyState
@@ -956,7 +957,8 @@ function App() {
           "panel-host",
           reviewActive ? "panel-host--review" : "",
           showReviewDiagram ? "panel-host--review-diagram" : "",
-          reviewActive && inspection?.component ? "panel-host--inspecting" : "",
+          reviewActive && inspectingDiagram ? "panel-host--inspecting" : "",
+          reviewActive && inspection?.component ? "panel-host--inspecting-component" : "",
         ].join(" ")}>
           {visited.has("diagram") && (
             <section
@@ -975,6 +977,7 @@ function App() {
                     onSpecChange={handleSpecChange}
                     reviewMode={showReviewDiagram}
                     reviewComponent={reviewActive ? inspection?.component ?? undefined : undefined}
+                    reviewEdge={reviewActive ? inspection?.edgeId : undefined}
                     onCloseReview={reviewActive ? closeReviewInspection : undefined}
                   />
                   {busy && (

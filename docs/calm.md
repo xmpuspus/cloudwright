@@ -52,3 +52,33 @@ print(result.schema.state, result.pattern.state)
 ```
 
 The example returns `passed passed`. Redirecting the `database-access` source to `alb` retains its ID and returns `passed failed`. The pattern diagnostic gives the expected `web → db` route and the observed `alb → db` route. An unavailable validator leaves export usable and a required pattern unverified.
+
+## Review and export from the CLI
+
+```sh
+cloudwright export examples/change-review/base.yaml --format calm \
+  --calm-map examples/calm/by-id.relationships.json --output calm-output
+
+cloudwright --json check examples/change-review/base.yaml examples/change-review/head-saved.yaml \
+  --calm-pattern examples/calm/by-id.pattern.json \
+  --calm-sha256 3cc53ea59b01efa48d93471c3e6d19dcc416259fb0b390bd911daffe3c2c5113 \
+  --calm-map examples/calm/by-id.relationships.json --require calm-pattern
+```
+
+The export directory contains `architecture.calm.json` and `relationships.calm-map.json`. Use `--calm-map-output` to choose a separate sidecar path. For an advisory check, omit `--require`. `--calm` uses the locally configured policy when one exists and otherwise runs schema validation. Exit 1 means a required check failed or its evidence is unavailable. Exit 2 remains the input or execution failure status.
+
+## Select a trusted policy for API, browser, and MCP reviews
+
+Configure these variables in the process that serves the review. Set them from approved project artifacts. The exact paths belong to the host configuration.
+
+```sh
+export CLOUDWRIGHT_CALM_PATTERN_FILE="$(realpath examples/calm/by-id.pattern.json)"
+export CLOUDWRIGHT_CALM_PATTERN_SHA256=3cc53ea59b01efa48d93471c3e6d19dcc416259fb0b390bd911daffe3c2c5113
+export CLOUDWRIGHT_CALM_RELATIONSHIPS_FILE="$(realpath examples/calm/by-id.relationships.json)"
+```
+
+- Call `POST /api/review/change` or the MCP `review_change` tool with `calm: true` for advisory checks. Use `requirements: ["calm-pattern"]` for enforcement. The paired report includes independent schema and pattern states, provenance digests, and any redacted route mismatch.
+- In the browser review, select **Advisory** or **Required** under **CALM pattern**. **Inspect edge** highlights a mismatched connection. **Back to finding** or Esc restores the review row.
+- Call `POST /api/export` or MCP `export_architecture` with `format: "calm"` and an optional `calm_mapping` document. Read the architecture from `content` and persist the returned `calm_mapping`. The browser export view can load and download the map. `POST /api/download` supports `calm` and `calm-map` as separate JSON downloads.
+
+The CI fixture job reads the approved example from the PR base where available and independently verifies the pinned SHA-256 of the pattern, relationship map and validator lock before using them. The redirected graph exercises the mandatory policy's refusal.

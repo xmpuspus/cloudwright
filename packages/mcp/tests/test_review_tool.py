@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+import json
+import os
+import shutil
+from pathlib import Path
+
+import pytest
 from cloudwright.spec import ArchSpec, Component
 
 
@@ -96,3 +102,55 @@ def test_pricing_failure_carries_structured_evidence(register_tools, monkeypatch
     result = tool(base=_flawed_spec_dict(), head=_flawed_spec_dict(), requirements=["no-introduced-blockers"])
     assert result.isError
     assert result.structuredContent["review"]["decision"] == "missing-evidence"
+
+
+def test_calm_export_returns_portable_relationships(register_tools):
+    from cloudwright_mcp.tools import export
+
+    tool = register_tools(export)["export_architecture"]
+    response = tool(spec_json=_flawed_spec_dict(), format="calm")
+    assert json.loads(response["content"])["$schema"].endswith("/release/1.3/meta/calm.json")
+    assert response["calm_mapping"] == {"version": "1.0", "relationships": []}
+
+
+def test_mcp_calm_review_unavailable_is_a_policy_result(register_tools, monkeypatch, tmp_path):
+    from cloudwright_mcp.tools import review
+
+    approved = Path(__file__).resolve().parents[3] / "examples" / "calm"
+    monkeypatch.setenv("CLOUDWRIGHT_CALM_PATTERN_FILE", str(approved / "by-id.pattern.json"))
+    monkeypatch.setenv(
+        "CLOUDWRIGHT_CALM_PATTERN_SHA256", "3cc53ea59b01efa48d93471c3e6d19dcc416259fb0b390bd911daffe3c2c5113"
+    )
+    monkeypatch.setenv("CLOUDWRIGHT_CALM_BIN", str(tmp_path / "missing-calm"))
+    tool = register_tools(review)["review_change"]
+    result = tool(head=_flawed_spec_dict(), requirements=["calm-pattern"])
+    assert not result.isError
+    assert "Approved pattern unavailable" in result.content[0].text
+    assert result.structuredContent["review"]["decision"] == "missing-evidence"
+
+
+def test_mcp_calm_review_uses_host_policy_and_has_a_text_fallback(register_tools, monkeypatch):
+    if not shutil.which(os.environ.get("CLOUDWRIGHT_CALM_BIN", "calm")):
+        pytest.skip("The pinned validator is required for this integration case")
+    from cloudwright_mcp.tools import review
+
+    root = Path(__file__).resolve().parents[3]
+    base = ArchSpec.from_file(root / "examples/change-review/base.yaml")
+    proposal = base.model_copy(deep=True)
+    proposal.connections[-1].source = "alb"
+    approved = root / "examples" / "calm"
+    monkeypatch.setenv("CLOUDWRIGHT_CALM_PATTERN_FILE", str(approved / "by-id.pattern.json"))
+    monkeypatch.setenv("CLOUDWRIGHT_CALM_RELATIONSHIPS_FILE", str(approved / "by-id.relationships.json"))
+    digest = "3cc53ea59b01efa48d93471c3e6d19dcc416259fb0b390bd911daffe3c2c5113"
+    monkeypatch.setenv("CLOUDWRIGHT_CALM_PATTERN_SHA256", digest)
+    result = register_tools(review)["review_change"](
+        base=base.model_dump(),
+        head=proposal.model_dump(),
+        requirements=["calm-pattern"],
+    )
+    assert not result.isError
+    summary = result.content[0].text
+    assert summary.count("expected web → db, observed alb → db") == 1
+    report = result.structuredContent["review"]
+    assert report["decision"] == "violated"
+    assert report["calm"]["pattern_digest"] == digest

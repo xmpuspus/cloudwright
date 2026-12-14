@@ -87,6 +87,9 @@ def register(mcp: FastMCP) -> None:
         requirements: list[str] | None = None,
         base_sha: str | None = None,
         head_sha: str | None = None,
+        calm: Annotated[
+            bool, Field(description="Check CALM against the host's approved pattern and local validator.")
+        ] = False,
     ) -> CallToolResult:
         """Compare two architecture revisions offline.
 
@@ -108,6 +111,7 @@ def register(mcp: FastMCP) -> None:
                 workload_profile=workload_profile,
                 saved=saved,
                 requirements=requirements or [],
+                calm=calm,
             )
             result = compare_revisions(baseline, proposal, options, base_git_sha=base_sha, head_git_sha=head_sha)
         except (ValueError, TypeError, ArithmeticError):

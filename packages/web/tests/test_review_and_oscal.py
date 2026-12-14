@@ -8,6 +8,11 @@ were CLI-only. These tests cover the new ``POST /api/review`` route and the
 
 from __future__ import annotations
 
+import json
+import os
+import shutil
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -191,3 +196,60 @@ def test_paired_pricing_failure_keeps_review_evidence_and_refuses_policy(client,
     report = response.json()["review"]
     assert report["decision"] == "missing-evidence"
     assert report["cost"]["delta_monthly"] is None
+
+
+def test_calm_export_and_sidecar_download(client):
+    response = client.post("/api/export", json={"spec": _sample_spec(), "format": "calm"})
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert json.loads(payload["content"])["$schema"].endswith("/release/1.3/meta/calm.json")
+    assert payload["calm_mapping"] == {"version": "1.0", "relationships": []}
+    downloaded = client.post("/api/download", json={"spec": _sample_spec(), "format": "calm-map"})
+    assert downloaded.status_code == 200, downloaded.text
+    assert downloaded.headers["content-type"] == "application/json"
+    assert downloaded.headers["content-disposition"].endswith("sample.calm-map.json")
+    assert downloaded.json() == payload["calm_mapping"]
+
+
+def test_calm_review_keeps_unavailable_validator_visible(client, monkeypatch, tmp_path):
+    monkeypatch.setenv("CLOUDWRIGHT_CALM_BIN", str(tmp_path / "missing-calm"))
+    response = client.post("/api/review/change", json={"head": _sample_spec(), "requirements": ["calm-pattern"]})
+    assert response.status_code == 200, response.text
+    report = response.json()["review"]
+    assert report["decision"] == "missing-evidence"
+    assert report["calm"]["schema"]["state"] == "unavailable"
+    assert report["base"] is None
+
+
+def test_calm_review_uses_host_policy_and_links_the_redirected_edge(client, monkeypatch):
+    if not shutil.which(os.environ.get("CLOUDWRIGHT_CALM_BIN", "calm")):
+        pytest.skip("The pinned validator is required for this integration case")
+    from cloudwright import ArchSpec
+
+    root = Path(__file__).resolve().parents[3]
+    base = ArchSpec.from_file(root / "examples/change-review/base.yaml")
+    proposal = base.model_copy(deep=True)
+    proposal.connections[-1].source = "alb"
+    approved = root / "examples" / "calm"
+    monkeypatch.setenv("CLOUDWRIGHT_CALM_PATTERN_FILE", str(approved / "by-id.pattern.json"))
+    monkeypatch.setenv("CLOUDWRIGHT_CALM_RELATIONSHIPS_FILE", str(approved / "by-id.relationships.json"))
+    digest = "3cc53ea59b01efa48d93471c3e6d19dcc416259fb0b390bd911daffe3c2c5113"
+    monkeypatch.setenv("CLOUDWRIGHT_CALM_PATTERN_SHA256", digest)
+    response = client.post(
+        "/api/review/change",
+        json={"base": base.model_dump(), "head": proposal.model_dump(), "requirements": ["calm-pattern"]},
+    )
+    assert response.status_code == 200, response.text
+    report = response.json()["review"]
+    assert report["decision"] == "violated"
+    assert report["calm"]["pattern_digest"] == digest
+    assert report["calm"]["schema"]["state"] == "passed"
+    assert report["calm"]["pattern"]["diagnostics"] == [
+        {
+            "actual": ["alb", "db"],
+            "code": "relationship_endpoints_changed",
+            "connection_index": 2,
+            "expected": ["web", "db"],
+            "subject": "database-access",
+        }
+    ]

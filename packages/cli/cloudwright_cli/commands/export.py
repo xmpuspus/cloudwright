@@ -6,6 +6,8 @@ from typing import Annotated
 import typer
 from cloudwright import ArchSpec
 from cloudwright.exporter import FORMATS
+from cloudwright.exporter.calm import CalmProjection, CalmRelationshipMap
+from cloudwright.exporter.calm import project as project_calm
 from rich.console import Console
 from rich.syntax import Syntax
 
@@ -25,6 +27,7 @@ _SYNTAX_MAP = {
     "svg": "xml",
     "png": "text",
     "c4": "text",
+    "calm": "json",
     "sbom": "json",
     "aibom": "json",
 }
@@ -34,6 +37,7 @@ _SYNTAX_MAP = {
 # cloudwright.exporter.export_spec.
 _DIRECTORY_FORMATS = {
     "terraform",
+    "calm",
     "pulumi-ts",
     "pulumi-typescript",
     "pulumi-python",
@@ -43,11 +47,35 @@ _DIRECTORY_FORMATS = {
 # Primary entry filename per directory-format, used only for status messages.
 _DIRECTORY_ENTRY = {
     "terraform": "main.tf",
+    "calm": "architecture.calm.json",
     "pulumi-ts": "index.ts",
     "pulumi-typescript": "index.ts",
     "pulumi-python": "__main__.py",
     "pulumi-py": "__main__.py",
 }
+
+
+def _calm_output(
+    spec: ArchSpec,
+    output: Path | None,
+    directory: str | None,
+    source_map: Path | None,
+    target_map: Path | None,
+) -> CalmProjection:
+    projection = project_calm(spec, CalmRelationshipMap.from_file(source_map) if source_map else None)
+    if directory:
+        path = Path(directory)
+        output = path / "architecture.calm.json"
+        target_map = target_map or path / "relationships.calm-map.json"
+    if target_map and output and target_map.resolve() == output.resolve():
+        raise ValueError("Use distinct output paths for the CALM architecture and relationship map")
+    if directory:
+        Path(directory).mkdir(parents=True, exist_ok=True)
+    if output:
+        output.write_text(projection.to_json(), encoding="utf-8")
+    if target_map:
+        target_map.write_text(projection.relationships.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    return projection
 
 
 def export(
@@ -62,8 +90,10 @@ def export(
         ),
     ],
     output: Annotated[Path | None, typer.Option("--output", "-o", help="Output file or directory")] = None,
+    calm_map: Annotated[Path | None, typer.Option(help="Load a CALM relationship map.")] = None,
+    calm_map_output: Annotated[Path | None, typer.Option(help="Write the updated CALM relationship map.")] = None,
 ) -> None:
-    """Export an architecture spec to Terraform, Pulumi (TS/Python), CloudFormation, Mermaid, SVG, PNG, SBOM, or AIBOM."""
+    """Export an architecture spec to IaC, diagram, inventory, or CALM formats."""
     fmt = format.lower().strip()
     _aliases = {"cfn", "pulumi-typescript", "pulumi-py"}
     if fmt not in FORMATS and fmt not in _aliases:
@@ -74,6 +104,14 @@ def export(
             validate_output_path(output)
         except ValueError as e:
             emit_error(ctx, e)
+    if calm_map or calm_map_output:
+        if fmt != "calm":
+            emit_error(ctx, ValueError("CALM map options require --format calm"))
+        if calm_map_output:
+            try:
+                validate_output_path(calm_map_output)
+            except ValueError as e:
+                emit_error(ctx, e)
 
     spec = ArchSpec.from_file(spec_file)
 
@@ -120,11 +158,22 @@ def export(
                 "Install: curl -fsSL https://d2lang.com/install.sh | sh"
             )
 
+    projection = None
     with console.status(f"Exporting as {fmt}..."):
-        content = spec.export(fmt, output=output_str, output_dir=output_dir_str)
+        if fmt == "calm":
+            try:
+                projection = _calm_output(spec, output, output_dir_str, calm_map, calm_map_output)
+            except (OSError, ValueError) as e:
+                emit_error(ctx, e)
+            content = projection.to_json()
+        else:
+            content = spec.export(fmt, output=output_str, output_dir=output_dir_str)
 
     if is_json_mode(ctx):
-        emit_success(ctx, {"format": fmt, "content": content})
+        payload = {"format": fmt, "content": content}
+        if projection is not None:
+            payload["calm_mapping"] = projection.relationships.model_dump(mode="json")
+        emit_success(ctx, payload)
         return
 
     if output:

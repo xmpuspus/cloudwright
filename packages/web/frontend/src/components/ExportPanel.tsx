@@ -29,6 +29,7 @@ const FORMATS: Format[] = [
   { key: "d2", label: "D2", ext: "d2", tag: "D2", desc: "D2 diagram language", group: "Diagram source" },
   { key: "c4", label: "C4 container diagram", ext: "d2", tag: "C4", desc: "C4 Level 2 in D2", group: "Diagram source" },
   { key: "ascii", label: "ASCII", ext: "txt", tag: "TXT", desc: "Plain text for a terminal or a commit message", group: "Diagram source" },
+  { key: "calm", label: "CALM 1.3", ext: "calm.json", tag: "CALM", desc: "Architecture and relationship map", group: "Inventory and report" },
   { key: "sbom", label: "SBOM", ext: "json", tag: "BOM", desc: "CycloneDX software bill of materials", group: "Inventory and report" },
   { key: "aibom", label: "AIBOM", ext: "json", tag: "AI", desc: "OWASP AI bill of materials", group: "Inventory and report" },
   { key: "compliance", label: "Compliance report", ext: "md", tag: "MD", desc: "Findings and controls in Markdown", group: "Inventory and report" },
@@ -47,6 +48,7 @@ const TAG_COLORS: Record<string, string> = {
   d2: "#4f46e5",
   c4: "#0f766e",
   ascii: "#64748b",
+  calm: "#0f766e",
   sbom: "#059669",
   aibom: "#2563eb",
   compliance: "#be123c",
@@ -85,31 +87,37 @@ export default function ExportPanel({ spec, apiBase }: ExportPanelProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [calmInput, setCalmInput] = useState<Record<string, unknown> | null>(null);
+  const [calmMap, setCalmMap] = useState<Record<string, unknown> | null>(null);
   const preRef = useRef<HTMLPreElement>(null);
 
   const runExport = useCallback(
-    async (fmt: string) => {
+    async (fmt: string, mapping = calmInput) => {
       setActiveFormat(fmt);
       setLoading(true);
       setError(null);
       setCopied(false);
+      setCalmMap(null);
       try {
         const res = await fetch(`${apiBase}/export`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ spec, format: fmt }),
+          body: JSON.stringify({ spec, format: fmt, calm_mapping: fmt === "calm" ? mapping : undefined }),
         });
         if (!res.ok) throw new Error(await parseApiError(res));
         const data = await res.json();
         setContent(data.content || JSON.stringify(data, null, 2));
+        if (fmt === "calm") setCalmMap(data.calm_mapping ?? null);
+        return true;
       } catch (err) {
         setError(err instanceof Error ? err.message : "Export failed");
         setContent("");
+        return false;
       } finally {
         setLoading(false);
       }
     },
-    [spec, apiBase],
+    [spec, apiBase, calmInput],
   );
 
   const handleCopy = useCallback(async () => {
@@ -142,14 +150,38 @@ export default function ExportPanel({ spec, apiBase }: ExportPanelProps) {
     URL.revokeObjectURL(url);
   }, [content, activeFormat, activeFmt]);
 
+  const loadCalmMap = async (file: File) => {
+    try {
+      if (file.size > 1024 * 1024) throw new Error("Choose a CALM relationship map under 1 MB.");
+      const mapping = JSON.parse(await file.text());
+      if (!mapping || typeof mapping !== "object" || Array.isArray(mapping)) {
+        throw new Error("Choose a CALM relationship map JSON file.");
+      }
+      if (await runExport("calm", mapping)) setCalmInput(mapping);
+    } catch {
+      setContent("");
+      setCalmMap(null);
+      setError("Could not read the CALM relationship map.");
+    }
+  };
+
+  const downloadCalmMap = () => {
+    if (!calmMap) return;
+    const url = URL.createObjectURL(new Blob([JSON.stringify(calmMap, null, 2) + "\n"], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "relationships.calm-map.json";
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
   const lineCount = content ? content.split("\n").length : 0;
 
   return (
     <div className="panel__body panel__body--wide">
       <h2 className="panel__title">Export Architecture</h2>
       <p className="panel__lede">
-        Thirteen formats off one spec. The infrastructure formats carry the safe defaults, so
-        encryption, versioning and public-access blocks are already in the generated code.
+        The infrastructure formats carry encryption, versioning and public-access defaults.
       </p>
 
       {GROUPS.map((group) => (
@@ -201,6 +233,21 @@ export default function ExportPanel({ spec, apiBase }: ExportPanelProps) {
       )}
 
       {error && <div className="callout callout--danger">{error}</div>}
+      {activeFormat === "calm" && (
+        <label className="review-options">
+          Load CALM relationship map
+          <input
+            type="file"
+            accept=".json"
+            disabled={loading}
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = "";
+              if (file) void loadCalmMap(file);
+            }}
+          />
+        </label>
+      )}
 
       {content && !loading && (
         <div className="card">
@@ -221,6 +268,7 @@ export default function ExportPanel({ spec, apiBase }: ExportPanelProps) {
                 <Icon name="download" size={13} />
                 Download
               </button>
+              {calmMap && <button className="btn btn--sm" onClick={downloadCalmMap}>Download relationship map</button>}
             </span>
           </div>
           <div style={{ maxHeight: "60vh", overflow: "auto" }}>

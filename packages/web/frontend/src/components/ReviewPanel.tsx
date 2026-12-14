@@ -52,6 +52,13 @@ interface ReviewCheck {
   reason: string;
 }
 
+interface CalmDiagnostic {
+  subject: string;
+  expected: [string, string];
+  actual: [string, string];
+  connection_index: number | null;
+}
+
 interface ChangeReview {
   changes: FieldChange[];
   findings: FindingChange[];
@@ -60,6 +67,7 @@ interface ChangeReview {
   checks: ReviewCheck[];
   introduced_blockers: number | null;
   fingerprint: string;
+  calm?: { pattern: { diagnostics: CalmDiagnostic[] } } | null;
 }
 
 interface FindingRow {
@@ -73,6 +81,7 @@ export interface ReviewSelection {
   id: string;
   alternatives: string[];
   component: string | null;
+  edgeId?: string;
   finding: Finding;
   scrollTop: number;
 }
@@ -124,7 +133,11 @@ function fieldValue(value: unknown) {
   return value === undefined ? "Absent" : JSON.stringify(value, null, 2);
 }
 
-function ChangeSummary({ report }: { report: ChangeReview }) {
+function ChangeSummary({ report, onInspectEdge, edgeRef }: {
+  report: ChangeReview;
+  onInspectEdge: (diagnostic: CalmDiagnostic) => void;
+  edgeRef: (id: string, element: HTMLButtonElement | null) => void;
+}) {
   const { base, head, delta_monthly } = report.cost;
   const basePrices = new Map(base?.breakdown?.map((line) => [line.component_id, line.monthly]));
   const headPrices = new Map(head?.breakdown?.map((line) => [line.component_id, line.monthly]));
@@ -148,6 +161,19 @@ function ChangeSummary({ report }: { report: ChangeReview }) {
           </div>
         ))}
       </dl>
+      {report.calm?.pattern.diagnostics.map((diagnostic) => (
+        <div className="callout" key={diagnostic.subject}>
+          <p><code>{diagnostic.subject}</code> expects {diagnostic.expected.join(" → ")}. Observed {diagnostic.actual.join(" → ")}.</p>
+          {diagnostic.connection_index !== null && (
+            <button
+              className="btn btn--sm"
+              ref={(element) => edgeRef("calm:" + diagnostic.subject, element)}
+              onClick={() => onInspectEdge(diagnostic)}
+              aria-label={`Inspect edge ${diagnostic.subject}`}
+            >Inspect edge</button>
+          )}
+        </div>
+      ))}
       {([["Base", base], ["Current", head]] as const).map(([label, price]) => price && (
         price.unpriced_components.length > 0 || price.omitted_transfer_connections.length > 0 || price.reason
       ) && (
@@ -199,6 +225,7 @@ export default function ReviewPanel({
 }: ReviewPanelProps) {
   const [wellArchitected, setWellArchitected] = useState(false);
   const [framework, setFramework] = useState("soc2");
+  const [calmPolicy, setCalmPolicy] = useState("off");
   const [requestCount, requestReview] = useState(0);
   const [filter, setFilter] = useState("all");
   const [result, setResult] = useState<{
@@ -206,6 +233,7 @@ export default function ReviewPanel({
     baseline: ReviewPanelProps["baseline"];
     framework: string;
     wellArchitected: boolean;
+    calmPolicy: string;
     report: ReviewResult;
   } | null>(null);
   const [loading, setLoading] = useState(false);
@@ -215,7 +243,8 @@ export default function ReviewPanel({
   const runButton = useRef<HTMLButtonElement>(null);
   const globalBack = useRef<HTMLButtonElement>(null);
   const report = result?.revision === revision && result.baseline === baseline &&
-    result.framework === framework && result.wellArchitected === wellArchitected ? result.report : null;
+    result.framework === framework && result.wellArchitected === wellArchitected &&
+    result.calmPolicy === calmPolicy ? result.report : null;
   const rows = reportRows(report);
   const shownRows = rows.filter(({ finding, disposition, introducedBlocker }) => {
     if (filter === "introduced") return introducedBlocker;
@@ -224,8 +253,9 @@ export default function ReviewPanel({
     if (filter === "resource") return Boolean(finding.component);
     return true;
   });
-  const reportLevel = inspection && !inspection.component;
-  const reviewTarget = baseline ? pairedHead : spec;
+  const reportLevel = inspection && !inspection.component && !inspection.edgeId;
+  const pair = baseline !== null || calmPolicy !== "off";
+  const reviewTarget = pair ? pairedHead : spec;
 
   useEffect(() => {
     if (!baseline) setFilter((value) => value === "introduced" || value === "resolved" ? "all" : value);
@@ -237,13 +267,16 @@ export default function ReviewPanel({
     setLoading(true);
     setError(null);
     const timeout = window.setTimeout(async () => {
-      const pair = baseline !== null;
       try {
         const response = await fetch(apiBase + "/review" + (pair ? "/change" : ""), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(pair
-            ? { base: baseline, head: reviewTarget, compliance: [framework], well_architected: wellArchitected }
+            ? {
+              base: baseline, head: reviewTarget, compliance: [framework], well_architected: wellArchitected,
+              calm: calmPolicy !== "off",
+              requirements: calmPolicy === "required" ? ["calm-pattern"] : [],
+            }
             : { spec: reviewTarget, well_architected: wellArchitected }),
           signal: controller.signal,
         });
@@ -253,7 +286,7 @@ export default function ReviewPanel({
         if (!response.ok && !partial?.review?.cost) throw new Error(await parseApiError(response));
         const data = partial ?? await response.json();
         const report: ReviewResult = pair ? { kind: "change", value: data.review } : { kind: "single", value: data };
-        if (!controller.signal.aborted) setResult({ revision, baseline, framework, wellArchitected, report });
+        if (!controller.signal.aborted) setResult({ revision, baseline, framework, wellArchitected, calmPolicy, report });
       } catch (error) {
         if (!controller.signal.aborted) setError(error instanceof Error ? error.message : "Review failed");
       } finally {
@@ -264,7 +297,7 @@ export default function ReviewPanel({
       window.clearTimeout(timeout);
       controller.abort();
     };
-  }, [apiBase, baseline, disabled, framework, requestCount, reviewTarget, revision, wellArchitected]);
+  }, [apiBase, baseline, calmPolicy, disabled, framework, pair, requestCount, reviewTarget, revision, wellArchitected]);
 
   useEffect(() => {
     if (!reportLevel) return;
@@ -308,6 +341,29 @@ export default function ReviewPanel({
     });
   };
 
+  const inspectEdge = (diagnostic: CalmDiagnostic) => {
+    const index = diagnostic.connection_index;
+    if (index === null) return;
+    const connections = spec.connections as { source: string; target: string }[] | undefined;
+    const edge = connections?.[index];
+    if (!edge || edge.source !== diagnostic.actual[0] || edge.target !== diagnostic.actual[1]) {
+      setAnnouncement("The reported relationship is unavailable in this revision.");
+      return;
+    }
+    const id = "calm:" + diagnostic.subject;
+    setAnnouncement("");
+    onInspect({
+      id, component: null, edgeId: `edge:${edge.source}:${edge.target}:${index}`,
+      alternatives: shownRows.map((row) => row.id),
+      finding: {
+        component: null, code: diagnostic.subject, severity: "high", source: "calm",
+        message: "Approved CALM route changed",
+        recommendation: "Recheck the edge against the approved pattern.",
+      },
+      scrollTop: rowButtons.current.get(id)?.closest("#panel-review")?.scrollTop ?? 0,
+    });
+  };
+
   return (
     <div className="panel__body">
       <h2 className="panel__title">{baseline ? "Change review" : "Architecture review"}</h2>
@@ -327,6 +383,14 @@ export default function ReviewPanel({
         <input type="checkbox" checked={wellArchitected} onChange={(event) => setWellArchitected(event.target.checked)} />
         Include Well-Architected checks
       </label>
+      <label className="review-options">
+        CALM pattern
+        <select value={calmPolicy} className="field" onChange={(event) => setCalmPolicy(event.target.value)}>
+          <option value="off">Off</option>
+          <option value="advisory">Advisory</option>
+          <option value="required">Required</option>
+        </select>
+      </label>
       <button ref={runButton} className="btn btn--primary" onClick={() => requestReview((count) => count + 1)} disabled={loading || disabled}>
         {loading ? "Reviewing..." : "Run review"}
       </button>
@@ -343,7 +407,16 @@ export default function ReviewPanel({
           <p>{inspection.finding.recommendation}</p>
         </section>
       )}
-      {report?.kind === "change" && <ChangeSummary report={report.value} />}
+      {report?.kind === "change" && (
+        <ChangeSummary
+          report={report.value}
+          onInspectEdge={inspectEdge}
+          edgeRef={(id, element) => {
+            if (element) rowButtons.current.set(id, element);
+            else rowButtons.current.delete(id);
+          }}
+        />
+      )}
       {report?.kind === "single" && (
         <dl className="review-totals">
           <div><dt>Grade</dt><dd>{report.value.grade} ({report.value.score.toFixed(0)}/100)</dd></div>

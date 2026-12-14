@@ -1,0 +1,78 @@
+"""Trusted inputs and bounded CALM evidence for a paired architecture review."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from cloudwright.calm import ApprovedPattern, CalmCheck, CalmValidation, validate
+from cloudwright.exporter.calm import CalmRelationshipKey, CalmRelationshipMap, project
+from cloudwright.spec import ArchSpec
+
+
+@dataclass(frozen=True)
+class CalmReviewInputs:
+    pattern: ApprovedPattern | None = None
+    mapping: CalmRelationshipMap | None = None
+
+    @classmethod
+    def from_files(
+        cls, pattern: Path | None = None, digest: str | None = None, mapping: Path | None = None
+    ) -> CalmReviewInputs:
+        if (pattern is None) != (digest is None) or (digest is not None and not re.fullmatch(r"[a-f0-9]{64}", digest)):
+            raise ValueError("Supply the approved CALM pattern file and its SHA-256 together")
+        return cls(
+            ApprovedPattern.from_file(pattern, digest) if pattern is not None and digest is not None else None,
+            CalmRelationshipMap.from_file(mapping) if mapping is not None else None,
+        )
+
+    @classmethod
+    def from_environment(cls) -> CalmReviewInputs:
+        """Read project/operator-owned inputs without taking file paths from a review request."""
+        pattern = os.environ.get("CLOUDWRIGHT_CALM_PATTERN_FILE")
+        mapping = os.environ.get("CLOUDWRIGHT_CALM_RELATIONSHIPS_FILE")
+        return cls.from_files(
+            Path(pattern) if pattern else None,
+            os.environ.get("CLOUDWRIGHT_CALM_PATTERN_SHA256"),
+            Path(mapping) if mapping else None,
+        )
+
+    def fingerprint_inputs(self) -> dict:
+        mapping_digest = None
+        if self.mapping:
+            rows = tuple(sorted(self.mapping.relationships, key=lambda row: row.id))
+            canonical = self.mapping.model_copy(update={"relationships": rows}).model_dump(mode="json")
+            mapping_digest = hashlib.sha256(json.dumps(canonical, sort_keys=True).encode()).hexdigest()
+        return {
+            "approved_pattern": self.pattern.digest if self.pattern else None,
+            "pattern_bytes": hashlib.sha256(self.pattern.content).hexdigest() if self.pattern else None,
+            "relationship_mapping": mapping_digest,
+        }
+
+
+def assess(head: ArchSpec, inputs: CalmReviewInputs | None) -> tuple[CalmValidation, dict]:
+    try:
+        trusted = inputs if inputs is not None else CalmReviewInputs.from_environment()
+    except (OSError, ValueError):
+        unavailable = CalmCheck("unavailable", "Trusted CALM project settings could not be read")
+        return CalmValidation(unavailable, unavailable), {}
+    identity = trusted.fingerprint_inputs()
+    try:
+        projection = project(head, trusted.mapping)
+    except ValueError:
+        failed = CalmCheck("error", "CALM projection needs valid, distinguishable relationships and ports")
+        skipped = CalmCheck("skipped", "CALM projection could not be checked")
+        return CalmValidation(failed, skipped, pattern_digest=identity["approved_pattern"]), identity
+    report = validate(projection.architecture, trusted.pattern)
+    if report.pattern.diagnostics:
+        coordinates = {CalmRelationshipKey.from_connection(conn): index for index, conn in enumerate(head.connections)}
+        edge_indices = {row.id: coordinates[row.key()] for row in projection.relationships.relationships}
+        diagnostics = tuple(
+            replace(item, connection_index=edge_indices.get(item.subject)) for item in report.pattern.diagnostics
+        )
+        report = replace(report, pattern=replace(report.pattern, diagnostics=diagnostics))
+    return report, identity

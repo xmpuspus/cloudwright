@@ -7,6 +7,8 @@ import re
 
 from cloudwright import ArchSpec
 from cloudwright.exporter import FORMATS, export_spec
+from cloudwright.exporter.calm import CalmRelationshipMap
+from cloudwright.exporter.calm import project as project_calm
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
@@ -20,6 +22,7 @@ router = APIRouter()
 class ExportRequest(BaseModel):
     spec: dict
     format: str
+    calm_mapping: CalmRelationshipMap | None = None
 
 
 @router.post("/export")
@@ -35,6 +38,18 @@ def export(req: ExportRequest, request: Request):
             raise HTTPException(
                 status_code=400, detail=f"Unknown format: {req.format}. Supported: {', '.join(FORMATS)}"
             )
+        if req.format == "calm":
+            try:
+                projection = project_calm(spec, req.calm_mapping)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400, detail="CALM relationships or ports could not be represented"
+                ) from exc
+            return {
+                "content": projection.to_json(),
+                "format": "calm",
+                "calm_mapping": projection.relationships.model_dump(mode="json"),
+            }
         content = export_spec(spec, req.format)
         return {"content": content, "format": req.format}
     except HTTPException:
@@ -56,9 +71,26 @@ async def download(request: Request):
             return err
         fmt = data.get("format", "terraform")
         safe_name = re.sub(r"[^\w\-.]", "-", spec.name.lower())
+        media_type = "text/plain"
         if fmt == "yaml":
             content = spec.to_yaml()
             filename = f"{safe_name}.yaml"
+        elif fmt in {"calm", "calm-map"}:
+            try:
+                supplied_map = data.get("calm_mapping")
+                mapping = CalmRelationshipMap.model_validate(supplied_map) if supplied_map is not None else None
+                projection = project_calm(spec, mapping)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400, detail="CALM relationships or ports could not be represented"
+                ) from exc
+            if fmt == "calm":
+                content = projection.to_json()
+                filename = f"{safe_name}.calm.json"
+            else:
+                content = projection.relationships.model_dump_json(indent=2) + "\n"
+                filename = f"{safe_name}.calm-map.json"
+            media_type = "application/json"
         elif fmt not in FORMATS:
             raise HTTPException(status_code=400, detail=f"Unknown format: {fmt}. Supported: yaml, {', '.join(FORMATS)}")
         else:
@@ -68,7 +100,7 @@ async def download(request: Request):
             filename = f"{safe_name}.{ext}"
         return Response(
             content=content,
-            media_type="text/plain",
+            media_type=media_type,
             headers={"Content-Disposition": f"attachment; filename={filename}"},
         )
     except HTTPException:

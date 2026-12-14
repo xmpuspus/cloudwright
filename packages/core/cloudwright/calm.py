@@ -65,6 +65,7 @@ class CalmDiagnostic:
     subject: str
     expected: tuple[str, str]
     actual: tuple[str, str]
+    connection_index: int | None = None
 
 
 @dataclass(frozen=True)

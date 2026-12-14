@@ -26,13 +26,14 @@ def register(mcp: FastMCP) -> None:
                     "Values: 'terraform' (HCL with provider blocks, 24 AWS / 11 GCP / 10 "
                     "Azure resource types), 'cloudformation' (YAML template with "
                     "Parameters/Outputs), 'mermaid' (tier-grouped flowchart), "
-                    "'d2' (D2 diagram), 'sbom' (CycloneDX 1.5 service bill of materials), "
+                    "'d2' (D2 diagram), 'calm' (CALM 1.3 architecture), 'sbom' (CycloneDX 1.5 service bill of materials), "
                     "'aibom' (OWASP AI bill of materials), 'compliance' (audit-ready "
                     "markdown report)."
                 ),
                 examples=["terraform", "cloudformation", "mermaid", "d2", "sbom"],
             ),
         ] = "terraform",
+        calm_mapping: Annotated[dict | None, Field(description="Saved CALM relationship map for format calm.")] = None,
     ) -> dict:
         """Export an architecture spec to Terraform, CloudFormation, Mermaid, D2, or other formats.
 
@@ -49,9 +50,19 @@ def register(mcp: FastMCP) -> None:
         content.
         """
         from cloudwright.exporter import export_spec
+        from cloudwright.exporter.calm import CalmRelationshipMap, project
         from cloudwright.spec import ArchSpec
 
         spec = ArchSpec.model_validate(spec_json)
+        if format.strip().lower() == "calm":
+            projection = project(
+                spec, CalmRelationshipMap.model_validate(calm_mapping) if calm_mapping is not None else None
+            )
+            return {
+                "format": "calm",
+                "content": projection.to_json(),
+                "calm_mapping": projection.relationships.model_dump(mode="json"),
+            }
         content = export_spec(spec, fmt=format)
         return {"format": format, "content": content}
 

@@ -14,6 +14,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from cloudwright import __version__
+from cloudwright.calm import CalmValidation
+from cloudwright.calm_review import CalmReviewInputs
+from cloudwright.calm_review import assess as assess_calm
 from cloudwright.cost import CostEngine
 from cloudwright.critique import CritiqueFinding, CritiqueReport, critique
 from cloudwright.spec import ArchSpec, ComponentCost, CostEstimate
@@ -32,7 +35,8 @@ class ChangeReviewOptions(BaseModel):
     pricing_tier: Literal["on_demand", "reserved_1yr", "reserved_3yr", "spot"] = "on_demand"
     workload_profile: Literal["small", "medium", "large", "enterprise"] | None = None
     saved: bool = False
-    requirements: list[Literal["no-introduced-blockers", "preview"]] = Field(default_factory=list)
+    requirements: list[Literal["no-introduced-blockers", "preview", "calm-pattern"]] = Field(default_factory=list)
+    calm: bool = False
 
     @field_validator("compliance")
     @classmethod
@@ -131,13 +135,25 @@ class ChangeReview(BaseModel):
     findings: list[FindingChange]
     introduced_blockers: int | None
     decision: Decision
+    calm: CalmValidation | None = None
 
     def summary_line(self) -> str:
         if self.base is None:
-            return "Baseline unavailable. Current analysis only."
-        delta = self.cost.delta_monthly
-        price = f"{delta:+,.2f} {self.cost.head.currency}/month" if delta is not None else "monthly change unknown"
-        return f"{len(self.changes)} changes. {price}. {self.introduced_blockers} introduced blocking findings."
+            summary = "Baseline unavailable. Current analysis only."
+        else:
+            delta = self.cost.delta_monthly
+            price = f"{delta:+,.2f} {self.cost.head.currency}/month" if delta is not None else "monthly change unknown"
+            summary = f"{len(self.changes)} changes. {price}. {self.introduced_blockers} introduced blocking findings."
+        if self.calm:
+            summary += f" CALM schema {self.calm.schema.state}. Approved pattern {self.calm.pattern.state}."
+            if self.decision != "advisory":
+                summary += f" Policy {self.decision}."
+            for diagnostic in self.calm.pattern.diagnostics:
+                summary += (
+                    f" {diagnostic.subject}: expected {' → '.join(diagnostic.expected)}, "
+                    f"observed {' → '.join(diagnostic.actual)}."
+                )
+        return summary
 
 
 def _canonical(value: Any) -> str:
@@ -378,17 +394,24 @@ def _paired_cost(
 
 
 def _decision(
-    options: ChangeReviewOptions, introduced: int | None, costs: ReviewCosts, controls: ReviewCheck
+    options: ChangeReviewOptions,
+    introduced: int | None,
+    costs: ReviewCosts,
+    controls: ReviewCheck,
+    calm: CalmValidation | None,
 ) -> Decision:
     if not options.requirements:
         return "advisory"
-    if "no-introduced-blockers" in options.requirements and introduced:
+    blockers_required = "no-introduced-blockers" in options.requirements
+    pattern_required = "calm-pattern" in options.requirements
+    if (blockers_required and introduced) or (pattern_required and calm and calm.pattern.state == "failed"):
         return "violated"
     if (
         "preview" in options.requirements
-        or introduced is None
+        or (blockers_required and introduced is None)
         or costs.pricing_failed
         or controls.status == "unavailable"
+        or (pattern_required and (calm is None or calm.pattern.state != "passed"))
     ):
         return "missing-evidence"
     return "satisfied"
@@ -412,7 +435,9 @@ def _compliance_check(options: ChangeReviewOptions, base: CritiqueReport | None,
     )
 
 
-def _checks(base_known: bool, costs: ReviewCosts, controls: ReviewCheck) -> list[ReviewCheck]:
+def _checks(
+    base_known: bool, costs: ReviewCosts, controls: ReviewCheck, calm: CalmValidation | None
+) -> list[ReviewCheck]:
     if costs.pricing_failed:
         pricing = ReviewCheck(name="pricing", status="failed", reason="At least one pricing calculation failed.")
     elif costs.delta_monthly is None:
@@ -437,8 +462,19 @@ def _checks(base_known: bool, costs: ReviewCosts, controls: ReviewCheck) -> list
         ),
         controls,
         ReviewCheck(name="preview", status="skipped", reason="No preview evidence was supplied."),
-        ReviewCheck(name="pattern", status="skipped", reason="No pattern evidence was supplied."),
     ]
+    if calm is None:
+        checks.append(ReviewCheck(name="pattern", status="skipped", reason="No pattern evidence was supplied."))
+    else:
+        for name, result in (("calm-schema", calm.schema), ("pattern", calm.pattern)):
+            checks.append(
+                ReviewCheck(
+                    name=name,
+                    status="unavailable" if result.state == "error" else result.state,
+                    reason=result.reason,
+                    version=calm.validator_version or __version__,
+                )
+            )
     return checks
 
 
@@ -450,6 +486,7 @@ def review_change(
     base_git_sha: str | None = None,
     head_git_sha: str | None = None,
     engine: CostEngine | None = None,
+    calm_inputs: CalmReviewInputs | None = None,
 ) -> ChangeReview:
     """Create paired evidence and leave the two source documents unchanged."""
     options = options or ChangeReviewOptions()
@@ -480,7 +517,14 @@ def review_change(
     findings = compare_findings(base_critique.findings if base_critique else None, head_critique.findings)
     controls = _compliance_check(options, base_critique, head_critique)
     introduced = sum(row.introduced_blocker for row in findings) if base else None
-    policy_digest = _digest(options.model_dump(include={"compliance", "well_architected", "requirements"}))
+    calm = None
+    calm_identity: dict = {}
+    if options.calm or "calm-pattern" in options.requirements or calm_inputs is not None:
+        calm, calm_identity = assess_calm(head, calm_inputs)
+    policy_inputs = options.model_dump(include={"compliance", "well_architected", "requirements"})
+    if calm:
+        policy_inputs["calm"] = {"schema_digest": calm.schema_digest, **calm_identity}
+    policy_digest = _digest(policy_inputs)
     costs = _paired_cost(base, head, base_cost, head_cost)
     return ChangeReview(
         generated_at=datetime.now(UTC),
@@ -494,6 +538,7 @@ def review_change(
                 policy_digest,
                 __version__,
                 "1.0",
+                calm.as_dict() if calm else None,
             ]
         ),
         base=base_revision,
@@ -502,10 +547,11 @@ def review_change(
         catalog_date=catalog_date,
         policy_digest=policy_digest,
         pricing_inputs=options,
-        checks=_checks(base is not None, costs, controls),
+        checks=_checks(base is not None, costs, controls, calm),
         cost=costs,
         changes=_structure(base, head) if base else [],
         findings=findings,
         introduced_blockers=introduced,
-        decision=_decision(options, introduced, costs, controls),
+        decision=_decision(options, introduced, costs, controls, calm),
+        calm=calm,
     )

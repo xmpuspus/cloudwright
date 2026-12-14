@@ -10,6 +10,7 @@ from typing import Annotated
 import typer
 import yaml
 from cloudwright import ArchSpec
+from cloudwright.calm_review import CalmReviewInputs
 from cloudwright.change_review import ChangeReview, ChangeReviewOptions, review_change
 
 from cloudwright_cli.output import emit_error, emit_success, is_json_mode
@@ -20,13 +21,21 @@ def check(
     base: Annotated[Path | None, typer.Argument(help="Baseline architecture file.")] = None,
     head: Annotated[Path | None, typer.Argument(help="Proposed architecture file.")] = None,
     compliance: Annotated[list[str] | None, typer.Option(help="Framework to assess. Repeat for more than one.")] = None,
-    require: Annotated[list[str] | None, typer.Option(help="Require no-introduced-blockers or preview.")] = None,
+    require: Annotated[
+        list[str] | None, typer.Option(help="Require no-introduced-blockers, preview, or calm-pattern.")
+    ] = None,
     pricing_tier: Annotated[str, typer.Option(help="Tier to use for both quotes.")] = "on_demand",
     workload_profile: Annotated[str | None, typer.Option(help="Workload defaults to use for both quotes.")] = None,
     saved: Annotated[bool, typer.Option(help="Use the two quotes embedded in the files.")] = False,
     well_architected: Annotated[bool, typer.Option(help="Include AWS Well-Architected checks.")] = False,
     base_sha: Annotated[str | None, typer.Option(help="Full Git object ID of the baseline.")] = None,
     head_sha: Annotated[str | None, typer.Option(help="Full Git object ID of the proposal.")] = None,
+    calm: Annotated[
+        bool, typer.Option("--calm", help="Check CALM schema and any configured approved pattern.")
+    ] = False,
+    calm_pattern: Annotated[Path | None, typer.Option(help="Trusted CALM pattern file to evaluate.")] = None,
+    calm_sha256: Annotated[str | None, typer.Option(help="Independently approved pattern SHA-256.")] = None,
+    calm_map: Annotated[Path | None, typer.Option(help="Versioned relationship map for this comparison.")] = None,
 ) -> None:
     """Compare two revisions without invoking an LLM or an infrastructure preview."""
     if base is None or head is None:
@@ -41,10 +50,16 @@ def check(
             workload_profile=workload_profile,
             saved=saved,
             well_architected=well_architected,
+            calm=calm,
         )
+        calm_inputs = None
+        if calm_pattern is not None or calm_sha256 is not None or calm_map is not None:
+            calm_inputs = CalmReviewInputs.from_files(calm_pattern, calm_sha256, calm_map)
         baseline = ArchSpec.from_file(base)
         proposal = ArchSpec.from_file(head)
-        result = review_change(baseline, proposal, options, base_git_sha=base_sha, head_git_sha=head_sha)
+        result = review_change(
+            baseline, proposal, options, base_git_sha=base_sha, head_git_sha=head_sha, calm_inputs=calm_inputs
+        )
     except (TypeError, ArithmeticError):
         emit_error(
             ctx,

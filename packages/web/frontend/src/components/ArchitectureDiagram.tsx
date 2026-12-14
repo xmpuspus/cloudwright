@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useCallback, useEffect } from "react";
+import React, { useMemo, useState, useCallback, useEffect, useRef } from "react";
 import {
   ReactFlow,
   Background,
@@ -608,12 +608,14 @@ function ArchitectureDiagram({
   onSpecChange,
   reviewMode = false,
   reviewComponent,
+  reviewEdge,
   onCloseReview,
 }: {
   spec: ArchSpec;
   onSpecChange: (spec: ArchSpec) => void | Promise<void>;
   reviewMode?: boolean;
   reviewComponent?: string;
+  reviewEdge?: string;
   onCloseReview?: () => void;
 }) {
   const [showBoundaries, setShowBoundaries] = useState(true);
@@ -623,10 +625,25 @@ function ArchitectureDiagram({
     { kind: "component"; id: string; label: string } | { kind: "edges"; ids: string[] } | null
   >(null);
   const { notify } = useToast();
+  const reviewEdgeBack = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (reviewComponent) setSelectedNode(reviewComponent);
   }, [reviewComponent]);
+
+  useEffect(() => {
+    if (!reviewEdge) return;
+    setSelectedNode(null);
+    reviewEdgeBack.current?.focus();
+    const returnToReview = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        event.preventDefault();
+        onCloseReview?.();
+      }
+    };
+    window.addEventListener("keydown", returnToReview);
+    return () => window.removeEventListener("keydown", returnToReview);
+  }, [onCloseReview, reviewEdge]);
 
   const closeInspector = useCallback(() => {
     setSelectedNode(null);
@@ -700,8 +717,13 @@ function ArchitectureDiagram({
   useEffect(() => {
     const nodes = buildNodes(spec, showBoundaries, costMap);
     setNodes(reviewComponent ? nodes.map((node) => ({ ...node, selected: node.id === reviewComponent })) : nodes);
-    setEdges(buildEdges(spec));
-  }, [spec, showBoundaries, costMap, reviewComponent, setNodes, setEdges]);
+    setEdges(buildEdges(spec).map((edge) => edge.id === reviewEdge ? {
+      ...edge,
+      selected: true,
+      style: { ...edge.style, stroke: "var(--accent)", strokeWidth: 3 },
+      markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: "var(--accent)" },
+    } : edge));
+  }, [spec, showBoundaries, costMap, reviewComponent, reviewEdge, setNodes, setEdges]);
 
   const onNodeClick = useCallback((_event: React.MouseEvent, node: Node) => {
     if (!node.id.startsWith("boundary-")) {
@@ -959,13 +981,23 @@ function ArchitectureDiagram({
         <Controls />
         <FitOnChange signature={layoutSignature} component={reviewComponent} />
       </ReactFlow>
-      <DiagramLegend components={spec.components} />
-      <DiagramControls
-        showBoundaries={showBoundaries}
-        onToggleBoundaries={() => setShowBoundaries((value) => !value)}
-        onExportSvg={() => handleExport("svg")}
-        onExportPng={() => handleExport("png")}
-      />
+      {reviewEdge && (
+        <button
+          ref={reviewEdgeBack}
+          className="btn btn--sm"
+          style={{ position: "absolute", top: "var(--space-3)", right: "var(--space-3)", zIndex: 3 }}
+          onClick={onCloseReview}
+        >Back to finding</button>
+      )}
+      {!reviewEdge && <DiagramLegend components={spec.components} />}
+      {!reviewEdge && (
+        <DiagramControls
+          showBoundaries={showBoundaries}
+          onToggleBoundaries={() => setShowBoundaries((value) => !value)}
+          onExportSvg={() => handleExport("svg")}
+          onExportPng={() => handleExport("png")}
+        />
+      )}
       <NodeSidePanel
         component={selectedComponent ?? null}
         cost={selectedCost}

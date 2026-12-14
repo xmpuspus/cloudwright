@@ -2,11 +2,13 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).parents[3]
 FIXTURES = ROOT / "examples" / "change-review"
@@ -74,3 +76,83 @@ def test_check_rejects_unusable_config_and_negative_transfer(tmp_path, old, new)
     result = run_check(FIXTURES / "base.yaml", broken)
     assert result.returncode == 2
     assert json.loads(result.stdout)["error"]["code"]
+
+
+def test_required_calm_without_validator_reports_missing_evidence(monkeypatch, tmp_path):
+    monkeypatch.setenv("CLOUDWRIGHT_CALM_BIN", str(tmp_path / "missing-calm"))
+    result = run_check(FIXTURES / "base.yaml", FIXTURES / "base.yaml", "--require", "calm-pattern")
+    assert result.returncode == 1, result.stderr
+    report = json.loads(result.stdout)["data"]["review"]
+    assert report["decision"] == "missing-evidence"
+    assert report["calm"]["schema"]["state"] == "unavailable"
+    assert report["cost"]["delta_monthly"] == 0
+
+
+@pytest.mark.parametrize(("redirect", "exit_code", "decision"), [(False, 0, "satisfied"), (True, 1, "violated")])
+def test_check_against_approved_calm_pattern(tmp_path, redirect, exit_code, decision):
+    if not shutil.which(os.environ.get("CLOUDWRIGHT_CALM_BIN", "calm")):
+        pytest.skip("The pinned validator is required for this integration case")
+    baseline = FIXTURES / "base.yaml"
+    head = yaml.safe_load(baseline.read_bytes())
+    if redirect:
+        next(edge for edge in head["connections"] if edge["target"] == "db")["source"] = "alb"
+    proposal = tmp_path / "proposal.yaml"
+    proposal.write_text(yaml.safe_dump(head), encoding="utf-8")
+    approved = ROOT / "examples" / "calm"
+    result = run_check(
+        baseline,
+        proposal,
+        "--calm-pattern",
+        approved / "by-id.pattern.json",
+        "--calm-sha256",
+        "3cc53ea59b01efa48d93471c3e6d19dcc416259fb0b390bd911daffe3c2c5113",
+        "--calm-map",
+        approved / "by-id.relationships.json",
+        "--require",
+        "calm-pattern",
+    )
+    assert result.returncode == exit_code, result.stderr
+    report = json.loads(result.stdout)["data"]["review"]
+    assert report["decision"] == decision
+    assert report["calm"]["schema"]["state"] == "passed"
+    if redirect:
+        (diagnostic,) = report["calm"]["pattern"]["diagnostics"]
+        assert (diagnostic["subject"], diagnostic["expected"], diagnostic["actual"]) == (
+            "database-access",
+            ["web", "db"],
+            ["alb", "db"],
+        )
+        assert diagnostic["connection_index"] == 2
+
+
+def test_export_calm_writes_and_returns_the_relationship_map(tmp_path):
+    env = dict(os.environ, NO_COLOR="1", PYTHON_DOTENV_DISABLED="1")
+    approved = ROOT / "examples" / "calm" / "by-id.relationships.json"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from cloudwright_cli.main import app; app()",
+            "--json",
+            "export",
+            str(FIXTURES / "base.yaml"),
+            "--format",
+            "calm",
+            "--calm-map",
+            str(approved),
+            "--output",
+            str(tmp_path / "calm"),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    data = json.loads(result.stdout)["data"]
+    content = tmp_path / "calm" / "architecture.calm.json"
+    mapping = tmp_path / "calm" / "relationships.calm-map.json"
+    assert data["content"] == content.read_text()
+    assert data["calm_mapping"] == json.loads(mapping.read_bytes())
+    assert "database-access" in {row["id"] for row in data["calm_mapping"]["relationships"]}

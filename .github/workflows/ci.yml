@@ -72,6 +72,94 @@ jobs:
           python -m pytest .github/actions/cloudwright-pr-comment/tests/ -x -q
           python -m pytest .github/actions/cloudwright/tests/ -x -q
 
+  calm-policy-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      CALM_FIXTURE_BASE: ${{ github.event.pull_request.base.sha || github.sha }}
+      CLOUDWRIGHT_CALM_PATTERN_SHA256: 3cc53ea59b01efa48d93471c3e6d19dcc416259fb0b390bd911daffe3c2c5113
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify the approved CALM fixture inputs and install the pinned validator
+        run: |
+          trusted="$RUNNER_TEMP/calm-fixtures"
+          mkdir -p "$trusted/validator"
+          for path in by-id.pattern.json by-id.relationships.json validator/package.json validator/package-lock.json; do
+            if git cat-file -e "$CALM_FIXTURE_BASE:examples/calm/$path" 2>/dev/null; then
+              git show "$CALM_FIXTURE_BASE:examples/calm/$path" > "$trusted/$path"
+            else
+              # Bootstrap the first release of this fixture from pinned bytes.
+              cp "examples/calm/$path" "$trusted/$path"
+            fi
+          done
+          (
+            cd "$trusted"
+            sha256sum -c <<EOF
+          $CLOUDWRIGHT_CALM_PATTERN_SHA256  by-id.pattern.json
+          2c1db15e3fe1b4f252301b614bfa7618bc2458bcd524cb9b6d8aa2bad62999b5  by-id.relationships.json
+          bc5ea11526946d8d0416f74bcd5ef44c3e723e58de774bed1cb138dab3751cce  validator/package.json
+          23f04d04a012682acf70cd1d49b349dc98d1f2bb808f3e9df9e7568249da3f86  validator/package-lock.json
+          EOF
+          )
+          npm ci --prefix "$trusted/validator" --ignore-scripts --no-audit --no-fund
+          validator="$trusted/validator/node_modules/.bin/calm"
+          test "$("$validator" --version)" = "1.75.0"
+          {
+            echo "CLOUDWRIGHT_CALM_BIN=$validator"
+            echo "CLOUDWRIGHT_CALM_PATTERN_FILE=$trusted/by-id.pattern.json"
+            echo "CLOUDWRIGHT_CALM_RELATIONSHIPS_FILE=$trusted/by-id.relationships.json"
+          } >> "$GITHUB_ENV"
+      - name: Verify schema, approved pattern and mandatory policy decisions across interfaces
+        env:
+          PYTHON_DOTENV_DISABLED: "1"
+          AWS_EC2_METADATA_DISABLED: "true"
+        run: |
+          python -m pip install -e ./packages/core -e ./packages/cli -e ./packages/web -e ./packages/mcp
+          python -m pip install pytest
+          python -m pytest packages/core/tests/test_calm.py -x -q
+          python -m pytest packages/cli/tests/test_check_cmd.py -x -q -k calm
+          python -m pytest packages/web/tests/test_review_and_oscal.py -x -q -k calm
+          python -m pytest packages/mcp/tests/test_review_tool.py -x -q -k calm
+      - name: Inspect the real CALM policy result and relationship in Chromium
+        env:
+          CLOUDWRIGHT_BROWSER_CALM_POLICY: "1"
+          CLOUDWRIGHT_BROWSER_OUTPUT: ${{ runner.temp }}/calm-browser-evidence
+          CLOUDWRIGHT_TEST_URL: http://127.0.0.1:18765
+          CLOUDWRIGHT_TRUST_PROXY: "1"
+          PYTHON_DOTENV_DISABLED: "1"
+          AWS_EC2_METADATA_DISABLED: "true"
+        run: |
+          frontend=packages/web/frontend
+          npm ci --prefix "$frontend" --no-audit --no-fund
+          npm run build --prefix "$frontend"
+          "$frontend/node_modules/.bin/playwright" install --with-deps chromium
+          rsync -aci --delete "$frontend/dist/" packages/web/cloudwright_web/static/
+          mkdir -p "$CLOUDWRIGHT_BROWSER_OUTPUT"
+          python -m uvicorn cloudwright_web.app:app --host 127.0.0.1 --port 18765 > "$CLOUDWRIGHT_BROWSER_OUTPUT/server.log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-connrefused "$CLOUDWRIGHT_TEST_URL/api/health/live"
+          npm run test:e2e --prefix "$frontend" -- tests/calm.spec.ts
+      - name: Upload CALM browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: calm-browser-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/calm-browser-evidence
+          if-no-files-found: warn
+          retention-days: 7
+
   security:
     runs-on: ubuntu-latest
     steps:

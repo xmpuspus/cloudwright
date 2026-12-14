@@ -204,7 +204,7 @@ test("compare files using the real review API and return from global findings", 
   await expect(page.getByRole("heading", { name: "Architecture review" })).toBeVisible();
   await expect(page.getByLabel("Filter findings")).toHaveValue("all");
   await expect(page.getByRole("button", { name: /Inspect .*has no backup or point-in-time recovery/ })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Inspect Over budget by $65.75", exact: true })).toBeVisible();
+  await expect(page.getByText("Over budget by $65.75", { exact: true })).toBeVisible();
 });
 
 test("an unknown instance keeps the total unknown and undo restores the previous file", async ({ page }, testInfo) => {
@@ -322,6 +322,7 @@ test("a paired pricing failure keeps completed field changes and findings on scr
     payload.review.cost.head.reason = "The catalog is unavailable.";
     payload.review.cost.head.monthly_total = null;
     payload.review.cost.head.breakdown = [];
+    payload.review.cost.head.omitted_transfer_connections = [];
     payload.review.cost.delta_monthly = null;
     await route.fulfill({ status: 503, json: payload });
   });

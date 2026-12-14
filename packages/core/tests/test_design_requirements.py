@@ -1,0 +1,283 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from cloudwright.cost import CostEngine
+from cloudwright.critique import CritiqueFinding, CritiqueReport
+from cloudwright.design_constraints import DesignOptions, assess_design
+from cloudwright.designer import Architect, _build_constraint_prompt
+from cloudwright.parsing import _parse_arch_spec
+from cloudwright.prompts import COMPARISON_SYSTEM, IMPORT_SYSTEM, MIGRATION_SYSTEM
+from cloudwright.spec import ArchSpec, Component, Constraints
+from cloudwright.validator import Validator
+
+FIXTURES = Path(__file__).resolve().parents[3] / "examples/change-review"
+TEMPLATE_DESCRIPTION = "AWS three-tier 3-tier web app with RDS and ALB"
+GENERATED_DESCRIPTION = "Build the architecture described in the supplied model output."
+
+
+class ModelDouble:
+    model_name = "fixture"
+    pricing = {"input": 0.0, "output": 0.0}
+
+    def __init__(self, *, generated=None, repaired=None):
+        self.generated = generated
+        self.repaired = repaired
+        self.calls = []
+        self.system_prompts = []
+
+    def generate(self, messages, system, max_tokens):
+        self.calls.append("generate")
+        self.system_prompts.append(system)
+        assert self.generated is not None
+        return self.generated, {}
+
+    def generate_fast(self, messages, system, max_tokens):
+        self.calls.append("generate_fast")
+        assert self.repaired is not None
+        return self.repaired, {}
+
+
+def _requirements(spec):
+    return {item["name"]: item for item in spec.metadata["requirements"]}
+
+
+@pytest.mark.parametrize("template", [False, True])
+def test_template_and_generation_assess_same_requirements(template, monkeypatch):
+    baseline = ArchSpec.from_file(FIXTURES / "base.yaml")
+    if template:
+        monkeypatch.setattr("cloudwright.designer._match_template_for_design", lambda *_: (baseline.model_dump(), 1.0))
+    llm = ModelDouble(generated=baseline.to_json())
+    architect = Architect(llm=llm, two_stage=False, repair=False)
+    limits = Constraints(budget_monthly=500, regions=["us-east-1"], availability=99.99, compliance=["soc2"])
+    spec = architect.design(TEMPLATE_DESCRIPTION if template else GENERATED_DESCRIPTION, limits)
+    assert llm.calls == ([] if template else ["generate"])
+    assert spec.cost_estimate.monthly_total == pytest.approx(575.59)
+    results = _requirements(spec)
+    assert {name: item["status"] for name, item in results.items()} == {
+        "budget": "violated",
+        "region": "met",
+        "availability": "unknown",
+        "policy": "violated",
+    }
+    assert results["budget"]["overrun"] == pytest.approx(75.59)
+
+
+def test_shipped_aws_template_runs_offline_and_reports_its_own_budget_overrun():
+    llm = ModelDouble()
+    limits = Constraints(budget_monthly=500, regions=["us-east-1"], availability=99.99, compliance=["soc2"])
+    spec = Architect(llm=llm).design(TEMPLATE_DESCRIPTION, limits, provider="AWS")
+    assert llm.calls == []
+    assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
+    assert spec.provider == "aws"
+    assert spec.cost_estimate.monthly_total == pytest.approx(541.59)
+    assert next(row.monthly for row in spec.cost_estimate.breakdown if row.component_id == "cdn") == pytest.approx(8.50)
+    budget = _requirements(spec)["budget"]
+    assert budget["status"] == "violated"
+    assert budget["overrun"] == pytest.approx(41.59)
+
+
+@pytest.mark.parametrize(
+    ("instruction", "prompt"),
+    [
+        (f"Compare this {TEMPLATE_DESCRIPTION} against GCP", COMPARISON_SYSTEM),
+        (f"Migrate this {TEMPLATE_DESCRIPTION} to GCP", MIGRATION_SYSTEM),
+        (f"Import this {TEMPLATE_DESCRIPTION} from Terraform state", IMPORT_SYSTEM),
+    ],
+)
+def test_explicit_intent_routes_even_for_a_strong_bundled_template_match(instruction, prompt):
+    payload = ArchSpec.from_file(FIXTURES / "base.yaml").model_copy(update={"name": "From routed model"}).to_json()
+    llm = ModelDouble(generated=payload)
+    spec = Architect(llm=llm, repair=False).design(instruction)
+    assert llm.calls == ["generate"]
+    assert llm.system_prompts == [prompt]
+    assert spec.name == "From routed model"
+    assert "template_name" not in spec.metadata
+
+
+def test_a_word_that_contains_import_does_not_override_design_intent():
+    llm = ModelDouble()
+    spec = Architect(llm=llm, repair=False).design(f"{TEMPLATE_DESCRIPTION} for an important application")
+    assert llm.calls == []
+    assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
+
+
+@pytest.mark.parametrize("value", ["aws\nteam annotation", "", "unknown-provider"])
+def test_invalid_provider_is_rejected_before_template_or_model_use(value):
+    llm = ModelDouble(generated=ArchSpec.from_file(FIXTURES / "base.yaml").to_json())
+    architect = Architect(llm=llm, repair=False)
+    with pytest.raises(ValueError, match="Supported providers") as error:
+        architect.design(TEMPLATE_DESCRIPTION, provider=value)
+    assert llm.calls == []
+    assert "team annotation" not in str(error.value)
+    with pytest.raises(ValueError, match="Supported providers"):
+        _build_constraint_prompt(Constraints(), provider=value)
+
+
+@pytest.mark.parametrize("monthly_gb", [None, 0, 1000])
+@pytest.mark.parametrize("workload", [None, "large"])
+def test_parsed_and_typed_transfer_estimates_agree(monthly_gb, workload):
+    spec = ArchSpec.from_file(FIXTURES / "base.yaml")
+    connection = next(edge for edge in spec.connections if edge.source == "web")
+    components = [item for item in spec.components if item.id in {connection.source, connection.target}]
+    spec = spec.model_copy(
+        update={
+            "components": components,
+            "connections": [connection.model_copy(update={"estimated_monthly_gb": monthly_gb})],
+        }
+    )
+    parsed = _parse_arch_spec(spec.model_dump(), Constraints())
+    assert parsed.connections[0].estimated_monthly_gb == monthly_gb
+    priced = CostEngine().estimate(spec, workload_profile=workload)
+    parsed_price = CostEngine().estimate(parsed, workload_profile=workload)
+    transfer = 90 if monthly_gb == 1000 or (monthly_gb is None and workload == "large") else 0
+    assert priced.data_transfer_monthly == parsed_price.data_transfer_monthly == pytest.approx(transfer)
+    assert priced.pricing_confidence == parsed_price.pricing_confidence == ("low" if monthly_gb is None else "high")
+    assert (
+        priced.omitted_transfer_connections
+        == parsed_price.omitted_transfer_connections
+        == ([0] if monthly_gb is None and workload is None else [])
+    )
+    assert (
+        priced.defaulted_transfer_connections
+        == parsed_price.defaulted_transfer_connections
+        == ([0] if monthly_gb is None and workload == "large" else [])
+    )
+
+
+@pytest.mark.parametrize("next_rule", ["original", "different"])
+def test_repair_cannot_exchange_a_high_blocker_for_a_critical_one(next_rule, monkeypatch):
+    original = ArchSpec.from_file(FIXTURES / "base.yaml")
+    candidate = original.model_copy(update={"name": "worse repair"})
+    reports = iter(
+        [
+            CritiqueReport(40, "F", [CritiqueFinding("high", "linter", "original", "Before")]),
+            CritiqueReport(50, "F", [CritiqueFinding("critical", "linter", next_rule, "After")]),
+        ]
+    )
+    monkeypatch.setattr("cloudwright.critique.critique", lambda *args, **kwargs: next(reports))
+    llm = ModelDouble(generated=original.to_json(), repaired=candidate.to_json())
+    spec = Architect(llm=llm, two_stage=False).design(GENERATED_DESCRIPTION)
+    assert spec.name == original.name
+    assert spec.metadata["critique"]["repair_iterations"] == 1
+    assert llm.calls == ["generate", "generate_fast"]
+
+
+def test_failed_repair_leaves_priced_original_intact(monkeypatch):
+    original = ArchSpec.from_file(FIXTURES / "base.yaml")
+    blocking = CritiqueReport(40, "F", [CritiqueFinding("high", "linter", "original", "Before")])
+    monkeypatch.setattr("cloudwright.critique.critique", lambda *args, **kwargs: blocking)
+    llm = ModelDouble(generated=original.to_json(), repaired="invalid response")
+    spec = Architect(llm=llm, two_stage=False, max_repair_iters=3).design(GENERATED_DESCRIPTION)
+    assert spec.name == original.name
+    assert spec.cost_estimate.monthly_total == pytest.approx(575.59)
+    assert spec.metadata["critique"]["repair_iterations"] == 1
+    assert llm.calls == ["generate", "generate_fast"]
+
+
+def test_equal_finding_count_repair_cannot_drop_known_pricing(monkeypatch):
+    original = ArchSpec.from_file(FIXTURES / "base.yaml")
+    components = [
+        node.model_copy(update={"service": "unpriced_example"}) if node.id == "web" else node
+        for node in original.components
+    ]
+    repaired = original.model_copy(update={"name": "unpriced", "components": components})
+    blocking = CritiqueReport(40, "F", [CritiqueFinding("high", "linter", "original", "Before")])
+    monkeypatch.setattr("cloudwright.critique.critique", lambda *args, **kwargs: blocking)
+    llm = ModelDouble(generated=original.to_json(), repaired=repaired.to_json())
+    limits = Constraints(budget_monthly=500, regions=["us-east-1"])
+    spec = Architect(llm=llm, two_stage=False).design(GENERATED_DESCRIPTION, limits)
+    assert spec.name == original.name
+    assert _requirements(spec)["budget"]["overrun"] == pytest.approx(75.59)
+
+
+def test_generated_location_and_topology_are_evaluated_without_silent_rewrite():
+    original = ArchSpec.from_file(FIXTURES / "with-controls.yaml")
+    components = [
+        node.model_copy(update={"config": {**node.config, "multi_az": False}}) if node.id == "db" else node
+        for node in original.components
+    ]
+    raw = original.model_copy(update={"components": components}).model_dump()
+    raw["workload_profile"] = "sandbox"
+    constraints = Constraints(budget_monthly=0, regions=["eu-west-1"], availability=99.99, compliance=["unsupported"])
+    llm = ModelDouble(generated=json.dumps(raw))
+    spec = Architect(llm=llm, two_stage=False, repair=False).design(GENERATED_DESCRIPTION, constraints)
+    assert spec.region == "us-east-1"
+    by_name = _requirements(spec)
+    assert {name: item["status"] for name, item in by_name.items()} == {
+        "budget": "violated",
+        "region": "violated",
+        "availability": "violated",
+        "policy": "unknown",
+    }
+    assert by_name["budget"]["limit"] == 0
+
+
+def test_explicit_zero_allows_a_known_budget_pass_independently_of_policy():
+    original = ArchSpec.from_file(FIXTURES / "with-controls.yaml")
+    limits = Constraints(budget_monthly=1000, regions=["us-east-1"], compliance=["soc2"])
+    connected = _parse_arch_spec(original.model_dump(), limits)
+    connections = [edge.model_copy(update={"estimated_monthly_gb": 0}) for edge in connected.connections]
+    provided = connected.model_copy(update={"connections": connections})
+    llm = ModelDouble(generated=provided.to_json())
+    spec = Architect(llm=llm, two_stage=False, repair=False).design(
+        GENERATED_DESCRIPTION,
+        limits,
+        pricing_tier="reserved_1yr",
+        workload_profile="large",
+    )
+    assert all(edge.estimated_monthly_gb == 0 for edge in spec.connections)
+    expected = CostEngine().estimate(
+        provided, pricing_tier="reserved_1yr", workload_profile="large", require_known=True
+    )
+    assert spec.cost_estimate.monthly_total == expected.monthly_total
+    assert spec.cost_estimate.data_transfer_monthly == 0
+    assert spec.cost_estimate.defaulted_transfer_connections == []
+    assert _requirements(spec)["budget"]["status"] == "met"
+    assert _requirements(spec)["policy"]["status"] == "violated"
+
+
+def test_hipaa_high_failures_cannot_pass_a_design_requirement():
+    proposal = ArchSpec(
+        name="Encrypted storage only",
+        provider="aws",
+        region="us-east-1",
+        constraints=Constraints(compliance=["hipaa"]),
+        components=[Component(id="store", service="s3", provider="aws", label="Store", config={"encryption": True})],
+    )
+    validation = Validator().validate(proposal, compliance=["hipaa"])[0]
+    assert validation.passed
+    assert any(not check.passed and check.severity == "high" for check in validation.checks)
+    assert _requirements(assess_design(proposal, DesignOptions()))["policy"]["status"] == "violated"
+
+
+@pytest.mark.parametrize(("component_id", "quantity"), [("web", "count"), ("db", "storage_gb")])
+def test_negative_resource_quantity_cannot_reduce_a_hard_budget(component_id, quantity):
+    proposal = ArchSpec.from_file(FIXTURES / "base.yaml")
+    proposal.constraints = Constraints(budget_monthly=500)
+    for connection in proposal.connections:
+        connection.estimated_monthly_gb = 0
+    assert _requirements(assess_design(proposal, DesignOptions()))["budget"]["status"] == "violated"
+    next(component for component in proposal.components if component.id == component_id).config[quantity] = -1
+    assessed = assess_design(proposal, DesignOptions())
+    assert assessed.cost_estimate is None
+    budget = _requirements(assessed)["budget"]
+    assert budget["status"] == "unknown"
+    assert "quantities" in budget["reason"]
+    assert "observed" not in budget
+
+
+@pytest.mark.parametrize("with_pipeline", [False, True])
+def test_selected_soc2_low_failure_is_a_violated_design_policy(with_pipeline):
+    proposal = ArchSpec.from_file(FIXTURES / "with-controls.yaml")
+    proposal.constraints = Constraints(compliance=["soc2"])
+    if with_pipeline:
+        proposal.components.append(Component(id="pipeline", label="CI/CD", provider="aws", service="codepipeline"))
+    validation = Validator().validate(proposal, compliance=["soc2"])[0]
+    assert validation.passed
+    failures = [(check.name, check.severity) for check in validation.checks if not check.passed]
+    assert failures == ([] if with_pipeline else [("change_management", "low")])
+    assessment = _requirements(assess_design(proposal, DesignOptions()))
+    assert assessment["policy"]["status"] == ("met" if with_pipeline else "violated")

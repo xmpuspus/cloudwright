@@ -1,0 +1,179 @@
+from __future__ import annotations
+
+import json
+from importlib.resources import files
+
+import pytest
+from cloudwright import ArchSpec
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture
+def client(monkeypatch):
+    from cloudwright_web import middleware
+    from cloudwright_web.app import create_app
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(middleware, "_API_KEY", None)
+    return TestClient(create_app())
+
+
+def test_packaged_example_opens_without_generation(client):
+    template = files("cloudwright").joinpath("data", "templates", "three_tier_web.yaml")
+    sample = client.get("/api/spec/example")
+    assert sample.status_code == 200
+    assert sample.json()["spec"] == ArchSpec.from_yaml(template.read_text(encoding="utf-8")).model_dump(mode="json")
+
+
+@pytest.mark.parametrize("format", ["json", "yaml"])
+def test_open_spec_preserves_zero_and_unknown_fields_supported_by_archspec(client, format):
+    spec = ArchSpec.model_validate(client.get("/api/spec/example").json()["spec"])
+    spec.connections[0].estimated_monthly_gb = 0
+    spec.components[0].config["custom"] = {"enabled": False}
+    content = spec.to_yaml() if format == "yaml" else spec.to_json()
+    opened = client.post("/api/spec/open", json={"document": content, "format": format})
+    assert opened.status_code == 200
+    assert opened.json()["spec"] == spec.model_dump(mode="json")
+
+
+def test_open_spec_rejects_bad_fields_duplicates_and_oversized_file(client):
+    invalid = client.post("/api/spec/open", json={"document": '{"name": 42}', "format": "json"})
+    assert invalid.status_code == 422
+    assert "name" in invalid.json()["detail"]
+    assert "42" not in invalid.text
+    malformed = client.post("/api/spec/open", json={"document": "[hanging", "format": "yaml"})
+    assert malformed.status_code == 422
+    spec = client.get("/api/spec/example").json()["spec"]
+    spec["components"].append(spec["components"][0])
+    duplicates = client.post("/api/spec/open", json={"document": json.dumps(spec), "format": "json"})
+    assert duplicates.status_code == 422
+    assert "unique" in duplicates.json()["detail"]
+    oversized = client.post("/api/spec/open", json={"document": " " * (256 * 1024 + 1), "format": "yaml"})
+    assert oversized.status_code == 413
+
+
+def test_open_yaml_preserves_bounded_aliases_and_rejects_recursive_metadata(client):
+    receiver = "/api/spec/open"
+    bounded = {"format": "yaml", "document": "name: Fixture\nmetadata: {first: &data [0, 1], second: *data}"}
+    accepted = client.post(receiver, json=bounded)
+    assert accepted.status_code == 200
+    assert accepted.json()["spec"]["metadata"] == {"first": [0, 1], "second": [0, 1]}
+    recursive = {"format": "yaml", "document": "name: Fixture\nmetadata: &metadata\n  linked: *metadata"}
+    rejected = client.post(receiver, json=recursive)
+    assert rejected.status_code == 422
+    assert "complex" in rejected.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("format", "content", "field"),
+    [
+        ("yaml", "name: Draft\nconstraints: {budget_monthly: .nan}", "constraints.budget_monthly"),
+        ("yaml", 'name: Draft\nconstraints: {budget_monthly: "NaN"}', "constraints.budget_monthly"),
+        ("json", '{"name":"Draft","constraints":{"budget_monthly":"Infinity"}}', "constraints.budget_monthly"),
+        ("yaml", "name: Draft\nmetadata: {rates: [.inf]}", "metadata.rates.0"),
+        ("json", '{"name":"Draft","metadata":{"rates":[-Infinity]}}', "metadata.rates.0"),
+    ],
+)
+def test_open_spec_rejects_nonfinite_values_with_field_errors(client, format, content, field):
+    rejected = client.post("/api/spec/open", json={"format": format, "document": content})
+    assert rejected.status_code == 422
+    assert field in rejected.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("metadata", "field"),
+    [("{logo: !!binary /w==}", "metadata.logo"), ("{labels: {!!binary /w==: value}}", "metadata.labels")],
+)
+def test_open_yaml_rejects_binary_architecture_fields(client, metadata, field):
+    opened = client.post("/api/spec/open", json={"document": f"name: Demo\nmetadata: {metadata}", "format": "yaml"})
+    assert opened.status_code == 422
+    assert field in opened.json()["detail"]
+    assert "/w==" not in opened.text
+
+
+def test_canvas_prices_known_items_and_keeps_partial_cache_separate(client):
+    spec = client.get("/api/spec/example").json()["spec"]
+    web = next(component for component in spec["components"] if component["id"] == "web")
+    web["config"]["instance_type"] = "m5.unlisted"
+    permissive = client.post("/api/cost", json={"spec": spec})
+    assert permissive.status_code == 200
+    assert permissive.json()["estimate"]["unpriced_components"] == []
+    strict = client.post("/api/cost", json={"spec": spec, "require_known": True})
+    assert strict.status_code == 200
+    estimate = strict.json()["estimate"]
+    assert estimate["unpriced_components"] == ["web"]
+    assert estimate["monthly_total"] == 435.43
+    assert "web" not in {line["component_id"] for line in estimate["breakdown"]}
+    reviewed = client.post("/api/review/change", json={"head": spec}).json()["review"]["cost"]["head"]
+    assert reviewed["monthly_total"] is None
+    assert reviewed["priced_subtotal"] == estimate["monthly_total"]
+    assert reviewed["unpriced_components"] == estimate["unpriced_components"]
+    assert client.post("/api/cost", json={"spec": spec}).json() == permissive.json()
+    assert client.post("/api/cost", json={"spec": spec, "require_known": True}).json() == strict.json()
+
+
+def test_canvas_cost_refresh_preserves_workload_assumptions_and_reassesses_budget(client):
+    spec = client.get("/api/spec/example").json()["spec"]
+    for connection in spec["connections"]:
+        connection["estimated_monthly_gb"] = 0
+    spec["connections"][0]["estimated_monthly_gb"] = None
+    spec["constraints"] = {"budget_monthly": 600}
+    request = {"spec": spec, "require_known": True}
+    default = client.post("/api/cost", json=request)
+    assert default.status_code == 200
+    assert default.json()["estimate"]["monthly_total"] == 575.59
+    profiled = client.post("/api/cost", json={**request, "workload_profile": "large"})
+    assert profiled.status_code == 200
+    assert profiled.json()["estimate"]["defaulted_transfer_connections"] == [0]
+    assert profiled.json()["estimate"]["monthly_total"] > 600
+    assessed = client.post("/api/cost", json={**request, "workload_profile": "large", "assess_requirements": True})
+    assert assessed.status_code == 200
+    assert assessed.json()["estimate"] == profiled.json()["estimate"]
+    budget = next(result for result in assessed.json()["requirements"] if result["name"] == "budget")
+    assert budget["status"] == "violated"
+    assert budget["observed"] == profiled.json()["estimate"]["monthly_total"]
+    assert client.post("/api/cost", json=request).json() == default.json()
+
+
+def test_canvas_recheck_keeps_the_requested_provider_constraint(client):
+    spec = client.get("/api/spec/example").json()["spec"]
+    spec["constraints"] = {"regions": ["us-east-1"]}
+    spec["metadata"]["design_pricing"] = {"provider": "gcp", "pricing_tier": "on_demand", "workload_profile": None}
+    response = client.post("/api/cost", json={"spec": spec, "require_known": True, "assess_requirements": True})
+    assert response.status_code == 200, response.text
+    region = next(row for row in response.json()["requirements"] if row["name"] == "region")
+    assert region["status"] == "violated"
+    assert "provider" in region["reason"]
+
+
+def test_open_spec_requires_existing_api_auth(client, monkeypatch):
+    from cloudwright_web import middleware
+
+    monkeypatch.setattr(middleware, "_API_KEY", "fixture-key")
+    data = {"document": "name: Fixture", "format": "yaml"}
+    assert client.post("/api/spec/open", json=data).status_code == 401
+    result = client.post("/api/spec/open", json=data, headers={"X-API-Key": "fixture-key"})
+    assert result.status_code == 200
+
+
+def test_c4_export_and_download_use_d2(client):
+    spec = client.get("/api/spec/example").json()["spec"]
+    payload = {"spec": spec, "format": "c4"}
+    preview = client.post("/api/export", json=payload)
+    download = client.post("/api/download", json=payload)
+    assert preview.status_code == download.status_code == 200
+    assert download.headers["Content-Disposition"] == "attachment; filename=3-tier-web-application.d2"
+    assert download.text == preview.json()["content"]
+    assert "# C4 Level 2" in download.text
+
+
+def test_architecture_download_uses_a_utf8_filename_parameter(client):
+    spec = client.get("/api/spec/example").json()["spec"]
+    spec["name"] = "東京"
+    response = client.post("/api/download", json={"spec": spec, "format": "yaml"})
+    assert response.status_code == 200
+    assert response.headers["Content-Disposition"] == (
+        "attachment; filename=architecture.yaml; filename*=UTF-8''%E6%9D%B1%E4%BA%AC.yaml"
+    )
+    assert ArchSpec.from_yaml(response.text).name == "東京"

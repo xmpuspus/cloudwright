@@ -5,6 +5,7 @@ from cloudwright_cli.commands.adr import adr
 from cloudwright_cli.commands.analyze_cmd import analyze
 from cloudwright_cli.commands.catalog_cmd import catalog_app
 from cloudwright_cli.commands.chat import chat
+from cloudwright_cli.commands.check_cmd import check
 from cloudwright_cli.commands.compare import compare
 from cloudwright_cli.commands.compliance_cmd import compliance_scan
 from cloudwright_cli.commands.cost import cost
@@ -82,6 +83,7 @@ app.command()(cloudwright_command()(plan))
 app.command()(cloudwright_command()(policy))
 app.command()(cloudwright_command()(score))
 app.command()(cloudwright_command()(review))
+app.command()(check)
 app.command()(cloudwright_command()(analyze))
 app.command()(cloudwright_command()(refresh))
 app.command()(cloudwright_command()(lint))

@@ -91,7 +91,7 @@ def register(mcp: FastMCP) -> None:
 
         constraints = Constraints(regions=[region], budget_monthly=budget_monthly, compliance=compliance or [])
         spec = Architect().design(description, constraints=constraints)
-        if not spec.cost_estimate:
+        if spec.cost_estimate is None and "requirements" not in spec.metadata:
             spec = spec.model_copy(update={"cost_estimate": CostEngine().estimate(spec)})
         return spec.model_dump(exclude_none=True)
 

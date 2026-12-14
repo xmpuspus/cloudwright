@@ -1,0 +1,155 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from cloudwright.cost import CostEngine
+from cloudwright.spec import ArchSpec
+
+FIXTURES = Path(__file__).resolve().parents[3] / "examples/change-review"
+
+
+def _run(directory, *args):
+    env = dict(os.environ, NO_COLOR="1", COLUMNS="140", PYTHON_DOTENV_DISABLED="1")
+    for key in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLOUDWRIGHT_LLM_PROVIDER"):
+        env.pop(key, None)
+    result = subprocess.run(
+        [sys.executable, "-m", "cloudwright_cli", *map(str, args)],
+        cwd=directory,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def test_offline_template_has_matching_machine_and_human_requirements(tmp_path):
+    args = (
+        "design",
+        "AWS three-tier 3-tier web app with RDS and ALB",
+        "--budget",
+        "500",
+        "--availability",
+        "99.99",
+        "--compliance",
+        "soc2",
+    )
+    data = json.loads(_run(tmp_path, "--json", *args))["data"]
+    requirements = {item["name"]: item for item in data["requirements"]}
+    estimate = data["spec"]["cost_estimate"]
+    assert data["spec"]["metadata"]["template_name"]
+    assert requirements["budget"]["status"] == "violated"
+    assert requirements["budget"]["overrun"] == pytest.approx(estimate["monthly_total"] - 500)
+    assert requirements["availability"]["status"] == "unknown"
+    assert requirements["region"]["status"] == "met"
+    assert requirements["policy"]["status"] == "violated"
+
+    output = tmp_path / "offline-template.yaml"
+    human = _run(tmp_path, *args, "--output", output)
+    assert "Design Requirements" in human and "Budget" in human and "violated" in human
+    assert "Availability" in human and "unknown" in human
+    assert f"{requirements['budget']['overrun']:.2f}" in human
+    assert "Pricing confidence" in human
+    assert ArchSpec.from_file(output).metadata["requirements"] == data["requirements"]
+
+
+def test_saved_quote_is_repriced_for_the_requested_tier_and_workload(tmp_path):
+    file = FIXTURES / "head-saved.yaml"
+    spec = ArchSpec.from_file(file)
+    reference = CostEngine().estimate(spec, pricing_tier="reserved_1yr", workload_profile="large", require_known=True)
+    result = json.loads(
+        _run(
+            tmp_path,
+            "--json",
+            "cost",
+            file,
+            "--pricing-tier",
+            "reserved_1yr",
+            "--workload-profile",
+            "large",
+        )
+    )["data"]["estimate"]
+    assert result["monthly_total"] != spec.cost_estimate.monthly_total
+    assert result == reference.model_dump(exclude_none=True)
+
+
+@pytest.mark.parametrize(("flags", "expected_provider"), [((), None), (("--provider", "AWS"), "aws")])
+def test_cli_migration_only_constrains_an_explicit_provider(flags, expected_provider, monkeypatch):
+    from cloudwright.designer import Architect
+    from cloudwright.prompts import MIGRATION_SYSTEM
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    calls = []
+
+    class ModelDouble:
+        model_name = "fixture"
+        pricing = {"input": 0.0, "output": 0.0}
+
+        def generate(self, messages, system, max_tokens):
+            calls.append(system)
+            return '{"name":"Imported GCP plan","provider":"gcp","region":"us-central1","components":[]}', {}
+
+    class FixtureArchitect(Architect):
+        def __init__(self, **_):
+            super().__init__(llm=ModelDouble(), repair=False)
+
+    monkeypatch.setattr("cloudwright_cli.commands.design.Architect", FixtureArchitect)
+    result = CliRunner().invoke(
+        app, ["--json", "design", "Migrate our EC2 workload to GCP", "--region", "us-central1", *flags]
+    )
+    assert result.exit_code == 0, result.output
+    assert len(calls) == 1 and calls[0].startswith(MIGRATION_SYSTEM)
+    assert ("Cloud provider: aws." in calls[0]) == (expected_provider == "aws")
+    data = json.loads(result.stdout)["data"]
+    assert data["spec"]["provider"] == "gcp"
+    assert data["spec"]["metadata"]["design_pricing"]["provider"] == expected_provider
+    limits = {item["name"]: item["status"] for item in data["requirements"]}
+    assert limits["region"] == ("violated" if expected_provider else "met")
+
+
+@pytest.mark.parametrize("missing_sku", [False, True])
+def test_multicloud_comparison_discloses_incomplete_totals(tmp_path, missing_sku):
+    proposal = ArchSpec.from_file(FIXTURES / "base.yaml")
+    for connection in proposal.connections:
+        connection.estimated_monthly_gb = 0
+    if missing_sku:
+        next(component for component in proposal.components if component.id == "web").config["instance_type"] = (
+            "m5.unlisted"
+        )
+    filename = tmp_path / "compare.yaml"
+    filename.write_text(proposal.to_yaml())
+    output = _run(tmp_path, "cost", filename, "--compare", "gcp")
+    total = next(line for line in output.splitlines() if "TOTAL" in line)
+    if missing_sku:
+        assert "Unknown" in total and "$435.43" not in total
+        assert any("Priced subtotal" in line and "$435.43" in line for line in output.splitlines())
+    else:
+        assert "$575.59" in total
+
+
+def test_named_gcp_design_uses_the_bundled_template_without_repeating_the_provider(tmp_path):
+    data = json.loads(
+        _run(tmp_path, "--json", "design", "GCP Google three-tier 3-tier web app on Cloud Run with Cloud SQL")
+    )["data"]
+    assert data["spec"]["provider"] == "gcp"
+    assert data["spec"]["region"] == "us-central1"
+    assert data["spec"]["metadata"]["template_name"] == "3-Tier Web Application (GCP)"
+    assert data["spec"]["metadata"]["design_pricing"]["provider"] == "gcp"
+    assert next(item for item in data["requirements"] if item["name"] == "region")["status"] == "met"
+
+
+def test_mixed_provider_names_leave_location_open_unless_the_flag_sets_it(tmp_path):
+    description = "Design an AWS frontend for a Google Cloud database."
+    inferred = json.loads(_run(tmp_path, "--json", "--dry-run", "design", description))["data"]["dry_run"]
+    explicit = json.loads(_run(tmp_path, "--json", "--dry-run", "design", description, "--provider", "azure"))["data"][
+        "dry_run"
+    ]
+    assert inferred["constraints"]["regions"] == []
+    assert explicit["constraints"]["regions"] == ["eastus"]

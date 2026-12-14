@@ -29,8 +29,9 @@ def emit_error(
     *,
     code: str | None = None,
     action: str = "",
+    exit_code: int = 1,
 ) -> None:
-    """Emit structured error and exit 1.
+    """Emit a structured error and exit.
 
     JSON mode: {"error": {"code": ..., "message": ..., "action": ...}} to stdout.
     Human mode: colored error to stderr.
@@ -59,7 +60,7 @@ def emit_error(
     if verbose:
         err_console.print_exception()
 
-    raise typer.Exit(1)
+    raise typer.Exit(exit_code)
 
 
 def emit_stream(item: dict) -> None:

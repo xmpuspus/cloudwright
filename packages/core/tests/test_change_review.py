@@ -1,0 +1,371 @@
+"""Paired review acceptance with the pinned case and policy finding lifecycle."""
+
+import sqlite3
+from datetime import date
+from pathlib import Path
+
+import pytest
+from cloudwright.critique import CritiqueFinding
+from cloudwright.spec import ArchSpec, Component, Connection
+
+FIXTURES = Path(__file__).parents[3] / "examples" / "change-review"
+
+
+def spec(name):
+    return ArchSpec.from_file(FIXTURES / f"{name}.yaml")
+
+
+@pytest.mark.parametrize("head_name", ["head-saved", "head-fresh"])
+def test_fresh_prices_show_nested_resize_without_mutating_inputs(head_name):
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+
+    base, head = spec("base"), spec(head_name)
+    frozen = head.model_dump()
+    result = review_change(base, head, ChangeReviewOptions(compliance=["soc2"]))
+    assert (result.cost.base.monthly_total, result.cost.head.monthly_total) == (575.59, 715.75)
+    assert result.cost.delta_monthly == 140.16
+    change = next(change for change in result.changes if change.path == ["web", "config", "count"])
+    assert (change.before, change.after) == (2, 4)
+    assert result.introduced_blockers == 0
+    assert {
+        row.after.code
+        for row in result.findings
+        if row.after and row.after.source == "validator" and row.after.severity in {"high", "critical"}
+    } == {
+        "SOC 2:logging",
+        "SOC 2:access_controls",
+    }
+    assert result.catalog_date == "2026-02-27"
+    assert result.cost.head.omitted_transfer_connections
+    assert head.model_dump() == frozen
+
+
+@pytest.mark.parametrize(
+    ("base_name", "head_name", "blockers"),
+    [
+        ("with-controls", "with-controls", 0),
+        ("with-controls", "with-logging", 1),
+        ("with-logging", "with-controls", 0),
+        ("with-logging", "base", 1),
+    ],
+)
+def test_soc2_lifecycle(base_name, head_name, blockers):
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+
+    result = review_change(
+        spec(base_name),
+        spec(head_name),
+        ChangeReviewOptions(compliance=["soc2"], requirements=["no-introduced-blockers"]),
+    )
+    assert result.introduced_blockers == blockers
+    assert result.decision == ("violated" if blockers else "satisfied")
+    if base_name == head_name:
+        assert result.cost.delta_monthly == 0
+        assert not any(row.after and row.after.severity in {"high", "critical"} for row in result.findings)
+    if head_name == "with-controls" and base_name != head_name:
+        assert any(
+            row.disposition == "resolved" and row.before.code == "SOC 2:access_controls" for row in result.findings
+        )
+
+
+def test_parallel_edges_keep_unchanged_instance_and_report_the_edit():
+    from cloudwright.change_review import review_change
+
+    base, head = spec("base"), spec("base")
+    base.connections.append(Connection(source="web", target="db", port=9998))
+    head.connections.insert(0, Connection(source="web", target="db", port=9999))
+    report = review_change(base, head)
+    edits = [change for change in report.changes if change.scope == "connection"]
+    assert len(edits) == 1
+    assert (edits[0].path[-1], edits[0].before, edits[0].after) == ("port", 9998, 9999)
+
+
+def test_duplicate_codes_and_changed_wording_preserve_finding_occurrences():
+    from cloudwright.change_review import compare_findings
+
+    def item(severity, subject, text):
+        return CritiqueFinding(severity, "scorer", "score:cost", text, component=subject, rule_id="cost-share")
+
+    rows = compare_findings(
+        [item("medium", "web", "old wording"), item("high", "db", "old database"), item("medium", "web", "duplicate")],
+        [item("critical", "web", "escalated"), item("medium", "web", "new wording")],
+    )
+    assert sorted(row.disposition for row in rows) == ["existing", "resolved", "worsened"]
+    assert sum(row.introduced_blocker for row in rows) == 1
+    assert len({row.id for row in rows}) == 3
+
+
+def test_unknown_baseline_and_unpriced_item_never_yield_zero_delta():
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+
+    head = spec("base")
+    assert review_change(None, head).cost.delta_monthly is None
+    head.components.append(Component(id="mystery", service="unknown_sku", provider="aws", label="Unknown"))
+    options = ChangeReviewOptions(compliance=["soc2"])
+    result = review_change(spec("base"), head, options)
+    assert result.cost.head.monthly_total is None
+    assert result.cost.head.unpriced_components == ["mystery"]
+    assert result.cost.delta_monthly is None
+
+
+def test_review_fingerprint_changes_with_revisions_and_policy():
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+
+    base, head = spec("base"), spec("head-saved")
+    first = review_change(base, head)
+    again = review_change(base, head)
+    changed_policy = review_change(base, head, ChangeReviewOptions(compliance=["soc2"]))
+    changed_sha = review_change(base, head, head_git_sha="a" * 40)
+    assert first.fingerprint == again.fingerprint
+    assert first.fingerprint != changed_policy.fingerprint
+    assert first.fingerprint != changed_sha.fingerprint
+    assert first.head.spec_hash != review_change(base, spec("head-fresh")).head.spec_hash
+
+
+def test_round_trip_implicit_defaults_match_expanded_api_documents():
+    from cloudwright.change_review import review_change
+
+    base = spec("base")
+    head = spec("head-saved")
+    expanded_base = ArchSpec.model_validate(base.model_dump(mode="json"))
+    expanded_head = ArchSpec.model_validate(head.model_dump(mode="json"))
+    assert review_change(base, head).fingerprint == review_change(expanded_base, expanded_head).fingerprint
+
+
+def test_failed_pricing_and_missing_saved_quote_have_distinct_statuses(monkeypatch):
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+    from cloudwright.cost import CostEngine
+
+    base, head = spec("base"), spec("head-fresh")
+    missing = review_change(base, head, ChangeReviewOptions(saved=True))
+    assert missing.cost.base.status == "saved"
+    assert missing.cost.head.status == "missing"
+    assert missing.cost.delta_monthly is None
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("test pricing unavailable")
+
+    monkeypatch.setattr(CostEngine, "estimate", unavailable)
+    failed = review_change(base, head, ChangeReviewOptions(requirements=["no-introduced-blockers"]))
+    assert failed.decision == "missing-evidence"
+    assert next(check for check in failed.checks if check.name == "pricing").status == "failed"
+    assert failed.cost.head.status == "failed"
+    assert failed.cost.head.reason
+    assert failed.cost.delta_monthly is None
+
+
+def test_required_review_cannot_remove_declared_baseline_policy():
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+    from cloudwright.spec import Constraints
+
+    baseline = spec("with-controls").model_copy(update={"constraints": Constraints(compliance=["soc2"])})
+    proposal = spec("base").model_copy(update={"constraints": Constraints(compliance=[])})
+    result = review_change(baseline, proposal, ChangeReviewOptions(requirements=["no-introduced-blockers"]))
+    assert result.pricing_inputs.compliance == ["soc2"]
+    assert result.decision == "violated"
+    assert result.introduced_blockers == 2
+
+
+def test_review_reports_module_and_gcp_deployment_targets():
+    from cloudwright.change_review import review_change
+
+    base = ArchSpec(name="Workspace", provider="gcp", metadata={"gcp_project": "project-old", "private_note": "one"})
+    head = base.model_copy(update={"metadata": {"gcp_project": "project-new", "private_note": "two"}})
+    changes = review_change(base, head).changes
+    assert [(change.path, change.before, change.after) for change in changes] == [
+        (["metadata", "gcp_project"], "project-old", "project-new")
+    ]
+
+
+def test_sending_an_encryption_blocker_to_another_store_introduces_a_blocker():
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+
+    base = ArchSpec(
+        name="Two stores",
+        components=[
+            Component(id="store_a", label="A", provider="aws", service="s3", config={"encryption_at_rest": True}),
+            Component(id="store_b", label="B", provider="aws", service="s3", config={"encryption_at_rest": False}),
+        ],
+    )
+    head = base.model_copy(deep=True)
+    head.components[0].config["encryption_at_rest"] = False
+    head.components[1].config["encryption_at_rest"] = True
+    report = review_change(
+        base, head, ChangeReviewOptions(compliance=["soc2"], requirements=["no-introduced-blockers"])
+    )
+    assert report.decision == "violated"
+    assert any(row.introduced_blocker and row.after.component == "store_a" for row in report.findings)
+    assert any(row.disposition == "resolved" and row.before.component == "store_b" for row in report.findings)
+
+
+@pytest.mark.parametrize("framework", ["hipaa", "pci-dss", "gdpr"])
+def test_move_cleartext_to_different_edge_introduces_a_blocker(framework):
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+
+    base = spec("with-controls")
+    for connection in base.connections:
+        connection.protocol = "HTTPS"
+    head = base.model_copy(deep=True)
+    base.connections[0].protocol = "HTTP"
+    head.connections[1].protocol = "HTTP"
+    report = review_change(
+        base, head, ChangeReviewOptions(compliance=[framework], requirements=["no-introduced-blockers"])
+    )
+    changes = [
+        (row.disposition, finding.connection, row.introduced_blocker)
+        for row in report.findings
+        if (finding := row.after or row.before).code.endswith(":encryption_in_transit")
+    ]
+    assert ("introduced", ("alb", "web", head.connections[1].port), True) in changes
+    assert ("resolved", ("cdn", "alb", base.connections[0].port), False) in changes
+    assert report.decision == "violated"
+
+
+def test_missing_compliance_validator_cannot_pass_a_required_check(monkeypatch):
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+    from cloudwright.validator import Validator
+
+    monkeypatch.setattr(Validator, "validate", lambda *_args, **_kwargs: [])
+    unchanged = spec("with-controls")
+    report = review_change(
+        unchanged, unchanged, ChangeReviewOptions(compliance=["soc2"], requirements=["no-introduced-blockers"])
+    )
+    assert report.introduced_blockers == 0
+    assert report.decision == "missing-evidence"
+    assert next(check for check in report.checks if check.name == "compliance").status == "unavailable"
+
+
+def test_dropping_transfer_measurement_does_not_look_like_savings():
+    from cloudwright.change_review import review_change
+
+    base = spec("base")
+    head = base.model_copy(deep=True)
+    base.connections[0].estimated_monthly_gb = 100
+    report = review_change(base, head)
+    assert report.cost.head.priced_subtotal < report.cost.base.priced_subtotal
+    assert report.cost.delta_monthly is None
+    assert next(check for check in report.checks if check.name == "pricing").status == "partial"
+    head = base.model_copy(update={"connections": list(reversed(base.connections))})
+    assert review_change(base, head).cost.delta_monthly == 0
+
+
+def test_yaml_native_deployment_metadata_compares_with_json_equivalent():
+    from cloudwright.change_review import review_change
+
+    yaml_value = spec("base").model_copy(update={"metadata": {"modules": {"expiry": date(2026, 12, 14)}}})
+    json_value = ArchSpec.model_validate_json(yaml_value.model_dump_json())
+    assert review_change(yaml_value, json_value).changes == []
+
+
+def test_paired_pricing_uses_one_snapshot_during_a_committed_wal_write(tmp_path, monkeypatch):
+    from cloudwright.catalog import Catalog
+    from cloudwright.change_review import review_change
+    from cloudwright.cost import CostEngine
+
+    db = tmp_path / "catalog.db"
+    with sqlite3.connect(Catalog().db_path) as source, sqlite3.connect(db) as destination:
+        source.backup(destination)
+    engine = CostEngine(catalog=Catalog(db))
+    unchanged = spec("base")
+    with sqlite3.connect(db) as writer:
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        raw_before = db.read_bytes()
+        unchanged_read = review_change(unchanged, unchanged, engine=engine)
+        estimate = engine.estimate
+        calls = 0
+
+        def write_after_first_estimate(*args, **kwargs):
+            nonlocal calls
+            result = estimate(*args, **kwargs)
+            calls += 1
+            if calls == 1:
+                writer.execute("UPDATE pricing SET price_per_hour = price_per_hour * 2")
+                writer.commit()
+                assert db.read_bytes() == raw_before
+            return result
+
+        monkeypatch.setattr(engine, "estimate", write_after_first_estimate)
+        compared = review_change(unchanged, unchanged, engine=engine)
+        assert calls == 2
+        assert compared.cost.delta_monthly == 0
+        assert compared.catalog_digest == unchanged_read.catalog_digest
+        updated = review_change(unchanged, unchanged, engine=engine)
+        assert updated.cost.head.monthly_total > compared.cost.head.monthly_total
+        assert updated.catalog_digest != compared.catalog_digest
+
+
+def test_catalog_snapshot_failure_preserves_structure_and_controls(monkeypatch):
+    from cloudwright.catalog import Catalog
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+
+    def unavailable(_catalog):
+        raise sqlite3.OperationalError("unavailable catalog")
+
+    monkeypatch.setattr(Catalog, "read_snapshot", unavailable)
+    options = ChangeReviewOptions(compliance=["soc2"], requirements=["no-introduced-blockers"])
+    base, head = spec("base"), spec("head-saved")
+    report = review_change(base, head, options)
+    assert report.catalog_digest is None
+    assert report.cost.head.status == "failed"
+    assert report.cost.head.reason == "The pricing catalog was unavailable."
+    assert report.decision == "missing-evidence"
+    assert any(row.path == ["web", "config", "count"] for row in report.changes)
+    assert any(row.after and row.after.code == "SOC 2:logging" for row in report.findings)
+    assert review_change(base, head, ChangeReviewOptions(saved=True)).cost.head.monthly_total == 575.59
+
+
+def test_negative_instance_count_is_not_a_cost_saving():
+    from cloudwright.change_review import review_change
+
+    base, head = spec("base"), spec("head-saved")
+    next(comp for comp in head.components if comp.id == "web").config["count"] = -4
+    report = review_change(base, head)
+    assert report.cost.head.status == "failed"
+    assert report.cost.head.monthly_total is None
+    assert report.cost.delta_monthly is None
+
+
+def test_new_unauthorized_region_remains_a_distinct_fedramp_blocker():
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+    from cloudwright.spec import Constraints
+
+    base = spec("with-controls").model_copy(update={"constraints": Constraints(regions=["us-west-1"])})
+    head = base.model_copy(update={"constraints": Constraints(regions=["us-west-1", "ap-southeast-1"])})
+    options = ChangeReviewOptions(compliance=["fedramp"], requirements=["no-introduced-blockers"])
+    report = review_change(base, head, options)
+    assert report.decision == "violated"
+    assert any(
+        row.introduced_blocker and row.after.rule_id == "FedRAMP Moderate:authorized_regions:ap-southeast-1"
+        for row in report.findings
+    )
+
+
+def test_unavailable_base_validator_makes_current_findings_unknown(monkeypatch):
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+    from cloudwright.validator import Validator
+
+    base = spec("base").model_copy(update={"name": "Baseline with missing validator"})
+    head = spec("base")
+    validate = Validator.validate
+
+    def skip_base(self, revision, **kwargs):
+        return [] if revision.name == base.name else validate(self, revision, **kwargs)
+
+    monkeypatch.setattr(Validator, "validate", skip_base)
+    options = ChangeReviewOptions(compliance=["soc2"], requirements=["no-introduced-blockers"])
+    report = review_change(base, head, options)
+    assert report.decision == "missing-evidence"
+    assert report.introduced_blockers == 0
+    known = [row for row in report.findings if row.after and row.after.code.startswith("SOC 2:")]
+    assert known
+    assert all(row.disposition == "unknown" for row in known)
+
+
+def test_saved_quote_summary_uses_its_currency():
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+
+    base, head = spec("base"), spec("head-saved")
+    base.cost_estimate.currency = head.cost_estimate.currency = "EUR"
+    head.cost_estimate.monthly_total = 715.75
+    report = review_change(base, head, ChangeReviewOptions(saved=True))
+    assert "+140.16 EUR/month" in report.summary_line()

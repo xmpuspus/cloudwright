@@ -45,7 +45,7 @@ async def design(req: DesignRequest, request: Request):
     try:
         architect = _singletons.get_architect()
         constraints = None
-        if req.budget_monthly or req.compliance:
+        if req.budget_monthly is not None or req.compliance:
             constraints = Constraints(budget_monthly=req.budget_monthly, compliance=req.compliance)
         try:
             spec = await asyncio.wait_for(
@@ -54,8 +54,10 @@ async def design(req: DesignRequest, request: Request):
         except asyncio.TimeoutError:
             return error_response("llm_timeout", "Request timed out", "Try a simpler architecture description", 504)
         try:
-            cost_estimate = await asyncio.to_thread(_singletons.get_cost_engine().estimate, spec)
-            spec = spec.model_copy(update={"cost_estimate": cost_estimate})
+            cost_estimate = spec.cost_estimate
+            if cost_estimate is None and "requirements" not in spec.metadata:
+                cost_estimate = await asyncio.to_thread(_singletons.get_cost_engine().estimate, spec)
+                spec = spec.model_copy(update={"cost_estimate": cost_estimate})
         except Exception:
             log.warning("Cost estimation failed in design endpoint", exc_info=True)
         usage = getattr(architect, "last_usage", None) or {}
@@ -79,7 +81,7 @@ async def design_stream(req: DesignRequest, request: Request):
     async def event_generator():
         architect = _singletons.get_architect()
         constraints = None
-        if req.budget_monthly or req.compliance:
+        if req.budget_monthly is not None or req.compliance:
             constraints = Constraints(budget_monthly=req.budget_monthly, compliance=req.compliance)
 
         yield sse_event("generating", message="Generating architecture...")
@@ -112,9 +114,11 @@ async def design_stream(req: DesignRequest, request: Request):
 
         yield sse_event("costing", message="Estimating cost...")
         try:
-            cost_estimate = await asyncio.to_thread(_singletons.get_cost_engine().estimate, spec)
-            spec = spec.model_copy(update={"cost_estimate": cost_estimate})
-            yield sse_event("costed", cost_estimate=cost_estimate.model_dump())
+            cost_estimate = spec.cost_estimate
+            if cost_estimate is None and "requirements" not in spec.metadata:
+                cost_estimate = await asyncio.to_thread(_singletons.get_cost_engine().estimate, spec)
+                spec = spec.model_copy(update={"cost_estimate": cost_estimate})
+            yield sse_event("costed", cost_estimate=cost_estimate.model_dump() if cost_estimate else None)
         except Exception:
             log.warning("Cost estimation failed in design stream", exc_info=True)
             yield sse_event("costed", cost_estimate=None)
@@ -203,7 +207,7 @@ async def modify_stream(req: ModifyRequest, request: Request):
         try:
             cost_estimate = await asyncio.to_thread(_singletons.get_cost_engine().estimate, updated)
             updated = updated.model_copy(update={"cost_estimate": cost_estimate})
-            yield sse_event("costed", cost_estimate=cost_estimate.model_dump())
+            yield sse_event("costed", cost_estimate=cost_estimate.model_dump() if cost_estimate else None)
         except Exception:
             log.warning("Cost estimation failed in modify stream", exc_info=True)
             yield sse_event("costed", cost_estimate=None)

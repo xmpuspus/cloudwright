@@ -40,9 +40,14 @@ class CritiqueFinding:
     message: str
     recommendation: str = ""
     component: str | None = None
+    rule_id: str | None = None
+    connection: tuple[str, str, int | None] | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        payload = asdict(self)
+        if self.connection is None:
+            del payload["connection"]
+        return payload
 
 
 @dataclass
@@ -50,6 +55,7 @@ class CritiqueReport:
     score: float
     grade: str
     findings: list[CritiqueFinding] = field(default_factory=list)
+    assessed_validators: set[str] = field(default_factory=set)
 
     @property
     def blocking(self) -> list[CritiqueFinding]:
@@ -94,23 +100,32 @@ def critique(
     frameworks = compliance
     if frameworks is None and spec.constraints:
         frameworks = spec.constraints.compliance
-    for vr in Validator().validate(spec, compliance=frameworks or [], well_architected=well_architected):
+    validation = Validator().validate(spec, compliance=frameworks or [], well_architected=well_architected)
+    for vr in validation:
         for ch in vr.checks:
             if not ch.passed:
-                findings.append(
-                    CritiqueFinding(
-                        severity=_norm_severity(ch.severity),
-                        source="validator",
-                        code=f"{vr.framework}:{ch.name}",
-                        message=ch.detail or ch.name,
-                        recommendation=ch.recommendation,
+                subjects = [(subject, None) for subject in ch.subjects]
+                subjects.extend((None, edge) for edge in ch.connection_subjects)
+                for subject, connection in subjects or [(None, None)]:
+                    region = subject if ch.subject_kind == "region" else None
+                    code = f"{vr.framework}:{ch.name}"
+                    findings.append(
+                        CritiqueFinding(
+                            severity=_norm_severity(ch.severity),
+                            source="validator",
+                            code=code,
+                            message=f"Unauthorized region: {region}" if region else ch.detail or ch.name,
+                            recommendation=ch.recommendation,
+                            component=None if region else subject,
+                            rule_id=f"{code}:{region}" if region else None,
+                            connection=connection,
+                        )
                     )
-                )
 
     for d in result.dimensions:
         if d.score < 60:
             sev = "medium" if d.score < 40 else "low"
-            for rec in d.recommendations[:2]:
+            for (rule, subject), rec in zip(d.recommendation_rules[:2], d.recommendations[:2], strict=True):
                 findings.append(
                     CritiqueFinding(
                         severity=sev,
@@ -118,8 +133,15 @@ def critique(
                         code=f"score:{d.name.lower().replace(' ', '_')}",
                         message=f"{d.name} score {d.score:.0f}/100",
                         recommendation=rec,
+                        rule_id=f"{d.name}:{rule}",
+                        component=subject,
                     )
                 )
 
     findings.sort(key=lambda f: _SEVERITY_ORDER.get(f.severity, 5))
-    return CritiqueReport(score=result.overall, grade=result.grade, findings=findings)
+    return CritiqueReport(
+        score=result.overall,
+        grade=result.grade,
+        findings=findings,
+        assessed_validators={result.framework for result in validation if result.checks},
+    )

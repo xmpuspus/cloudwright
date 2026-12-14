@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 
 from cloudwright.logging import get_logger
@@ -240,15 +241,14 @@ def _post_validate(spec: ArchSpec, constraints: Constraints | None) -> ArchSpec:
             components[i] = comp.model_copy(update={"config": cfg})
             changed = True
 
-    if constraints:
-        if constraints.budget_monthly and spec.cost_estimate:
-            total = spec.cost_estimate.monthly_total
-            if total > constraints.budget_monthly:
-                log.warning(
-                    "Architecture cost $%.2f/mo exceeds budget limit of $%.2f/mo",
-                    total,
-                    constraints.budget_monthly,
-                )
+    if constraints and constraints.budget_monthly is not None and spec.cost_estimate:
+        total = spec.cost_estimate.monthly_total
+        if total > constraints.budget_monthly:
+            log.warning(
+                "Architecture cost $%.2f/mo exceeds budget limit of $%.2f/mo",
+                total,
+                constraints.budget_monthly,
+            )
 
     if not changed:
         return spec
@@ -256,7 +256,7 @@ def _post_validate(spec: ArchSpec, constraints: Constraints | None) -> ArchSpec:
     return spec.model_copy(update={"components": components})
 
 
-def _parse_arch_spec(data: dict, constraints: Constraints | None) -> ArchSpec:
+def _parse_arch_spec(data: dict, constraints: Constraints | None, *, workload_profile: str | None = None) -> ArchSpec:
     """Parse a JSON dict (from LLM output) into a validated ArchSpec."""
     components = [
         Component(
@@ -344,6 +344,16 @@ def _parse_arch_spec(data: dict, constraints: Constraints | None) -> ArchSpec:
                 kind = "sync_request"
             elif normalized_kind in {"async", "event", "queue", "pubsub"}:
                 kind = "async_event"
+        raw_transfer = conn.get("estimated_monthly_gb")
+        transfer = None
+        if raw_transfer is not None and not isinstance(raw_transfer, bool):
+            try:
+                amount = float(raw_transfer)
+            except (TypeError, ValueError, OverflowError):
+                pass
+            else:
+                if math.isfinite(amount) and amount >= 0:
+                    transfer = amount
         connections.append(
             Connection(
                 source=src,
@@ -351,6 +361,7 @@ def _parse_arch_spec(data: dict, constraints: Constraints | None) -> ArchSpec:
                 label=conn.get("label", ""),
                 protocol=conn.get("protocol"),
                 port=conn.get("port"),
+                estimated_monthly_gb=transfer,
                 kind=kind,
             )
         )
@@ -384,8 +395,12 @@ def _parse_arch_spec(data: dict, constraints: Constraints | None) -> ArchSpec:
         metadata["rationale"] = data["rationale"]
     if "suggestions" in data:
         metadata["suggestions"] = data["suggestions"]
-    if "workload_profile" in data:
-        metadata["workload_profile"] = data["workload_profile"]
+    source_metadata = data.get("metadata")
+    model_profile = data.get("workload_profile")
+    if model_profile is None and isinstance(source_metadata, dict):
+        model_profile = source_metadata.get("workload_profile")
+    if workload_profile is not None or isinstance(model_profile, str):
+        metadata["workload_profile"] = workload_profile if workload_profile is not None else model_profile
 
     # Filter out connections with invalid references before constructing ArchSpec
     component_ids = {c.id for c in components}

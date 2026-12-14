@@ -268,6 +268,10 @@ _FALLBACK_PRICES: dict[str, float] = {
 }
 
 
+def has_managed_fallback(service: str) -> bool:
+    return service in _FALLBACK_PRICES
+
+
 def default_managed_price(service: str, config: dict) -> float:
     """Fallback pricing when catalog doesn't have specific data."""
     base = _FALLBACK_PRICES.get(service, 10.0)

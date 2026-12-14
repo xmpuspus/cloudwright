@@ -1,4 +1,4 @@
-"""POST /api/plan — prove the exported infrastructure is deployable."""
+"""Report validation and preview outcomes for exported infrastructure."""
 
 from __future__ import annotations
 

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -158,6 +160,7 @@ class Catalog:
     """
 
     def __init__(self, db_path: str | Path | None = None):
+        self._snapshot: ContextVar[tuple[sqlite3.Connection, str] | None] = ContextVar("catalog_snapshot", default=None)
         if db_path:
             self.db_path = Path(db_path)
         elif _BUNDLED_DB.exists():
@@ -169,6 +172,10 @@ class Catalog:
 
     @contextmanager
     def _connect(self):
+        snapshot = self._snapshot.get()
+        if snapshot is not None:
+            yield snapshot[0]
+            return
         conn = sqlite3.connect(str(self.db_path))
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
@@ -180,6 +187,27 @@ class Catalog:
             raise
         finally:
             conn.close()
+
+    @contextmanager
+    def read_snapshot(self):
+        """Bind reads and a catalog digest to one SQLite transaction, including the WAL."""
+        current = self._snapshot.get()
+        if current is not None:
+            yield current[1]
+            return
+        with self._connect() as conn:
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("BEGIN")
+            conn.execute("SELECT name FROM sqlite_schema LIMIT 1").fetchone()
+            if hasattr(conn, "serialize"):
+                digest = hashlib.sha256(conn.serialize()).hexdigest()
+            else:
+                digest = hashlib.sha256("\n".join(conn.iterdump()).encode()).hexdigest()
+            token = self._snapshot.set((conn, digest))
+            try:
+                yield digest
+            finally:
+                self._snapshot.reset(token)
 
     def _ensure_db(self):
         with self._connect() as conn:
@@ -479,13 +507,17 @@ class Catalog:
         config: dict | None = None,
         pricing_tier: str = "on_demand",
         region: str | None = None,
+        *,
+        require_known_sku: bool = False,
     ) -> tuple[float | None, bool]:
         """Like get_service_pricing, but also reports whether the price came from a
         real per-region catalog row (region_matched=True) versus the us-east-1
         baseline that the caller must rescale with a static regional multiplier
         (region_matched=False) if it wants a non-baseline-region number.
         """
-        base, matched = self._get_base_price(service, provider, config, region=region)
+        base, matched = self._get_base_price(
+            service, provider, config, region=region, require_known_sku=require_known_sku
+        )
         if base is None:
             return None, False
         multiplier = _PRICING_MULTIPLIERS.get(pricing_tier, 1.0)
@@ -529,7 +561,13 @@ class Catalog:
         return latest[:10] if len(latest) >= 10 else latest
 
     def _get_base_price(
-        self, service: str, provider: str, config: dict | None = None, region: str | None = None
+        self,
+        service: str,
+        provider: str,
+        config: dict | None = None,
+        region: str | None = None,
+        *,
+        require_known_sku: bool = False,
     ) -> tuple[float | None, bool]:
         """Compute on-demand monthly price for a service.
 
@@ -552,7 +590,7 @@ class Catalog:
                     if regional_hourly:
                         return round(regional_hourly * 730 * count, 2), True
                 inst = self.find_instance(instance_type)
-                if inst and inst.get("price_per_hour"):
+                if inst and inst.get("price_per_hour") and (not require_known_sku or inst["provider_id"] == provider):
                     return round(inst["price_per_hour"] * 730 * count, 2), False
             return None, False
 
@@ -580,6 +618,8 @@ class Catalog:
                         if config.get("multi_az", False):
                             monthly = round(monthly + hourly * 730, 2)
                         return monthly, False
+                    if require_known_sku:
+                        return None, False
                 # Fallback default pricing
                 return _default_managed_price(service, config), False
 
@@ -643,11 +683,13 @@ class Catalog:
                 node_type = config.get("node_type", config.get("tier", ""))
                 if node_type:
                     row = conn.execute(
-                        "SELECT price_per_hour FROM managed_services WHERE provider_id = ? AND tier_name = ?",
-                        (provider, node_type),
+                        "SELECT price_per_hour FROM managed_services WHERE provider_id = ? AND service = ? AND tier_name = ?",
+                        (provider, service, node_type),
                     ).fetchone()
                     if row:
                         return round(row["price_per_hour"] * 730, 2), False
+                    if require_known_sku:
+                        return None, False
                 return _default_managed_price(service, config), False
 
             # Serverless (Lambda, Cloud Functions, Azure Functions)

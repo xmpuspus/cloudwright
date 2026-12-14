@@ -247,16 +247,14 @@ def _services(spec: ArchSpec) -> set[str]:
     return {c.service for c in spec.components}
 
 
-def _has_encryption_in_transit(spec: ArchSpec) -> bool:
-    """True if all connections use HTTPS/TLS, or no connections exist."""
-    if not spec.connections:
-        return True
+def _unencrypted_connections(spec: ArchSpec) -> list[tuple[str, str, int | None]]:
+    """Identify each connection using a known cleartext protocol."""
     insecure = {"HTTP", "PLAIN", "FTP"}
-    for conn in spec.connections:
-        proto = (conn.protocol or "").upper()
-        if proto in insecure:
-            return False
-    return True
+    return [
+        (conn.source, conn.target, conn.port)
+        for conn in spec.connections
+        if (conn.protocol or "").strip().upper() in insecure
+    ]
 
 
 def _stores_encrypted(spec: ArchSpec) -> list[str]:
@@ -289,6 +287,7 @@ def _check_hipaa(spec: ArchSpec) -> ValidationResult:
             name="encryption_at_rest",
             category="data_protection",
             passed=len(unencrypted) == 0,
+            subjects=sorted(unencrypted),
             severity="critical",
             detail=(
                 "All data stores have encryption enabled"
@@ -300,16 +299,17 @@ def _check_hipaa(spec: ArchSpec) -> ValidationResult:
     )
 
     # encryption in transit
-    in_transit = _has_encryption_in_transit(spec)
+    unencrypted_edges = _unencrypted_connections(spec)
     checks.append(
         ValidationCheck(
             name="encryption_in_transit",
             category="data_protection",
-            passed=in_transit,
+            passed=not unencrypted_edges,
+            connection_subjects=unencrypted_edges,
             severity="critical",
             detail=(
                 "All connections use encrypted protocols"
-                if in_transit
+                if not unencrypted_edges
                 else "One or more connections use unencrypted protocols"
             ),
             recommendation="Use HTTPS or TLS for all connections. Avoid plain HTTP or FTP.",
@@ -350,6 +350,7 @@ def _check_hipaa(spec: ArchSpec) -> ValidationResult:
             name="baa_eligible",
             category="compliance",
             passed=len(non_baa) == 0,
+            subjects=sorted(non_baa),
             severity="high",
             detail=(
                 "All services are BAA-eligible"
@@ -414,20 +415,22 @@ def _check_pci_dss(spec: ArchSpec) -> ValidationResult:
             name="encryption",
             category="data_protection",
             passed=len(unencrypted) == 0,
+            subjects=sorted(unencrypted),
             severity="critical",
             detail=("Data stores encrypted" if not unencrypted else f"Unencrypted stores: {', '.join(unencrypted)}"),
             recommendation="Enable encryption at rest on all storage and database components.",
         )
     )
 
-    in_transit = _has_encryption_in_transit(spec)
+    unencrypted_edges = _unencrypted_connections(spec)
     checks.append(
         ValidationCheck(
             name="encryption_in_transit",
             category="data_protection",
-            passed=in_transit,
+            passed=not unencrypted_edges,
+            connection_subjects=unencrypted_edges,
             severity="critical",
-            detail=("Connections use TLS/HTTPS" if in_transit else "Unencrypted connections present"),
+            detail=("Connections use TLS/HTTPS" if not unencrypted_edges else "Unencrypted connections present"),
             recommendation="Enforce TLS 1.2+ on all service connections.",
         )
     )
@@ -491,6 +494,7 @@ def _check_soc2(spec: ArchSpec) -> ValidationResult:
             name="encryption_at_rest",
             category="data_protection",
             passed=len(unencrypted) == 0,
+            subjects=sorted(unencrypted),
             severity="high",
             detail=(
                 "All data stores have encryption enabled"
@@ -703,6 +707,7 @@ def _check_fedramp(spec: ArchSpec) -> ValidationResult:
             name="fips_encryption",
             category="data_protection",
             passed=len(unencrypted) == 0,
+            subjects=sorted(unencrypted),
             severity="critical",
             detail=(
                 "All data stores have FIPS-compliant encryption"
@@ -724,6 +729,8 @@ def _check_fedramp(spec: ArchSpec) -> ValidationResult:
             name="authorized_regions",
             category="compliance",
             passed=len(unauthorized) == 0,
+            subjects=sorted(set(unauthorized)),
+            subject_kind="region",
             severity="critical",
             detail=(
                 "All regions are FedRAMP-authorized for this provider"
@@ -847,6 +854,7 @@ def _check_gdpr(spec: ArchSpec) -> ValidationResult:
             name="encryption_at_rest",
             category="data_protection",
             passed=len(unencrypted) == 0,
+            subjects=sorted(unencrypted),
             severity="critical",
             detail=(
                 "All data stores encrypted at rest"
@@ -858,14 +866,19 @@ def _check_gdpr(spec: ArchSpec) -> ValidationResult:
     )
 
     # Encryption in transit
-    in_transit = _has_encryption_in_transit(spec)
+    unencrypted_edges = _unencrypted_connections(spec)
     checks.append(
         ValidationCheck(
             name="encryption_in_transit",
             category="data_protection",
-            passed=in_transit,
+            passed=not unencrypted_edges,
+            connection_subjects=unencrypted_edges,
             severity="critical",
-            detail=("All connections use encrypted protocols" if in_transit else "Unencrypted connections detected"),
+            detail=(
+                "All connections use encrypted protocols"
+                if not unencrypted_edges
+                else "Unencrypted connections detected"
+            ),
             recommendation="Use HTTPS or TLS for all connections. Remove any plain HTTP or FTP connections.",
         )
     )

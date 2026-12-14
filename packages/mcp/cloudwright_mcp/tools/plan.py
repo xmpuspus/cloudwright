@@ -5,6 +5,8 @@ from typing import Annotated
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
+_MAX_TIMEOUT_SECONDS = 180
+
 
 def register(mcp: FastMCP) -> None:
     @mcp.tool()
@@ -13,9 +15,7 @@ def register(mcp: FastMCP) -> None:
             dict,
             Field(
                 description=(
-                    "ArchSpec to prove deployable. Exported to Terraform/Pulumi in a "
-                    "throwaway temp directory that is deleted when the call returns, "
-                    "never a persistent workspace."
+                    "ArchSpec to export to a temporary Terraform or Pulumi project for validation or preview."
                 ),
             ),
         ],
@@ -33,56 +33,43 @@ def register(mcp: FastMCP) -> None:
             bool,
             Field(
                 description=(
-                    "When False (default), only exports and runs `terraform validate` (or "
-                    "the Pulumi login/compile step): no cloud credentials needed, fast. "
-                    "When True, additionally runs `terraform plan` / `pulumi preview` for a "
-                    "real resource diff, which needs cloud credentials and can take longer. "
-                    "Neither mode ever applies; there is no apply path in this tool."
+                    "False (default) requests Terraform validation. Pulumi targets return "
+                    "unsupported in this mode. True requests a Terraform plan or Pulumi "
+                    "preview, which can require provider credentials."
                 ),
             ),
         ] = False,
         timeout: Annotated[
             int,
             Field(
-                description="Seconds before the validate/plan subprocess is aborted.",
+                description="Seconds allowed for each validation or preview subprocess.",
+                ge=1,
+                le=_MAX_TIMEOUT_SECONDS,
                 examples=[60, 180],
             ),
         ] = 60,
     ) -> dict:
-        """Prove an architecture's exported infrastructure is deployable. Read-only.
+        """Validate or preview an export. Read-only.
 
         Exports the spec to a throwaway temp directory and runs `terraform init
-        -backend=false` + `validate` (no cloud credentials required) as the offline
-        proof of deployability, or the Pulumi equivalent. This is the same read-only
-        planner behind `cloudwright plan`.
+        -backend=false` and `validate` for Terraform targets. Validation needs no
+        provider credentials. Initialization can download dependencies.
 
-        Returns `{'tool': str, 'available': bool, 'validated': bool, 'plan_ran': bool,
-        'ok': bool, 'summary': {'add','change','destroy'}|None, 'messages': [str],
-        'output_tail': str}`. `available=False` means the terraform/tofu/pulumi binary
-        isn't installed: a structured skip, not an error. `ok` is the overall
-        deployability verdict; `plan_ran` is True only when a full plan/preview
-        executed (needs credentials).
+        The result carries `initialization`, `validation`, and `preview` states
+        with a status, reason, message, and elapsed seconds where applicable.
+        `ok` reports success of the requested operation. `validated` and `plan_ran`
+        report standalone validation and completed preview, respectively.
 
-        MCP-context boundary: the default here is validate-only (`run_plan=False`) to
-        keep the call fast and credential-free, unlike the CLI which defaults to
-        attempting a full plan. Pass `run_plan=True` for a real resource diff when
-        credentials are available in the server's environment. Under no argument
-        combination does this tool run `terraform apply` / `pulumi up`; the
-        underlying planner has no apply code path at all.
-
-        When to use: After `export_architecture` (format='terraform'), to confirm the
-        generated IaC is syntactically and semantically valid before handing it to a
-        deploy pipeline. Complementary to `security_scan` / `scan_compliance_controls`,
-        which check the *design*, not whether the emitted HCL/Pulumi program compiles.
-
-        Behavior: Runs a local subprocess (terraform/tofu/pulumi) against a temp
-        directory deleted when the call returns. No cloud resources are read, created,
-        or modified. Degrades to a structured `{'available': False, ...}` result when
-        the binary is missing, and to `{'error': str}` for an invalid spec or unknown
-        `target`. Neither case raises.
+        Use `run_plan=True` to request Terraform planning or Pulumi preview.
+        These operations can read provider APIs and require credentials.
+        A missing binary yields `available=False`. An invalid spec or unknown
+        target yields `{'error': str}`.
         """
         from cloudwright.planner import plan as run_plan_fn
         from cloudwright.spec import ArchSpec
+
+        if not 1 <= timeout <= _MAX_TIMEOUT_SECONDS:
+            return {"error": f"Timeout must be between 1 and {_MAX_TIMEOUT_SECONDS} seconds."}
 
         try:
             spec = ArchSpec.model_validate(spec_json)

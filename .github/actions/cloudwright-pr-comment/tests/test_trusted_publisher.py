@@ -102,6 +102,57 @@ def test_hidden_spec_path_and_price_delta_are_checked_for_publication():
             publisher.render({**report, "review": review}, REPO, RUN, PAIR)
 
 
+def test_publishes_only_bound_plan_counts_and_calm_routes():
+    plan = {
+        "status": "complete",
+        "preview_status": "passed",
+        "source_revision": PAIR[1],
+        "digest": "0" * 64,
+        "producer": "terraform",
+        "producer_version": "1.9.8",
+        "revision_status": "matched",
+        "examined_resources": 6,
+        "unsupported_actions": 0,
+        "counts": {"create": 1, "update": 1, "delete": 1, "replace": 2, "move": 1, "read": 0},
+        "changes": [{"resource": "PRIVATE_ADDRESS", "value": "PRIVATE_DATA"}],
+    }
+    calm = {
+        "schema": "passed",
+        "pattern": "failed",
+        "diagnostics": [
+            {
+                "relationship": "database-access",
+                "expected": ["web", "db"],
+                "actual": ["alb", "db"],
+                "value": "PRIVATE_DATA",
+            },
+        ],
+    }
+    report = {**REPORT, "terraform_changes": 1, "terraform_plan": plan, "calm": calm}
+    comment = publisher.render(report, REPO, RUN, PAIR)
+    assert "Terraform plan coverage: `complete`" in comment and "2 replace" in comment
+    assert comment.count("`database-access` expects `web → db`. Actual `alb → db`.") == 1
+    assert "PRIVATE" not in comment
+    with pytest.raises(publisher.PublishError, match="reviewed head"):
+        publisher.render({**report, "terraform_plan": {**plan, "source_revision": "a" * 64}}, REPO, RUN, PAIR)
+    with pytest.raises(publisher.PublishError, match="pinned provenance"):
+        publisher.render({**report, "calm": {**calm, "pattern": "passed"}}, REPO, RUN, PAIR)
+
+
+def test_can_publish_stale_plan_provenance_without_claiming_coverage():
+    report = {
+        **REPORT,
+        "terraform_changes": 1,
+        "terraform_plan": {
+            "status": "stale",
+            "preview_status": "unavailable",
+            "source_revision": "e" * 64,
+        },
+    }
+    result = publisher.render(report, REPO, RUN, PAIR)
+    assert "Terraform plan coverage: `stale`. Preview check: `unavailable`" in result
+
+
 @pytest.mark.parametrize(
     ("payload", "name", "mode"),
     [

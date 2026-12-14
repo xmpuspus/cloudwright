@@ -30,6 +30,13 @@ ASSOCIATIONS = {"MEMBER", "OWNER", "COLLABORATOR"}
 FIELDS = {"config.count", "config.multi_az", "config.backup", "config.encryption", "tier", "port"}
 DECISIONS = {"advisory", "satisfied", "violated", "missing-evidence"}
 DISPOSITIONS = {"existing", "introduced", "resolved", "worsened", "improved", "unknown"}
+PLAN_STATES = {"complete", "partial", "missing", "stale", "invalid", "unsupported"}
+CHECK_STATES = {"passed", "failed", "partial", "unavailable", "skipped"}
+CALM_STATES = CHECK_STATES | {"error"}
+PLAN_COUNT_FIELDS = ("create", "update", "delete", "replace", "read", "move")
+PRODUCER_VERSION = re.compile(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:[-+][a-zA-Z0-9.+-]{1,40})?")
+SHA256 = re.compile(r"[a-f0-9]{64}")
+GIT_OBJECT = re.compile(r"[a-f0-9]{40}|[a-f0-9]{64}")
 
 
 class PublishError(Exception):
@@ -222,6 +229,88 @@ def price(value, currency, delta=False):
     return f"{currency} {value:+,.2f}" if delta else f"{currency} {value:,.2f}"
 
 
+def _digest(value):
+    require(isinstance(value, str) and SHA256.fullmatch(value), "Unexpected evidence digest.")
+    return value
+
+
+def _plan_lines(report, head):
+    lines = []
+    if report.get("terraform_changes"):
+        lines.append(f"- Terraform-related paths changed: {count(report['terraform_changes'])}.")
+    plan = report.get("terraform_plan")
+    if plan is None:
+        if lines:
+            lines.append("- Terraform plan evidence unavailable.")
+        return lines
+    plan = dictionary(plan)
+    status, preview = plan.get("status"), plan.get("preview_status")
+    require(status in PLAN_STATES and preview in CHECK_STATES, "Unexpected Terraform coverage state.")
+    lines.append(f"- Terraform plan coverage: `{status}`. Preview check: `{preview}`.")
+    if status == "missing":
+        lines.append("- Terraform plan evidence unavailable.")
+    version, source, digest = (plan.get(key) for key in ("producer_version", "source_revision", "digest"))
+    counts = plan.get("counts")
+    if version is not None:
+        require(
+            isinstance(version, str) and PRODUCER_VERSION.fullmatch(version), "Unexpected Terraform producer version."
+        )
+        lines.append(f"- Terraform producer version: `{version}`.")
+    if source is not None:
+        require(isinstance(source, str) and GIT_OBJECT.fullmatch(source), "Unexpected Terraform source revision.")
+        lines.append(f"- Terraform plan source: `{source}`.")
+    if digest is not None:
+        lines.append(f"- Terraform plan digest: `{_digest(digest)}`.")
+    if preview == "passed":
+        require(
+            status == "complete"
+            and source == head
+            and digest is not None
+            and version is not None
+            and counts is not None
+            and plan.get("revision_status") == "matched"
+            and plan.get("producer") == "terraform",
+            "Passing preview evidence does not match the reviewed head.",
+        )
+    if counts is not None:
+        counts = dictionary(counts)
+        counts_text = ", ".join(f"{count(counts.get(action))} {action}" for action in PLAN_COUNT_FIELDS)
+        lines.append(
+            f"- Examined resources: {count(plan.get('examined_resources'))}. Unsupported actions: {count(plan.get('unsupported_actions'))}."
+        )
+        lines.append(f"- Planned actions: {counts_text}.")
+    return lines
+
+
+def _calm_lines(report):
+    evidence = report.get("calm")
+    if evidence is None:
+        return []
+    calm = dictionary(evidence)
+    schema, pattern = calm.get("schema"), calm.get("pattern")
+    require(schema in CALM_STATES and pattern in CALM_STATES, "Unexpected CALM check state.")
+    if pattern == "passed":
+        require(
+            schema == "passed"
+            and all(calm.get(key) is not None for key in ("schema_digest", "pattern_digest", "validator_version")),
+            "Passing CALM pattern evidence is missing its pinned provenance.",
+        )
+    lines = [f"- CALM schema: `{schema}`. Approved CALM pattern: `{pattern}`."]
+    for key, label in (("schema_digest", "CALM schema digest"), ("pattern_digest", "CALM pattern digest")):
+        if calm.get(key) is not None:
+            lines.append(f"- {label}: `{_digest(calm[key])}`.")
+    if calm.get("validator_version") is not None:
+        lines.append(f"- CALM validator version: `{identifier(calm['validator_version'])}`.")
+    for diagnostic in list_of(calm.get("diagnostics"), 8):
+        row = dictionary(diagnostic)
+        relationship = identifier(row.get("relationship"))
+        expected, actual = (list_of(row.get(side), 2) for side in ("expected", "actual"))
+        require(len(expected) == len(actual) == 2, "Unexpected CALM relationship endpoints.")
+        expected_route, actual_route = (" → ".join(map(identifier, endpoints)) for endpoints in (expected, actual))
+        lines.append(f"- `{relationship}` expects `{expected_route}`. Actual `{actual_route}`.")
+    return lines
+
+
 def render(report, repository, run_id, pair):
     require(
         (report.get("base_sha"), report.get("head_sha")) == pair, "Candidate review identities do not match the PR."
@@ -240,10 +329,8 @@ def render(report, repository, run_id, pair):
             "Unexpected architecture spec path.",
         )
         lines.append(f"- Architecture spec: `{spec_path}`")
-    if report.get("terraform_changes"):
-        lines.append(
-            f"- Terraform-related paths changed: {count(report['terraform_changes'])}. Preview evidence unavailable."
-        )
+    lines.extend(_plan_lines(report, head))
+    lines.extend(_calm_lines(report))
     result = report.get("review")
     if result is None:
         lines.extend(("", "Paired monthly cost change: unknown."))
@@ -295,7 +382,7 @@ def render(report, repository, run_id, pair):
             check = dictionary(check)
             check_status = check.get("status")
             require(
-                check_status in ("passed", "failed", "partial", "unavailable", "skipped"),
+                check_status in CHECK_STATES,
                 "Unexpected review check status.",
             )
             lines.append(f"- `{identifier(check.get('name'))}`: `{check_status}`")

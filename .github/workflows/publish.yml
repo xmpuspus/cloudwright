@@ -78,6 +78,7 @@ jobs:
         env:
           REVISION: ${{ steps.release.outputs.revision }}
           VERSION: ${{ steps.release.outputs.version }}
+          CLOUDWRIGHT_CALM_IMPORT_SCHEMA_MAP: ${{ github.workspace }}/packages/core/tests/fixtures/calm-import/mapping.json
         run: |
           candidate="$RUNNER_TEMP/candidate"
           python -m venv "$RUNNER_TEMP/candidate-venv"
@@ -174,6 +175,8 @@ jobs:
           npm ci --prefix packages/web/frontend --no-audit --no-fund
           packages/web/frontend/node_modules/.bin/playwright install --with-deps chromium
       - name: Download verified public wheels and test a fresh install
+        env:
+          CLOUDWRIGHT_CALM_IMPORT_SCHEMA_MAP: ${{ github.workspace }}/packages/core/tests/fixtures/calm-import/mapping.json
         run: |
           python -m venv "$RUNNER_TEMP/pypi-venv"
           venv_python="$RUNNER_TEMP/pypi-venv/bin/python"

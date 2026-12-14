@@ -9,6 +9,7 @@ from cloudwright.reconciliation import (
     MAX_MANIFEST_BYTES,
     MAX_SOURCES,
     ReconciliationInputError,
+    ReconciliationReport,
     read_reconciliation_manifest,
     reconcile_aws_focus,
 )
@@ -28,6 +29,22 @@ def _read_local(path: Path, max_bytes: int) -> bytes:
     return raw
 
 
+def reconcile_files(mapping: Path, actual: list[Path]) -> ReconciliationReport:
+    if not 1 <= len(actual) <= MAX_SOURCES:
+        raise ReconciliationInputError(f"Supply between 1 and {MAX_SOURCES} actual CSV inputs.")
+    request = read_reconciliation_manifest(_read_local(mapping, MAX_MANIFEST_BYTES))
+    budget = MAX_INPUT_BYTES
+    sources = []
+    for file in actual:
+        raw = _read_local(file, budget)
+        budget -= len(raw)
+        try:
+            sources.append(raw.decode("utf-8"))
+        except UnicodeError:
+            raise ReconciliationInputError("Actual CSV inputs must be UTF-8.") from None
+    return reconcile_aws_focus(sources, request)
+
+
 def reconcile_cost(
     ctx: typer.Context,
     mapping: Annotated[Path, typer.Argument(help="JSON manifest with billing scope, resource mappings and forecasts.")],
@@ -35,18 +52,7 @@ def reconcile_cost(
 ) -> None:
     """Compare a scoped forecast with local billed and effective AWS charges."""
     try:
-        if not 1 <= len(actual) <= MAX_SOURCES:
-            raise ReconciliationInputError(f"Supply between 1 and {MAX_SOURCES} actual CSV inputs.")
-        request = read_reconciliation_manifest(_read_local(mapping, MAX_MANIFEST_BYTES))
-        budget = MAX_INPUT_BYTES
-        sources = []
-        for file in actual:
-            raw = _read_local(file, budget)
-            budget -= len(raw)
-            sources.append(raw.decode("utf-8"))
-        report = reconcile_aws_focus(sources, request)
-    except UnicodeError:
-        emit_error(ctx, ReconciliationInputError("Actual CSV inputs must be UTF-8."), code="reconciliation_input")
+        report = reconcile_files(mapping, actual)
     except ReconciliationInputError as exc:
         emit_error(ctx, exc, code="reconciliation_input")
 

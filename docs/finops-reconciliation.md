@@ -10,6 +10,18 @@ The signed variance uses billed actuals minus forecast. Usage and rate attributi
 
 [Prepared public excerpts and their mapping](../examples/finops-reconciliation/)
 
+## Review a bill in the terminal
+
+To inspect the same figures under Cost in an interactive terminal, supply both billing options with the architecture.
+
+```sh
+cloudwright tui examples/change-review/base.yaml \
+  --billing-map examples/finops-reconciliation/aws-mapping.json \
+  --billing-actual examples/finops-reconciliation/aws-four.csv
+```
+
+Press `3` for Cost. Select a FOCUS row to inspect billed and effective charges, forecast coverage, or variance. The supplied billing reconciliation is separate from the current architecture quote and does not change when the architecture is edited.
+
 ## Run the local samples
 
 ```sh

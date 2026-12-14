@@ -9,6 +9,7 @@ import pytest
 from cloudwright import ArchSpec
 from cloudwright.calm_review import CalmReviewInputs
 from cloudwright.change_review import ChangeReviewOptions
+from cloudwright_cli.commands.reconcile_cost import reconcile_files
 from cloudwright_cli.main import app
 from cloudwright_cli.terminal_review import ConfirmDiscard, SaveAs, TerminalReview
 from textual.widgets import Input, OptionList, Static, TextArea
@@ -218,3 +219,36 @@ async def test_edit_recheck_save_copy_and_protect_unsaved(designs, tmp_path):
         assert isinstance(terminal.screen, ConfirmDiscard)
         await pilot.press("tab", "enter")
         assert ArchSpec.from_file(path).components[2].config["count"] == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [80, 120])
+async def test_billing_frames_show_exact_focus_and_cost_context(designs, width):
+    base, current = designs
+    sample = EXAMPLES.parent / "finops-reconciliation"
+    report = reconcile_files(sample / "aws-mapping.json", [sample / "aws-four.csv"])
+    terminal = TerminalReview(
+        current,
+        base,
+        ChangeReviewOptions(compliance=["soc2"]),
+        current_path=EXAMPLES / "head-saved.yaml",
+        baseline_path=EXAMPLES / "base.yaml",
+        billing=report,
+    )
+    async with terminal.run_test(size=(width, 28)) as pilot:
+        await _wait_for_report(pilot, terminal)
+        await pilot.press("3", "slash")
+        search = terminal.query_one("#review-search", Input)
+        search.value = "focus unmatched charges"
+        await pilot.press("enter")
+        assert terminal.inspected == "billing:unmatched"
+        detail = str(terminal.query_one("#review-detail", Static).render())
+        assert "Billed actual: -0.9897 USD" in detail
+        assert "Effective actual: -1 USD" in detail
+        assert "Forecast: 1.25 USD" in detail
+        assert "1234567890123" not in detail
+        _record(terminal, f"{width}-columns-billing-reconciliation.svg")
+        await pilot.press("escape")
+        rows = terminal.query_one("#review-rows", OptionList)
+        assert terminal.focused is rows
+        assert rows.get_option_at_index(rows.highlighted).id == "billing:unmatched"

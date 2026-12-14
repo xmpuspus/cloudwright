@@ -6,12 +6,14 @@ import json
 import os
 import tempfile
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 
 import yaml
 from cloudwright import ArchSpec
 from cloudwright.calm_review import CalmReviewInputs
 from cloudwright.change_review import ChangedField, ChangeReview, ChangeReviewOptions, review_change
+from cloudwright.reconciliation import ReconciliationReport
 from rich.text import Text
 from textual import on, work
 from textual.app import App, ComposeResult
@@ -33,6 +35,49 @@ class ReviewRow:
     key: str
     label: str
     detail: str
+
+
+def _billing_amount(amount: Decimal | None) -> str:
+    if amount is None:
+        return "Unavailable"
+    raw = format(amount, "f")
+    return raw.rstrip("0").rstrip(".") if "." in raw else raw
+
+
+def _billing_rows(report: ReconciliationReport) -> list[ReviewRow]:
+    rows = []
+    for label, entry in (("total", report.total), ("matched", report.matched), ("unmatched", report.unmatched)):
+        billed = _billing_amount(entry.billed)
+        rows.append(
+            ReviewRow(
+                f"billing:{label}",
+                f"FOCUS {label} charges: {billed} {report.currency}",
+                f"Billing coverage: {report.coverage} · {report.period_start} to {report.period_end} (exclusive)\n"
+                f"Actual rows: {entry.actual_rows}\nBilled actual: {billed} {report.currency}\n"
+                f"Effective actual: {_billing_amount(entry.effective)} {report.currency}\n"
+                f"Forecast: {_billing_amount(entry.forecast)} {report.currency}\n"
+                f"Forecast components: {entry.forecast_components}",
+            )
+        )
+    variance = report.variance
+    amounts = [
+        ("Signed billed actual minus forecast", variance.actual_minus_forecast),
+        ("Matched billed actual minus forecast", variance.matched_actual_minus_forecast),
+        ("Usage", variance.usage),
+        ("Rate", variance.rate),
+        ("Discount", variance.discount),
+        ("Unmapped billed spend", variance.unmapped_spend),
+        ("Unmatched forecast", variance.unmatched_forecast),
+        ("Unexplained matched balance", variance.unexplained),
+    ]
+    rows.append(
+        ReviewRow(
+            "billing:variance",
+            "FOCUS variance drivers",
+            "\n".join(f"{label}: {_billing_amount(value)}" for label, value in amounts),
+        )
+    )
+    return rows
 
 
 def _money(value: float | None) -> str:
@@ -216,6 +261,7 @@ class TerminalReview(App[None]):
         no_color: bool = False,
         chat_enabled: bool = True,
         calm_inputs: CalmReviewInputs | None = None,
+        billing: ReconciliationReport | None = None,
     ) -> None:
         enable_mono = no_color and "NO_COLOR" not in os.environ
         if enable_mono:
@@ -229,6 +275,7 @@ class TerminalReview(App[None]):
         self.baseline = baseline
         self.options = options
         self.calm_inputs = calm_inputs
+        self.billing = billing
         self.current_path = current_path
         self.baseline_path = baseline_path
         self.report: ChangeReview | None = None
@@ -309,8 +356,9 @@ class TerminalReview(App[None]):
 
     def _rows(self) -> list[ReviewRow]:
         report = self.report
+        billing_rows = _billing_rows(self.billing) if self.view == "Cost" and self.billing is not None else []
         if report is None:
-            return []
+            return billing_rows
         if self.view == "Changes":
             return [_change_row(change, self.review_spec or self.current) for change in report.changes]
         if self.view == "Findings":
@@ -342,7 +390,7 @@ class TerminalReview(App[None]):
                     f"{item.notes}",
                 )
             )
-        return rows
+        return [*rows, *billing_rows]
 
     def _render_rows(self) -> None:
         if self.view not in _LIST_VIEWS:

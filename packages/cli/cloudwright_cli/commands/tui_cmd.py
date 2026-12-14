@@ -9,7 +9,9 @@ import yaml
 from cloudwright import ArchSpec
 from cloudwright.calm_review import CalmReviewInputs
 from cloudwright.change_review import ChangeReviewOptions
+from cloudwright.reconciliation import ReconciliationInputError
 
+from cloudwright_cli.commands.reconcile_cost import reconcile_files
 from cloudwright_cli.output import emit_error, is_json_mode, should_stream
 
 
@@ -38,6 +40,10 @@ def tui(
     calm_pattern: Annotated[Path | None, typer.Option(help="Trusted CALM pattern file to evaluate")] = None,
     calm_sha256: Annotated[str | None, typer.Option(help="Independently approved pattern SHA-256")] = None,
     calm_map: Annotated[Path | None, typer.Option(help="Versioned CALM relationship map")] = None,
+    billing_map: Annotated[Path | None, typer.Option(help="Scoped billing reconciliation manifest")] = None,
+    billing_actual: Annotated[
+        list[Path] | None, typer.Option("--billing-actual", help="Local AWS FOCUS CSV. Repeat for disjoint files.")
+    ] = None,
 ) -> None:
     """Review and edit an architecture in an interactive terminal."""
     if is_json_mode(ctx) or should_stream(ctx) or not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -68,6 +74,16 @@ def tui(
             emit_error(ctx, exc, code="invalid_calm_input", exit_code=2)
             return
 
+    billing = None
+    if billing_map is not None or billing_actual:
+        try:
+            if billing_map is None or not billing_actual:
+                raise ReconciliationInputError("Supply both --billing-map and --billing-actual.")
+            billing = reconcile_files(billing_map, billing_actual)
+        except ReconciliationInputError as exc:
+            emit_error(ctx, exc, code="reconciliation_input", exit_code=2)
+            return
+
     try:
         from cloudwright_cli.terminal_review import TerminalReview
     except ModuleNotFoundError as exc:
@@ -91,6 +107,7 @@ def tui(
         no_color=no_color,
         chat_enabled=not (ctx.obj and ctx.obj.get("dry_run")),
         calm_inputs=calm_inputs,
+        billing=billing,
     )
     terminal.run()
     if options.requirements and (

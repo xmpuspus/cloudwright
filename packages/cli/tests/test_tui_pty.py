@@ -227,3 +227,34 @@ def test_missing_current_and_baseline_fail_at_entry_point(tmp_path):
             assert terminal.wait_for_exit() == 2
         finally:
             terminal.close()
+
+
+@pytest.mark.parametrize("width", [80, 120])
+def test_focus_reconciliation_is_visible_from_the_terminal_cost_view(width):
+    billing = EXAMPLES.parent / "finops-reconciliation"
+    terminal = TerminalRun(
+        [
+            str(EXAMPLES / "base.yaml"),
+            "--billing-map",
+            str(billing / "aws-mapping.json"),
+            "--billing-actual",
+            str(billing / "aws-four.csv"),
+            "--no-color",
+        ],
+        width,
+    )
+    try:
+        terminal.expect("Saved")
+        terminal.expect("FOCUS total charges: 2.6343 USD", after=terminal.send(b"3"))
+        terminal.expect("FOCUS unmatched charges: -0.9897 USD")
+        terminal.expect("Search rows", after=terminal.send(b"/"))
+        terminal.send(b"focus unmatched charges\r")
+        terminal.expect("Effective actual: -1 USD")
+        terminal.expect("Forecast: 1.25 USD")
+        terminal.expect("FOCUS unmatched charges: -0.9897 USD", after=terminal.send(b"\x1b"))
+        terminal.expect("Effective actual: -1 USD", after=terminal.send(b"\r"))
+        terminal.send(b"q")
+        assert terminal.wait_for_exit() == 0
+        terminal.record(f"{width}-columns-billing-reconciliation")
+    finally:
+        terminal.close()

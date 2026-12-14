@@ -1,0 +1,2 @@
+# Keep reproducible Vite output in the wheel source without text hunks from minified bundles.
+packages/web/cloudwright_web/static/assets/* -diff linguist-generated=true

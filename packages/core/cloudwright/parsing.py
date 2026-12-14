@@ -241,6 +241,15 @@ def _post_validate(spec: ArchSpec, constraints: Constraints | None) -> ArchSpec:
             components[i] = comp.model_copy(update={"config": cfg})
             changed = True
 
+    if constraints and constraints.budget_monthly is not None and spec.cost_estimate:
+        total = spec.cost_estimate.monthly_total
+        if total > constraints.budget_monthly:
+            log.warning(
+                "Architecture cost $%.2f/mo exceeds budget limit of $%.2f/mo",
+                total,
+                constraints.budget_monthly,
+            )
+
     if not changed:
         return spec
 

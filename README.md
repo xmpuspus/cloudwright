@@ -31,6 +31,20 @@ fields, fresh prices, and the findings each revision introduces or resolves.
 Add `--require no-introduced-blockers` to enforce that policy. The same report
 is available in the browser and MCP. [Change review guide](docs/change-review.md)
 
+## Review cost changes and evidence in a terminal
+
+```sh
+python3 -m pip install 'cloudwright-ai-cli[tui]'
+cloudwright tui examples/change-review/head-saved.yaml --base examples/change-review/base.yaml
+```
+
+Use the keyboard to inspect a change, return to its row, and save a draft separately.
+Compare corrections under explicit demand floors and transfer assumptions. Require
+approved CALM evidence or an existing Terraform plan when the review needs those checks.
+
+See the [terminal controls](docs/terminal-review.md), [cost corrections](docs/cost-corrections.md),
+[CALM export and validation](docs/calm.md), and [saved Terraform plan format](docs/terraform-plan-review.md).
+
 ## Migration plans stop when evidence is missing
 
 <p align="center"><img src="examples/cloudwright-migration-web-demo.gif" alt="The Migration tab runs the PH telecommunications proof project. It reports five ordered waves, migration economics, 22 passing evidence gates, and a Ready to close result. The view then scrolls through the dependency route and evidence groups." width="820"></p>

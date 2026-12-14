@@ -117,7 +117,7 @@ IaC generation and catalog lookup. All tools are offline.
 
 | Tool | Description |
 |---|---|
-| `export_architecture` | Export an ArchSpec to Terraform HCL, CloudFormation YAML, Mermaid, D2, SBOM, AIBOM, or compliance markdown. Returns `{format, content}`. |
+| `export_architecture` | Export an ArchSpec to Terraform HCL, CloudFormation YAML, Mermaid, D2, CALM 1.3, SBOM, AIBOM, or compliance markdown. CALM export also returns the stable relationship map as `calm_mapping`. |
 | `list_services` | List all cloud services in the registry for a given provider (aws, gcp, azure, databricks). Returns slug, name, category, and supported tiers per service. |
 | `catalog_search` | Search the cloud instance catalog by provider, text query, vCPU count, memory size, or maximum hourly price. Returns matching instances with specs and pricing. |
 
@@ -143,7 +143,7 @@ Offline architecture critique. No LLM, no network, no API key.
 | Tool | Description |
 |---|---|
 | `review_architecture` | Run the deterministic critics (scorer, linter, validator) against an ArchSpec and return a severity-ranked report: `{score, grade, findings, blocking_count, summary}`. Accepts optional `compliance` frameworks and a `well_architected` flag. This is the same engine as the `cloudwright review` CLI command. |
-| `review_change` | Compare two ArchSpecs under a common catalog and policy. Accepts `base`, `head`, and review options. Returns a text summary and structured `review` with prices, field changes, finding lifecycle and a decision. |
+| `review_change` | Compare two ArchSpecs under a common catalog and policy. Accepts `base`, `head`, CALM policy requirements, and `correction_options`. Returns a text summary and structured `review` with prices, field changes, finding lifecycle and a decision. A requested correction comparison also returns `corrections`. |
 
 ---
 

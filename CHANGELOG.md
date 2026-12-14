@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.0] - 2026-12-14
+
+### Added
+
+- Review paired revisions in a keyboard-driven terminal. Search changes and findings,
+  inspect a row, return to the same selection, and save a reviewed draft as a new file.
+- Export FINOS CALM 1.3 architectures with stable relationship IDs. Report CALM
+  schema and approved-pattern checks separately, including expected and observed
+  relationship endpoints.
+- Compare priced architecture corrections against budgets, demand floors, selected
+  controls, and explicit transfer assumptions. Review proposed edits in CLI, browser,
+  terminal, API, and MCP before adopting a correction.
+- Review saved Terraform JSON plans against the exact proposed revision. Report plan
+  coverage, evidence status, and create, update, delete, and replacement counts.
+
 ## [1.11.0] - 2026-12-14
 
 ### Added

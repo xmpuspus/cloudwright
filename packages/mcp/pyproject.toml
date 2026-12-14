@@ -21,8 +21,8 @@ classifiers = [
     "Topic :: System :: Systems Administration",
 ]
 dependencies = [
-    "cloudwright-ai>=1.11.0,<2",
-    "cloudwright-ai-cli>=1.11.0,<2",
+    "cloudwright-ai>=1.12.0,<2",
+    "cloudwright-ai-cli>=1.12.0,<2",
     "mcp>=1.19,<2",
 ]
 

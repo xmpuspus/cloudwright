@@ -128,7 +128,7 @@ def init(
             console.print(f"  Config: {proj_dir / 'config.yaml'}")
         console.print("\nNext steps:")
         console.print(f"  cloudwright cost {output_path}")
-        console.print(f"  cloudwright validate {output_path}")
+        console.print(f"  cloudwright validate {output_path} --well-architected")
         console.print(f"  cloudwright export {output_path} --format terraform -o ./infra")
 
     except typer.Exit:

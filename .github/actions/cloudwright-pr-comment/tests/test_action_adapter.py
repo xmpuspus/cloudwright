@@ -270,3 +270,39 @@ def test_unavailable_validator_cannot_pass_a_required_check(tmp_path, action):
     outputs, report, _ = flow.collect(action, TEST_MODE="no_validator", CW_REQUIRE="no-introduced-blockers")
     assert report["review"]["checks"][1]["status"] == "unavailable"
     assert flow.gate(action, outputs).returncode == 1
+
+
+@pytest.mark.parametrize("mode", ["normal", "no_validator"])
+@pytest.mark.parametrize(("fail_on", "expected"), [("error", 1), ("none", 0)])
+def test_paired_evidence_keeps_selected_head_validation(tmp_path, mode, fail_on, expected):
+    flow = ActionHarness(tmp_path)
+    flow.pair()
+    outputs, report, body = flow.collect("cloudwright", CW_CHECKS="validate", CW_FAIL_ON=fail_on, TEST_MODE=mode)
+    assert report["review"]["decision"] == "satisfied"
+    if mode == "no_validator":
+        assert "Head-only validation evidence unavailable" in body
+    else:
+        assert "Head-only validation: 1 of 1 frameworks failed" in body
+    assert [call[1] for call in flow.calls()] == ["check", "validate"]
+    assert flow.gate("cloudwright", outputs).returncode == expected
+
+
+def test_candidate_workflows_assess_json_with_read_only_tokens():
+    workflows = ACTIONS.parent / "workflows"
+    preview = yaml.load((workflows / "cloudwright-pr-preview.yml").read_text(), Loader=yaml.BaseLoader)
+    architecture = yaml.load((workflows / "architecture-review.yml").read_text(), Loader=yaml.BaseLoader)
+    for definition in (preview, architecture):
+        assert "**/*.json" in definition["on"]["pull_request"]["paths"]
+    assert set(preview["permissions"].values()) == {"read"}
+    assert set(architecture["jobs"]["review"]["permissions"].values()) == {"read"}
+    inputs = preview["jobs"]["preview"]["steps"][-1]["with"]
+    assert inputs["install-source"] == "candidate" and inputs["comment"] == "false"
+    assert inputs["artifact-name"] == "cloudwright-pr-review-v1"
+
+
+def test_candidate_artifact_identifies_its_run_attempt(tmp_path):
+    flow = ActionHarness(tmp_path)
+    flow.pair()
+    _, report, body = flow.collect("cloudwright-pr-comment", GITHUB_RUN_ID="987", GITHUB_RUN_ATTEMPT="2")
+    assert report["source_run_id"] == 987 and report["source_run_attempt"] == 2
+    assert "source_run_id" not in body

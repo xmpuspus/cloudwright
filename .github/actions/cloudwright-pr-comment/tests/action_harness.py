@@ -216,7 +216,10 @@ if command == "check":
     sys.exit(1 if "preview" in requirements or ("no-introduced-blockers" in requirements and (introduced or unavailable)) else 0)
 elif command == "validate":
     assert args[1:] == ["--compliance", "soc2"]
-    print(json.dumps({"data": {"results": [{"framework": "soc2", "passed": False, "detail": "CANARY_DO_NOT_RENDER"}]}}))
+    results = [] if os.environ.get("TEST_MODE") == "no_validator" else [
+        {"framework": "SOC 2", "passed": False, "detail": "CANARY_DO_NOT_RENDER"}
+    ]
+    print(json.dumps({"data": {"results": results}}))
 elif command == "lint":
     print(json.dumps({"data": {"warnings": []}}))
 else:

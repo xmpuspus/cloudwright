@@ -202,6 +202,31 @@ def _evaluate_policy(report, head, policy, workload, fail_on):
     )
 
 
+def _compliance_key(name):
+    normalized = re.sub(r"[^a-z0-9]", "", name.lower()) if isinstance(name, str) else ""
+    return "fedramp" if normalized == "fedrampmoderate" else normalized
+
+
+def _validate_head(report, head, frameworks, fail_on):
+    if not frameworks:
+        report["diagnostics"].append("Single-spec validation was skipped because no compliance framework was selected.")
+        return 0
+    data, _ = _invoke("validate", head, "--compliance", ",".join(frameworks))
+    results = data.get("results")
+    if not isinstance(results, list) or any(type(object_or_empty(item).get("passed")) is not bool for item in results):
+        raise ReviewError("validate did not provide usable results in data.results.")
+    assessed = {_compliance_key(item.get("framework")) for item in results}
+    missing = {_compliance_key(name) for name in frameworks} - assessed
+    failed = sum(not item["passed"] for item in results)
+    if results:
+        report["diagnostics"].append(f"Head-only validation: {failed} of {len(results)} frameworks failed.")
+    if missing:
+        report["diagnostics"].append(
+            f"Head-only validation evidence unavailable for {len(missing)} selected frameworks."
+        )
+    return int(bool(missing or failed) and fail_on != "none")
+
+
 def _supplemental(report, checks, files, frameworks, workload, fail_on):
     """Run legacy single-spec checks that supplement or replace a paired review."""
     head, policy = files
@@ -211,22 +236,8 @@ def _supplemental(report, checks, files, frameworks, workload, fail_on):
             return 1
         return 0
     diagnostics, worst = report["diagnostics"], 0
-    if "validate" in checks and not report["review"]:
-        if not frameworks:
-            diagnostics.append("Single-spec validation was skipped because no compliance framework was selected.")
-        else:
-            data, _ = _invoke("validate", head, "--compliance", ",".join(frameworks))
-            results = data.get("results")
-            if (
-                not isinstance(results, list)
-                or not results
-                or any(type(object_or_empty(item).get("passed")) is not bool for item in results)
-            ):
-                raise ReviewError("validate did not provide usable results in data.results.")
-            failed = sum(not item["passed"] for item in results)
-            diagnostics.append(f"Head-only validation: {failed} of {len(results)} frameworks failed.")
-            if failed and fail_on != "none":
-                worst = 1
+    if "validate" in checks:
+        worst = _validate_head(report, head, frameworks, fail_on)
     if "cost" in checks and not report["review"]:
         args = ["--workload-profile", workload] if workload else []
         data, _ = _invoke("cost", head, *args)
@@ -412,6 +423,10 @@ def collect():
     results = Path(tempfile.mkdtemp(prefix="cloudwright-review-", dir=os.environ.get("RUNNER_TEMP")))
     with tempfile.TemporaryDirectory(prefix="inputs-", dir=results) as scratch:
         report, decision = assess(Path(scratch), dict(os.environ))
+    for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"):
+        value = os.environ.get(key, "")
+        if re.fullmatch(r"[1-9][0-9]{0,17}", value):
+            report[key.replace("GITHUB_", "source_").lower()] = int(value)
     comment, evidence = results / "comment.md", results / "review.json"
     body = render(report, marker)
     comment.write_text(body, encoding="utf-8")

@@ -145,7 +145,7 @@ def project_review(review: dict) -> dict:
         decision = decision.get("verdict", decision.get("status"))
     base = _expense(cost.get("base"))
     head = _expense(cost.get("head"))
-    currency = object_or_empty(cost.get("head")).get("currency")
+    currency = object_or_empty(cost.get("head")).get("currency") or object_or_empty(cost.get("base")).get("currency")
     return {
         "fingerprint": _hash(review.get("fingerprint")),
         "catalog_digest": _hash(review.get("catalog_digest")),

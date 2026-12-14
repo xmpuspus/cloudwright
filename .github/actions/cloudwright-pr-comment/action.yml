@@ -27,6 +27,10 @@ inputs:
     description: Post or update the PR comment when the token can write
     required: false
     default: 'true'
+  artifact-name:
+    description: Optional fixed name for the redacted report artifact
+    required: false
+    default: ''
   github-token:
     description: Token used by the optional comment step
     required: false
@@ -112,8 +116,9 @@ runs:
     - name: Upload redacted assessment
       uses: actions/upload-artifact@v4
       with:
-        name: ${{ steps.review.outputs.artifact_id }}
+        name: ${{ inputs.artifact-name || steps.review.outputs.artifact_id }}
         path: ${{ steps.review.outputs.report_path }}
+        overwrite: ${{ inputs.artifact-name != '' }}
         if-no-files-found: error
         retention-days: 14
 

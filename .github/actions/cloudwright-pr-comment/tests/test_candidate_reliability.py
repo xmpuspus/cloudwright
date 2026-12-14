@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -109,3 +110,28 @@ Validator.validate = lambda *args, **kwargs: []
         check["name"] == "compliance" and check["status"] == "unavailable" for check in report["review"]["checks"]
     )
     assert flow.gate(action, outputs).returncode == 1
+
+
+def test_candidate_compares_and_enforces_selected_head_validation(tmp_path):
+    flow = ActionHarness(tmp_path, live=True)
+    _candidate_pair(flow)
+    action = "cloudwright"
+    outputs, report, body = flow.collect(action, CW_CHECKS="validate", CW_FAIL_ON="error")
+    assert report["review"]["decision"] == "advisory" and report["review"]["introduced_blockers"] == 0
+    assert "Head-only validation: 1 of 1 frameworks failed" in body
+    assert flow.gate(action, outputs).returncode == 1
+
+
+def test_trusted_publisher_accepts_a_real_candidate_artifact(tmp_path):
+    flow = ActionHarness(tmp_path, live=True)
+    _candidate_pair(flow, json_spec=True)
+    _, report, _ = flow.collect("cloudwright-pr-comment", GITHUB_RUN_ID="987", GITHUB_RUN_ATTEMPT="2")
+    module_spec = importlib.util.spec_from_file_location(
+        "publisher", ACTIONS / "cloudwright-pr-comment" / "publish_trusted.py"
+    )
+    publisher = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(publisher)
+    body = publisher.render(report, "test-owner/test-repo", 987, (report["base_sha"], report["head_sha"]))
+    assert "USD 575.59 → USD 715.75 (change USD +140.16)" in body
+    assert "`web.config.count` updated" in body and "Introduced blockers: 0" in body
+    assert report["source_run_id"] == 987 and report["source_run_attempt"] == 2

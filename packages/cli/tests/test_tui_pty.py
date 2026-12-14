@@ -313,10 +313,9 @@ def test_focus_reconciliation_is_visible_from_the_terminal_cost_view(width):
         terminal.expect("FOCUS total charges: 2.6343 USD", after=terminal.send(b"3"))
         terminal.expect("FOCUS unmatched charges: -0.9897 USD")
         terminal.expect("Search rows", after=terminal.send(b"/"))
-        terminal.send(b"focus unmatched charges\r")
-        terminal.expect("Effective actual: -1 USD")
+        terminal.expect("Effective actual: -1 USD", after=terminal.send(b"focus unmatched charges\r"))
         terminal.expect("Forecast: 1.25 USD")
-        terminal.expect("FOCUS unmatched charges: -0.9897 USD", after=terminal.send(b"\x1b"))
+        terminal.expect("Selected FOCUS unmatched charges: -0.9897 USD", after=terminal.send(b"\x1b"))
         terminal.expect("Effective actual: -1 USD", after=terminal.send(b"\r"))
         terminal.send(b"q")
         assert terminal.wait_for_exit() == 0

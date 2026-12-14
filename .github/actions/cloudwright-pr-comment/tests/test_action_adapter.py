@@ -1,0 +1,148 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+from action_harness import CANARY, MARKER, ActionHarness
+
+ADAPTERS = ("cloudwright", "cloudwright-pr-comment")
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+def test_actual_composite_steps_create_and_update_once(tmp_path, action):
+    flow = ActionHarness(tmp_path)
+    base, head = flow.pair()
+    flow.seed_service()
+    outputs, report, first = flow.collect(action)
+    assert report["base_sha"] == base and report["head_sha"] == head
+    assert report["review"]["cost"]["delta_monthly"] == 140.16
+    assert "web.config.count" in first and "2 → 4" in first
+    assert "USD 575.59 → USD 715.75 (change USD +140.16)" in first
+    assert "Introduced blockers: 0" in first
+    assert outputs["cost_delta_monthly"] == "140.16"
+    assert flow.gate(action, outputs).returncode == 0
+    result = flow.post(action, outputs)
+    assert result.returncode == 0 and f"Created Cloudwright comment 12 for {head}" in result.stdout
+
+    flow.put("spec.yaml", "fixture: head-fresh\n")
+    second_head = flow.commit("Fresh embedded quote removed")
+    state = flow.service()
+    state["sha"] = second_head
+    flow.service_path.write_text(json.dumps(state))
+    flow.env["CW_HEAD_SHA"] = second_head
+    outputs, report, second = flow.collect(action)
+    result = flow.post(action, outputs)
+    assert result.returncode == 0 and f"Updated Cloudwright comment 12 for {second_head}" in result.stdout
+    assert second_head in second and head not in second
+    assert second.count(MARKER) == 1 and CANARY not in second
+    assert report["review"]["cost"]["delta_monthly"] == 140.16
+    calls = flow.calls()
+    assert len(calls) == 2
+    for call, sha in zip(calls, (head, second_head), strict=True):
+        assert call[:2] == ["--json", "check"]
+        assert call[call.index("--base-sha") + 1] == base
+        assert call[call.index("--head-sha") + 1] == sha
+    state = flow.service()
+    assert state["writes"] == ["POST", "PATCH"]
+    assert len(state["comments"]) == 2 and state["comments"][0]["body"].endswith("Foreign comment")
+    assert state["comments"][1]["body"] == second
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+@pytest.mark.parametrize(
+    ("base", "head", "delta", "introduced", "disposition", "exit_code"),
+    [
+        ("base", "head-saved", 140.16, 0, {"existing": 2}, 0),
+        ("base", "head-fresh", 140.16, 0, {"existing": 2}, 0),
+        ("with-controls", "with-controls", 0.0, 0, {}, 0),
+        ("with-controls", "with-logging", 0.0, 1, {"introduced": 1}, 1),
+        ("with-logging", "with-controls", 0.0, 0, {"resolved": 1}, 0),
+        ("with-logging", "base", 0.0, 1, {"existing": 1, "introduced": 1}, 1),
+    ],
+)
+def test_enforcement_matrix(tmp_path, action, base, head, delta, introduced, disposition, exit_code):
+    flow = ActionHarness(tmp_path)
+    flow.pair(base, head)
+    outputs, payload, _ = flow.collect(action, CW_REQUIRE="no-introduced-blockers")
+    review = payload["review"]
+    assert review["cost"]["delta_monthly"] == delta
+    assert review["introduced_blockers"] == introduced
+    assert review["finding_dispositions"] == disposition
+    assert flow.gate(action, outputs).returncode == exit_code
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+def test_read_only_or_stale_delivery_keeps_summary(tmp_path, action):
+    flow = ActionHarness(tmp_path)
+    flow.pair()
+    flow.seed_service(denied=True)
+    outputs, payload, _ = flow.collect(action, CW_CAN_COMMENT="false")
+    assert payload["exit"] == 0 and "delivery: disabled" in flow.summary.read_text()
+    assert flow.service()["writes"] == []
+    result = flow.post(action, outputs)
+    assert result.returncode == 0 and "token is read-only" in result.stdout
+    assert flow.service()["writes"] == []
+
+    state = flow.service()
+    state.update(sha="0" * 40, denied=False)
+    flow.service_path.write_text(json.dumps(state))
+    result = flow.post(action, outputs)
+    assert result.returncode == 0 and "head advanced" in result.stdout
+    assert flow.service()["writes"] == []
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+@pytest.mark.parametrize(("mode", "expected"), [("invalid_spec", "invalid_input"), ("malformed", "valid JSON")])
+def test_invalid_data_keeps_diagnosis_without_publishing_stderr(tmp_path, action, mode, expected):
+    flow = ActionHarness(tmp_path)
+    flow.pair()
+    outputs, report, markdown = flow.collect(action, TEST_MODE=mode)
+    assert expected in markdown and CANARY not in markdown
+    if mode == "malformed":
+        assert "CLI reported invalid input" in markdown
+    assert report["review"] is None
+    assert outputs["cost_delta_monthly"] == ""
+    assert flow.gate(action, outputs).returncode == 2
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+def test_rename_and_missing_head_have_distinct_results(tmp_path, action):
+    flow = ActionHarness(tmp_path)
+    base, _ = flow.pair("base", "base")
+    flow.git("mv", "spec.yaml", "renamed.yaml")
+    renamed = flow.commit("Rename spec")
+    flow.env.update(CW_BASE_SHA=base, CW_HEAD_SHA=renamed)
+    outputs, report, markdown = flow.collect(action)
+    assert report["head_spec"] == "renamed.yaml" and "was renamed" in markdown
+    assert report["review"]["cost"]["delta_monthly"] == 0
+    assert flow.gate(action, outputs).returncode == 0
+
+    (flow.workspace / "renamed.yaml").unlink()
+    removed = flow.commit("Remove spec")
+    outputs, report, markdown = flow.collect(action, CW_HEAD_SHA=removed, CW_REQUIRE="no-introduced-blockers")
+    assert report["review"] is None and "head architecture spec is absent" in markdown
+    assert outputs["cost_delta_monthly"] == ""
+    assert flow.gate(action, outputs).returncode == 1
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+def test_terraform_change_is_visible_without_preview_evidence(tmp_path, action):
+    flow = ActionHarness(tmp_path)
+    base, _ = flow.pair("with-controls", "with-controls")
+    flow.put("module/main.tf", f"# {CANARY}\n")
+    head = flow.commit("Terraform-only change")
+    outputs, report, markdown = flow.collect(action, CW_BASE_SHA=base, CW_HEAD_SHA=head)
+    assert report["terraform_changes"] == 1 and "Terraform plan evidence unavailable" in markdown
+    assert flow.gate(action, outputs).returncode == 0
+    outputs, report, _ = flow.collect(action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_REQUIRE="preview")
+    assert report["review"]["checks"][0]["status"] == "skipped"
+    assert flow.gate(action, outputs).returncode == 1
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+def test_unavailable_validator_cannot_pass_a_required_check(tmp_path, action):
+    flow = ActionHarness(tmp_path)
+    flow.pair("with-controls", "with-controls")
+    outputs, report, _ = flow.collect(action, TEST_MODE="no_validator", CW_REQUIRE="no-introduced-blockers")
+    assert report["review"]["checks"][1]["status"] == "unavailable"
+    assert flow.gate(action, outputs).returncode == 1

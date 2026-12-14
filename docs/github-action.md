@@ -1,90 +1,60 @@
-# Cloudwright GitHub Action — PR Preview
+# Architecture review on GitHub
 
-The `cloudwright-pr-preview` workflow posts a single, self-updating comment on every pull request that touches your Terraform or `cloudwright.yaml` files. The comment shows:
+Cloudwright’s PR Preview compares the configured ArchSpec at the pull request’s exact base and head commits. The Architecture Review workflow runs a separate summary with a read-only token. The PR Preview workflow owns the comment. It creates one comment with `<!-- cloudwright-pr-comment -->` and updates that comment after a new commit. The job summary and redacted JSON artifact are available for every completed assessment, including runs with comment writes disabled.
 
-- Monthly cost delta (base → head, with annual rollup)
-- Architecture diff (added, removed, and changed components)
-- Compliance change set (e.g. SOC 2: pass/fail and which checks flipped)
+## Set up a review
 
-The comment is idempotent. New pushes to the PR branch update the existing comment in place; they don't spam the timeline.
+1. Copy `.github/workflows/cloudwright-pr-preview.yml` and `.github/actions/cloudwright-pr-comment/` into your repository. To use the Architecture Check adapter, copy `.github/actions/cloudwright/` as well.
+2. Set `spec-path` to the repository-relative ArchSpec path. Cloudwright’s own workflows read `CLOUDWRIGHT_SPEC_PATH` or use `examples/healthcare-app.yaml`.
+3. Use `install-source: release` and a published `release-version` in a repository that consumes the action. Cloudwright’s own workflows set `install-source: candidate` to build and install both core and CLI from the checkout. For a local action, check out the PR head with base history available. Use `persist-credentials: false` for that checkout.
+4. Give the review job `contents: read`. For comment delivery from trusted same-repository branches, add `pull-requests: write`. Use `comment: 'false'` with a read-only job. Fork and Dependabot runs use the summary and artifact.
 
-## 3-step setup
+The paired check runs locally in the job using the installed Cloudwright packages, catalog, and compliance framework. It requires no model-provider credentials.
 
-1. Copy `.github/workflows/cloudwright-pr-preview.yml` and `.github/actions/cloudwright-pr-comment/` from this repo into your own repo.
-2. Add an LLM key as a repository secret. Either is fine:
-   - `ANTHROPIC_API_KEY` (recommended, used by Cloudwright by default)
-   - `OPENAI_API_KEY`
-3. Edit `spec-path:` in the workflow YAML to point at your spec file (default: `cloudwright.yaml`).
+## What the job assessed
 
-That's it. Open a PR that changes `cloudwright.yaml` and the bot posts within ~30 seconds.
+The comment identifies the base and head commits, the configured spec, current cost estimates and their monthly difference, structured architecture changes, and the finding lifecycle and policy result. The artifact keeps the redacted data for the same assessment. A missing baseline or head keeps the paired cost delta unknown. If Git identifies a rename, the workflow follows the old path at base and the new path at head.
 
-## What the comment looks like
+The supplied workflows trigger for changes to YAML, Terraform or Terraform-state paths and action files. Configure the spec path for the architecture you want assessed. An assessment of that architecture applies only to the named spec. The report identifies Terraform-related changes and marks preview evidence unavailable. A required preview fails if its evidence is missing. The workflow operates on the ArchSpec and reports coverage for Terraform changes based on their paths.
 
-```markdown
-## Cloudwright PR Preview
+When Architecture Check uses a custom policy, it evaluates the policy file from the base revision and reports proposed changes to that file. Its optional head-only checks report aggregate results. Published comments and artifacts contain selected comparison values, field changes, finding counts, status codes and provenance. Raw plans, specs, policy files, field values outside the display allowlist, and detailed subprocess diagnostics stay on the runner.
 
-Spec: `cloudwright.yaml`
-Workload profile: `medium`
+## Advisory and enforcing modes
 
-### Cost
-- Monthly: $541.59 → **$721.59** (+$180.00/mo, +$2,160.00/yr)
+By default PR Preview is advisory. It reports findings and unavailable checks and completes when the paired review runs successfully. Invalid input and execution failures still fail the job.
 
-### Architecture diff
-- + **Session cache** (elasticache, aws) ($180.00/mo)
+Add `require: no-introduced-blockers` to reject introduced blockers, or add `preview` when your policy requires preview evidence. Separate multiple requirements with commas. Required violations or missing evidence exit 1. Invalid input or execution failures exit 2. Use an empty `require` to return to advisory mode. If the Architecture Check adapter also enforces an auxiliary head-only check, use `fail-on: none` to return that check to advisory mode. These settings apply to the workflow job.
 
-### Compliance
-- **SOC 2**: failed → failed (score 0.45 → 0.52)
-  - resolved: `encryption_at_rest`
+## Action inputs
+
+| Input | Default | Purpose |
+|---|---|---|
+| `spec-path` (PR Preview) or `spec-file` (Architecture Check) | Required | Repository-relative ArchSpec path |
+| `compliance` | `soc2` | Comma-separated frameworks |
+| `require` | Empty | Comma-separated `no-introduced-blockers` and `preview` requirements |
+| `install-source` | `release` | Install a release or the checked-out candidate |
+| `release-version` | `1.11.0` | Exact version to install in release mode |
+| `comment` | `true` | Enable comment delivery for eligible PR jobs |
+| `marker` | `<!-- cloudwright-pr-comment -->` | Reuse the comment with this first-line marker |
+| `github-token` | Job token | Token for the optional comment step |
+| `comment-author` | `github-actions[bot]` | Comment owner to match when using a custom token |
+| `python-version` | `3.12` | Python runtime |
+| `workload-profile` (PR Preview) | Empty | Set the same workload profile on both estimates |
+| `base-ref` (PR Preview) | Previous commit on non-PR runs | Select a baseline Git reference on a non-PR run |
+| `old-spec-file` (Architecture Check) | Empty | Local baseline spec for a non-PR run |
+| `checks` (Architecture Check) | `validate,cost,score,lint` | Optional supplemental checks. Paired cost and comparison use the shared check. |
+| `policy-file` (Architecture Check) | Empty | Custom policy to use from the base, with `checks: policy` |
+| `fail-on` (Architecture Check) | `error` | Threshold for optional single-spec checks, `error`, `warning` or `none` |
+
+Both actions expose `comment-body` and `review-artifact` as runner file paths, `cost-delta-monthly` as an empty string for an unknown comparison or a number for a known difference, and `exit-code` as the recorded result.
+
+## Run the action checks locally
+
+Install the candidate CLI and core packages in your project environment. The second command exercises the controlled pass and fail policies against the installed candidate and the tracked fixtures. The first exercises the other adapter and its legacy validation and policy inputs.
+
+```sh
+python -m pytest .github/actions/cloudwright/tests/ -x -q
+CLOUDWRIGHT_CHECK_CANDIDATE=1 python -m pytest .github/actions/cloudwright-pr-comment/tests/ -x -q
 ```
 
-## Inputs
-
-| Input | Required | Default | Notes |
-|-------|----------|---------|-------|
-| `spec-path` | yes | — | Path to your ArchSpec YAML, e.g. `cloudwright.yaml` |
-| `compliance` | no | `''` | Comma-separated frameworks: `hipaa,soc2,pci-dss` |
-| `workload-profile` | no | `''` | One of `small`, `medium`, `large`, `enterprise` |
-| `base-ref` | no | PR base SHA | Override the diff baseline (rarely needed) |
-| `marker` | no | `<!-- cloudwright-pr-comment -->` | HTML marker used to find the comment for in-place updates |
-| `python-version` | no | `3.12` | Python runtime for the action |
-
-## Outputs
-
-| Output | Notes |
-|--------|-------|
-| `comment-body` | Filesystem path of the rendered Markdown |
-| `cost-delta-monthly` | Computed monthly delta (head − base) in USD |
-
-## Privacy note
-
-The action reads your `cloudwright.yaml` (the architecture description, not Terraform source code) and forwards it to your configured LLM provider via your own API key. Source files like `*.tf` are only inspected to decide whether to run; their content is not sent to the LLM. No telemetry is sent to Cloudwright.
-
-## Customizing the trigger
-
-Out of the box the workflow runs on PRs that change:
-
-- `**/*.tf`, `**/*.tfstate`
-- `cloudwright.yaml`, `spec.yaml` (and `**/` variants)
-
-Add or remove globs in the workflow file's `paths:` block to match your layout. If you keep your spec inside a service directory (e.g. `services/api/cloudwright.yaml`), point `spec-path` at it directly and add the matching glob.
-
-## Pinning the cloudwright version
-
-The action installs the latest `cloudwright-ai[cli]`. To pin a specific version, fork the action and replace the install line in `action.yml`:
-
-```yaml
-pip install 'cloudwright-ai[cli]==1.4.0'
-```
-
-## Troubleshooting
-
-- **No comment posted**: check that the workflow has `pull-requests: write` permission and that `spec-path` exists at the repo root (or wherever you pointed it).
-- **"missing_api_key" error**: set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` as a repo secret. The action skips the LLM-driven steps but cost and validate still need it.
-- **Compliance section is empty**: pass `compliance: soc2` (or `hipaa`, `pci-dss`) — the section only renders when the input is non-empty.
-- **Want a per-comment summary instead of in-place updates?** Override `marker` with a unique string per workflow invocation.
-
-## Reference
-
-- Action source: `.github/actions/cloudwright-pr-comment/`
-- Renderer: `.github/actions/cloudwright-pr-comment/render_comment.py`
-- Workflow template: `.github/workflows/cloudwright-pr-preview.yml`
+Check the PR job summary for the assessed commits and the failed command class. A comment from an earlier push can remain visible while a newer job runs; its head commit tells you which comparison it describes.

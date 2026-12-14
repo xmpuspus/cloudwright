@@ -1,0 +1,246 @@
+"""Project a paired review onto the small set of fields shared in GitHub."""
+
+from __future__ import annotations
+
+import math
+import re
+from collections import Counter
+
+DEFAULT_MARKER = "<!-- cloudwright-pr-comment -->"
+MARKER_RE = re.compile(r"<!-- [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,80} -->")
+SAFE_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_./-]{0,100}")
+SAFE_RULE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9 :_./-]{0,105}")
+SAFE_HASH = re.compile(r"[a-f0-9]{64}")
+SAFE_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+VISIBLE_FIELDS = {
+    ("config", "count"),
+    ("config", "multi_az"),
+    ("config", "backup"),
+    ("config", "encryption"),
+    ("tier",),
+    ("port",),
+}
+FINDING_STATES = {"introduced", "existing", "resolved", "worsened", "improved", "unknown"}
+OPERATION_STATES = {"added", "removed", "updated"}
+SEVERITIES = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+CHECK_REASONS = {
+    "No preview evidence was supplied.": "missing_evidence",
+    "No pattern evidence was supplied.": "missing_evidence",
+    "Comparable priced totals are unavailable.": "pricing_unavailable",
+}
+
+
+def object_or_empty(value):
+    return value if isinstance(value, dict) else {}
+
+
+def list_or_empty(value):
+    return value if isinstance(value, list) else []
+
+
+def safe_id(value):
+    return value if isinstance(value, str) and SAFE_ID.fullmatch(value) else None
+
+
+def money(value):
+    if type(value) is int and abs(value) <= 10**20:
+        return value
+    if type(value) is float and math.isfinite(value):
+        return value
+    return None
+
+
+def _hash(value):
+    return value if isinstance(value, str) and SAFE_HASH.fullmatch(value) else None
+
+
+def _expense(cost):
+    estimate = object_or_empty(cost)
+    rows = list_or_empty(estimate.get("breakdown"))
+    priced = sum(
+        money(row.get("monthly")) is not None and row.get("price_source") not in ("unpriced", "unknown")
+        for row in map(object_or_empty, rows)
+    )
+    unpriced = list_or_empty(estimate.get("unpriced_components"))
+    omitted_transfers = list_or_empty(estimate.get("omitted_transfer_connections"))
+    return {
+        "monthly_total": money(estimate.get("monthly_total")),
+        "priced_rows": priced if isinstance(estimate.get("breakdown"), list) else None,
+        "reported_rows": len(rows) + len(unpriced) if isinstance(estimate.get("breakdown"), list) else None,
+        "unpriced_count": len(unpriced),
+        "omitted_transfers": len(omitted_transfers),
+        "confidence": safe_id(estimate.get("confidence", estimate.get("pricing_confidence"))),
+    }
+
+
+def _change(row):
+    path = tuple(list_or_empty(row.get("path")))
+    if path and path[0] == row.get("subject"):
+        path = path[1:]
+    scalar_field = all(isinstance(part, str) for part in path) and path in VISIBLE_FIELDS
+    before, after = row.get("before"), row.get("after")
+    scope = row.get("scope")
+    operation = row.get("operation")
+    return {
+        "scope": scope if scope in ("component", "connection", "boundary", "spec") else "other",
+        "subject": safe_id(row.get("subject")),
+        "operation": operation if isinstance(operation, str) and operation in OPERATION_STATES else "change",
+        "field": ".".join(path) if scalar_field else None,
+        "before": before if scalar_field and type(before) in (int, bool) and abs(before) <= 10**9 else None,
+        "after": after if scalar_field and type(after) in (int, bool) and abs(after) <= 10**9 else None,
+    }
+
+
+def _finding(row):
+    finding = object_or_empty(row.get("after") or row.get("before"))
+    code = finding.get("rule_id") or finding.get("code")
+    severity = finding.get("severity")
+    disposition = row.get("disposition")
+    return {
+        "disposition": disposition if isinstance(disposition, str) and disposition in FINDING_STATES else "other",
+        "code": code if isinstance(code, str) and SAFE_RULE.fullmatch(code) else None,
+        "severity": severity if isinstance(severity, str) and severity in SEVERITIES else None,
+        "subject": safe_id(finding.get("component")),
+    }
+
+
+def _check(entry):
+    reason = entry.get("reason")
+    reason = CHECK_REASONS.get(reason, reason) if isinstance(reason, str) else None
+    return {
+        "name": safe_id(entry.get("name")),
+        "status": safe_id(entry.get("status")),
+        "reason": reason
+        if reason
+        in (
+            "missing_evidence",
+            "invalid_output",
+            "not_requested",
+            "unavailable",
+            "unsupported",
+            "not_run",
+            "no_preview",
+            "missing_preview",
+            "pricing_unavailable",
+        )
+        else None,
+    }
+
+
+def project_review(review: dict) -> dict:
+    """Include only allowlisted values. Free-text diagnostics stay on the runner."""
+    cost = object_or_empty(review.get("cost"))
+    findings = [_finding(object_or_empty(row)) for row in list_or_empty(review.get("findings"))]
+    dispositions = Counter(finding["disposition"] for finding in findings)
+    findings.sort(key=lambda finding: SEVERITIES.get(finding["severity"], len(SEVERITIES)))
+    date = review.get("catalog_date")
+    checks = [_check(object_or_empty(entry)) for entry in list_or_empty(review.get("checks"))]
+    if not isinstance(review.get("changes"), list) or not isinstance(review.get("checks"), list):
+        raise ValueError("Paired review has missing structured changes or checks.")
+    if type(review.get("introduced_blockers")) is not int or review["introduced_blockers"] < 0:
+        raise ValueError("Paired review has no valid introduced-blocker count.")
+    decision = review.get("decision")
+    if isinstance(decision, dict):
+        decision = decision.get("verdict", decision.get("status"))
+    base = _expense(cost.get("base"))
+    head = _expense(cost.get("head"))
+    currency = object_or_empty(cost.get("head")).get("currency")
+    return {
+        "fingerprint": _hash(review.get("fingerprint")),
+        "catalog_digest": _hash(review.get("catalog_digest")),
+        "catalog_date": date if isinstance(date, str) and SAFE_DATE.fullmatch(date) else None,
+        "policy_digest": _hash(review.get("policy_digest")),
+        "base_spec_hash": _hash(object_or_empty(review.get("base")).get("spec_hash")),
+        "head_spec_hash": _hash(object_or_empty(review.get("head")).get("spec_hash")),
+        "cost": {
+            "base": base,
+            "head": head,
+            "delta_monthly": money(cost.get("delta_monthly")),
+            "currency": currency if isinstance(currency, str) and re.fullmatch(r"[A-Z]{3}", currency) else None,
+        },
+        "changes": [_change(object_or_empty(change)) for change in review["changes"][:30]],
+        "change_count": len(review["changes"]),
+        "finding_dispositions": dict(sorted(dispositions.items())),
+        "findings": findings[:20],
+        "introduced_blockers": review["introduced_blockers"],
+        "decision": safe_id(decision),
+        "checks": checks[:25],
+    }
+
+
+def _price(value, currency, *, delta=False):
+    if value is None:
+        return "unknown"
+    amount = f"{value:+,.2f}" if delta else f"{value:,.2f}"
+    return f"{currency} {amount}" if currency else amount
+
+
+def render(report: dict, marker: str) -> str:
+    changes = report["terraform_changes"]
+    lines = [
+        marker,
+        "## Cloudwright architecture review",
+        "",
+        f"- Base commit `{report['base_sha'] or 'unavailable'}`",
+        f"- Head commit `{report['head_sha'] or 'unavailable'}`",
+        f"- Assessment scope: {report['scope']}",
+    ]
+    if report["head_spec"]:
+        lines.append(f"- Architecture spec: `{report['head_spec']}`")
+    if changes:
+        lines.append(f"- Terraform-related paths changed: {changes}. Terraform plan evidence unavailable.")
+    if report.get("policy"):
+        policy = report["policy"]
+        lines.append(f"- Custom policy evaluated from the {policy['source']} revision.")
+        if policy["changed"]:
+            lines.append("- This PR changes the custom policy file. The review used the approved baseline.")
+    review = report.get("review")
+    if review:
+        cost = review["cost"]
+        currency = cost["currency"]
+        base = _price(cost["base"]["monthly_total"], currency)
+        head = _price(cost["head"]["monthly_total"], currency)
+        delta = _price(cost["delta_monthly"], currency, delta=True)
+        lines.extend(["", "### Monthly estimates", "", f"{base} → {head} (change {delta})"])
+        if review["catalog_date"]:
+            lines.append(f"Catalog date `{review['catalog_date']}`.")
+        for label in ("base", "head"):
+            coverage = cost[label]
+            if coverage["reported_rows"] is not None:
+                lines.append(f"- {label.title()} priced rows: {coverage['priced_rows']}/{coverage['reported_rows']}.")
+            if coverage["confidence"]:
+                lines.append(f"- {label.title()} pricing confidence: `{coverage['confidence']}`.")
+            if coverage["unpriced_count"] or coverage["omitted_transfers"]:
+                lines.append(
+                    f"- {label.title()} unpriced components: {coverage['unpriced_count']}. "
+                    f"Omitted traffic estimates: {coverage['omitted_transfers']}."
+                )
+        lines.extend(["", f"### Architecture changes ({review['change_count']})", ""])
+        for change in review["changes"]:
+            label = change["subject"] or change["scope"]
+            if change["field"]:
+                label = f"{label}.{change['field']}"
+            values = ""
+            if change["before"] is not None and change["after"] is not None:
+                values = f" ({change['before']} → {change['after']})"
+            lines.append(f"- `{label}` {change['operation']}{values}")
+        lines.extend(["", "### Findings", "", f"- Introduced blockers: {review['introduced_blockers']}"])
+        for disposition, count in review["finding_dispositions"].items():
+            lines.append(f"- {disposition.title()}: {count}")
+        for finding in review["findings"]:
+            if finding["code"] and finding["severity"] in ("critical", "high"):
+                subject = f" on `{finding['subject']}`" if finding["subject"] else ""
+                lines.append(f"- `{finding['code']}`{subject}, {finding['severity']}, {finding['disposition']}")
+        if review["decision"]:
+            lines.append(f"- Policy verdict: `{review['decision']}`")
+        for check in review["checks"]:
+            reason = f" ({check['reason'].replace('_', ' ')})" if check["reason"] else ""
+            lines.append(f"- `{check['name'] or 'other'}`: `{check['status'] or 'unknown'}`{reason}")
+    else:
+        lines.extend(["", "Paired monthly cost change: unknown."])
+    if report["diagnostics"]:
+        lines.extend(["", "### Check results", ""])
+        for item in report["diagnostics"]:
+            lines.append(f"- {item}")
+    lines.extend(["", f"Review outcome: **{report['outcome']}**.", ""])
+    return "\n".join(lines)

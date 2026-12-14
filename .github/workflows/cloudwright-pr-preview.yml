@@ -1,28 +1,19 @@
 name: Cloudwright PR Preview
 
-# Runs on PRs that touch infrastructure-shaped files. Posts an idempotent
-# comment summarizing architecture diff, monthly cost delta, and compliance
-# changes against the base branch.
-#
-# Setup:
-#   1. Copy this file into your repo at .github/workflows/cloudwright-pr-preview.yml
-#   2. Set ANTHROPIC_API_KEY (or OPENAI_API_KEY) as a repository secret
-#   3. Adjust `spec-path` and `compliance` to match your repo layout
-#
-# Customizing the trigger paths: cost/validate only run when the spec file
-# itself changes. Add or remove globs in `paths` below to fit your project.
-
 on:
   pull_request:
     paths:
+      - '**/*.yaml'
+      - '**/*.yml'
       - '**/*.tf'
+      - '**/*.tf.json'
       - '**/*.tfstate'
-      - 'cloudwright.yaml'
-      - 'cloudwright.yml'
-      - 'spec.yaml'
-      - 'spec.yml'
-      - '**/cloudwright.yaml'
-      - '**/spec.yaml'
+      - '.cloudwright/**'
+      - '.github/actions/cloudwright*/**'
+
+concurrency:
+  group: cloudwright-pr-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -34,14 +25,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0  # full history so the action can read base spec
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Cloudwright PR comment
+      - name: Advisory review and PR comment
         uses: ./.github/actions/cloudwright-pr-comment
         with:
-          spec-path: cloudwright.yaml
+          spec-path: ${{ vars.CLOUDWRIGHT_SPEC_PATH || 'examples/healthcare-app.yaml' }}
           compliance: soc2
-          # workload-profile: medium
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          install-source: candidate

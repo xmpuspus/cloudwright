@@ -13,6 +13,8 @@ a field, edge or finding. Esc returns to the selected row. Terminals at
 least 100 columns wide show the list and inspector together. Resize while
 inspecting to switch layouts without losing the selection.
 
+Set `CLOUDWRIGHT_HISTORY_DATABASE` and `CLOUDWRIGHT_HISTORY_PROJECT` to open an existing project history with F7. Use the arrow keys to inspect records and their input and evidence digests, R to refresh, and Esc to return to the same review view. The timeline shows recorded designs, CALM and migration milestones, and whether each review matches the current scope inputs. Opening the timeline keeps any draft edits in the workspace.
+
 SOC 2 is the default policy. Use `--compliance hipaa` to choose another
 framework or `--compliance ''` to omit framework checks. Opening a single
 file still shows its current findings and prices. The Changes view shows

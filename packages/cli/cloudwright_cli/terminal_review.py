@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import sqlite3
 import tempfile
 from dataclasses import dataclass
 from decimal import Decimal
@@ -14,6 +16,7 @@ from cloudwright import ArchSpec
 from cloudwright.alternatives import CorrectionOptions, CorrectionReport, compare_corrections
 from cloudwright.calm_review import CalmReviewInputs
 from cloudwright.change_review import ChangedField, ChangeReview, ChangeReviewOptions, review_change
+from cloudwright.history import ProjectHistory
 from cloudwright.importer.calm import CalmImportResult
 from cloudwright.inference_cost import InferenceCosts, Latency
 from cloudwright.reconciliation import ReconciliationReport
@@ -29,6 +32,7 @@ from textual.worker import get_current_worker
 
 from cloudwright_cli.commands.compare import parse_demand_floors
 from cloudwright_cli.output import validate_output_path
+from cloudwright_cli.terminal_history import HistoryScreen
 
 _VIEWS = ("Changes", "Findings", "Cost", "Spec", "Plan", "Chat", "CALM", "Corrections", "CALM import")
 _LIST_VIEWS = {"Changes", "Findings", "Cost", "CALM", "Corrections", "CALM import"}
@@ -395,6 +399,7 @@ class TerminalReview(App[None]):
         Binding("slash", "search", show=False),
         Binding("escape", "back", show=False),
         Binding("r", "recheck", show=False),
+        Binding("f7", "project_history", show=False, priority=True),
         Binding("o", "correction_options", show=False),
         Binding("a", "draft_correction", show=False),
         Binding("f2,ctrl+enter", "apply_spec", show=False),
@@ -532,9 +537,8 @@ class TerminalReview(App[None]):
             "Chat": "Enter Send  Esc Back  Ctrl+S Save as  Ctrl+Q Quit",
             "Corrections": "O Options  R Recheck  / Search  Enter Inspect  A Draft  Esc Back  Q Quit",
         }
-        self.query_one("#review-shortcuts", Static).update(
-            shortcuts.get(self.view, "/ Search  Enter Inspect  Esc Back  R Recheck  S Save as  Q Quit")
-        )
+        primary = shortcuts.get(self.view, "/ Search  Enter Inspect  Esc Back  R Recheck  S Save as  Q Quit")
+        self.query_one("#review-shortcuts", Static).update(f"{primary}  F7 History")
 
     def _set_status(self, message: str) -> None:
         self.last_status = message
@@ -673,6 +677,20 @@ class TerminalReview(App[None]):
             search = self.query_one("#review-search", Input)
             search.display = True
             search.focus()
+
+    async def action_project_history(self) -> None:
+        if isinstance(self.screen, HistoryScreen):
+            return
+        try:
+            history = await asyncio.to_thread(ProjectHistory.configured, read_only=True)
+        except (OSError, ValueError, sqlite3.Error):
+            self._set_status("Project history is unavailable.")
+            return
+        if history is None:
+            self._set_status("Set CLOUDWRIGHT_HISTORY_DATABASE and CLOUDWRIGHT_HISTORY_PROJECT to open history.")
+            return
+        if not isinstance(self.screen, HistoryScreen):
+            self.push_screen(HistoryScreen(history))
 
     @on(Input.Changed, "#review-search")
     def change_search(self) -> None:

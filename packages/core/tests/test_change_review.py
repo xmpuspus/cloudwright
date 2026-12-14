@@ -128,3 +128,23 @@ def test_round_trip_implicit_defaults_match_expanded_api_documents():
     expanded_base = ArchSpec.model_validate(base.model_dump(mode="json"))
     expanded_head = ArchSpec.model_validate(head.model_dump(mode="json"))
     assert review_change(base, head).fingerprint == review_change(expanded_base, expanded_head).fingerprint
+
+
+def test_failed_pricing_and_missing_saved_quote_have_distinct_statuses(monkeypatch):
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+    from cloudwright.cost import CostEngine
+
+    base, head = spec("base"), spec("head-fresh")
+    missing = review_change(base, head, ChangeReviewOptions(saved=True))
+    assert missing.cost.base.status == "saved"
+    assert missing.cost.head.status == "missing"
+    assert missing.cost.delta_monthly is None
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("test pricing unavailable")
+
+    monkeypatch.setattr(CostEngine, "estimate", unavailable)
+    failed = review_change(base, head)
+    assert failed.cost.head.status == "failed"
+    assert failed.cost.head.reason
+    assert failed.cost.delta_monthly is None

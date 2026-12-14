@@ -541,7 +541,7 @@ def _write_toml(path: Path, h: Harness, *, force: bool) -> dict:
         text = path.read_text()
         if header in text:
             if not force:
-                raise ValueError(f"{path} already has {header}. Pass --force to overwrite.")
+                raise ValueError(f"{path} already has the {h.config_key}.cloudwright table. Pass --force to overwrite.")
             text = _replace_toml_table(text, header, block)
             path.write_text(text)
             return {"path": str(path), "action": "updated"}

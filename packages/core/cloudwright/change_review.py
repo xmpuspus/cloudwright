@@ -307,7 +307,7 @@ def _price(spec: ArchSpec, options: ChangeReviewOptions, engine: CostEngine) -> 
                 spec, pricing_tier=options.pricing_tier, workload_profile=options.workload_profile, require_known=True
             )
         )
-    except (OSError, TypeError, ValueError, ArithmeticError, sqlite3.Error) as exc:
+    except (OSError, TypeError, ValueError, ArithmeticError, sqlite3.Error, RuntimeError) as exc:
         log.warning("Review pricing failed (%s)", type(exc).__name__)
         return spec.model_copy(update={"cost_estimate": None}), ReviewPrice(
             status="failed", region=region, reason="Pricing inputs could not be evaluated."

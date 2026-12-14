@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ArchitectureDiagram from "./components/ArchitectureDiagram";
+import CorrectionPanel from "./components/CorrectionPanel";
 import CostTable from "./components/CostTable";
 import SummaryBar from "./components/SummaryBar";
 import ValidationPanel from "./components/ValidationPanel";
@@ -1075,6 +1076,12 @@ function App() {
                   {loadError && mobilePane === "workspace" && (
                     <p className="editor-file-message" role="alert">{loadError}</p>
                   )}
+                  <CorrectionPanel
+                    spec={reviewSpecRecord}
+                    baseline={baselineSpec as unknown as Record<string, unknown> | null}
+                    apiBase={API_BASE}
+                    revision={revision}
+                  />
                   <ReviewPanel
                     spec={specRecord}
                     pairedHead={reviewSpecRecord}

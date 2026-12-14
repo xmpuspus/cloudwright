@@ -471,6 +471,10 @@ select {
   overflow-wrap: anywhere;
 }
 
+.review-corrections {
+  margin-inline: var(--space-4);
+}
+
 .review-pricing-note {
   color: var(--text-muted);
   margin-block: var(--space-2);

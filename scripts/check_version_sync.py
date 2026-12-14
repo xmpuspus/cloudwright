@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import posixpath
 import re
 import sys
 import tomllib
@@ -107,9 +108,14 @@ def read_init_version(source: str, path: str) -> str:
         for node in ast.walk(parsed)
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id == "__version__"
     ]
-    if len(stores) != 1:
+    imports_version = any(
+        (node.asname or node.name.split(".", 1)[0]) == "__version__"
+        for node in ast.walk(parsed)
+        if isinstance(node, ast.alias)
+    )
+    if len(stores) != 1 or imports_version:
         raise SourceError(f"{path} cannot assign __version__ a second time")
-    hatch = HATCH_VERSION.search(source)
+    hatch = HATCH_VERSION.search(source.replace("\r\n", "\n").replace("\r", "\n"))
     if hatch is None or hatch["version"] != assignments[0].value:
         raise SourceError(f"{path} gives Hatchling a different version than the Python initializer")
     return assignments[0].value
@@ -133,11 +139,16 @@ def collect_markers(sources: dict[str, str]) -> list[Marker]:
         document = tomllib.loads(sources[path])
         project = document["project"]
         version_source = document["tool"]["hatch"]["version"]
+        dynamic = project.get("dynamic")
+        hatch_path = version_source.get("path")
         if (
             document["build-system"]["build-backend"] != "hatchling.build"
             or "version" in project
-            or "version" not in project.get("dynamic", [])
-            or version_source != {"path": initializer}
+            or not isinstance(dynamic, list)
+            or "version" not in dynamic
+            or version_source.keys() != {"path"}
+            or not isinstance(hatch_path, str)
+            or posixpath.normpath(hatch_path) != initializer
         ):
             raise SourceError(f"{path} must build the dynamic version from {initializer} with Hatchling")
         metadata[path] = project
@@ -191,8 +202,10 @@ def bump_patch(sources: dict[str, str], markers: list[Marker], version: str) -> 
         (item.path, item.value, item.expected(version)) for item in markers if item.path != "server.json"
     )
     for (path, old, new), expected_count in replacements.items():
-        token = re.compile(r"""(["'])""" + re.escape(old) + r"\1")
-        updated[path], count = token.subn(lambda match: f"{match[1]}{new}{match[1]}", updated[path])
+        basic = re.escape(json.dumps(old, ensure_ascii=False))
+        literal = re.escape(f"'{old}'")
+        token = re.compile(f"{basic}|{literal}")
+        updated[path], count = token.subn(lambda match: f"{match[0][0]}{new}{match[0][0]}", updated[path])
         if count != expected_count:
             raise SourceError(
                 f"{path} does not have exactly {expected_count} unambiguous quoted occurrences of {old!r}"
@@ -203,7 +216,9 @@ def bump_patch(sources: dict[str, str], markers: list[Marker], version: str) -> 
     if server["version"] != version or package["version"] != version:
         server["version"] = package["version"] = version
         newline = "\r\n" if "\r\n" in server_source else "\n"
-        updated["server.json"] = json.dumps(server, indent=2, ensure_ascii=False).replace("\n", newline)
+        updated["server.json"] = json.dumps(server, indent=2, ensure_ascii=False, allow_nan=False).replace(
+            "\n", newline
+        )
         if server_source.endswith("\n"):
             updated["server.json"] += newline
     validate(collect_markers(updated), version)

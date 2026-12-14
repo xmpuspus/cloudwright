@@ -169,6 +169,20 @@ def test_cost_reuses_the_saved_profile_and_compares_on_one_tier(client):
     assert assessed.json()["estimate"]["defaulted_transfer_connections"]
 
 
+def test_strict_alternative_exposes_its_own_partial_quote(client):
+    spec = client.get("/api/spec/example").json()["spec"]
+    spec["cost_estimate"] = {"monthly_total": 0.01}
+    spec["components"][0]["service"] = "unknown-cloud-service"
+    response = client.post("/api/cost", json={"spec": spec, "compare_providers": ["gcp"], "require_known": True})
+    assert response.status_code == 200, response.text
+    alternative = response.json()["alternatives"][0]
+    quote = alternative["spec"]["cost_estimate"]
+    assert not alternative["total_complete"]
+    assert alternative["priced_subtotal"] == alternative["monthly_total"] == quote["monthly_total"]
+    assert quote["monthly_total"] != spec["cost_estimate"]["monthly_total"]
+    assert spec["components"][0]["id"] in quote["unpriced_components"]
+
+
 def test_canvas_recheck_keeps_the_requested_provider_constraint(client):
     spec = client.get("/api/spec/example").json()["spec"]
     spec["constraints"] = {"regions": ["us-east-1"]}

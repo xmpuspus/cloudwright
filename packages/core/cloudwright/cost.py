@@ -505,12 +505,15 @@ class CostEngine:
             alt_estimate = self.estimate(
                 alt_spec, pricing_tier=pricing_tier, workload_profile=workload_profile, require_known=require_known
             )
+            complete = not (alt_estimate.unpriced_components or alt_estimate.omitted_transfer_connections)
 
             alternatives.append(
                 Alternative(
                     provider=target_provider,
                     monthly_total=alt_estimate.monthly_total,
-                    spec=alt_spec,
+                    total_complete=complete,
+                    priced_subtotal=None if complete else alt_estimate.monthly_total,
+                    spec=alt_spec.model_copy(update={"cost_estimate": alt_estimate}),
                     pricing_confidence=alt_estimate.pricing_confidence,
                     pricing_confidence_detail=alt_estimate.pricing_confidence_detail,
                     key_differences=differences[:5],

@@ -125,6 +125,8 @@ class CostEstimate(BaseModel):
 class Alternative(BaseModel):
     provider: str
     monthly_total: float
+    total_complete: bool = True
+    priced_subtotal: float | None = None
     spec: ArchSpec | None = None
     key_differences: list[str] = Field(default_factory=list)
     # Propagated from the alternative's own CostEstimate so cross-provider

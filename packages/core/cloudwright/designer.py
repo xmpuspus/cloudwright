@@ -243,9 +243,7 @@ class Architect:
             }
         ]
         stage2_start = time.perf_counter()
-        projection_system = DESIGN_PROJECTION_SYSTEM + _build_constraint_prompt(
-            constraints or Constraints(), provider=provider
-        )
+        projection_system = DESIGN_PROJECTION_SYSTEM + _build_constraint_prompt(Constraints(), provider=provider)
         try:
             text, stage2_usage = self.llm.generate_fast(stage2_messages, projection_system, max_tokens=10000)
             data = _extract_json(text)
@@ -367,7 +365,7 @@ class Architect:
         }
         migrate_keywords = {"migrate", "migrating", "re-architect", "modernize", "move to", "transition to"}
         compare_targets = (
-            r"\b(?:architectures?|deployments?|providers?|clouds?|aws|gcp|azure|databricks|hosting costs?)\b"
+            r"\b(?:designs?|architectures?|deployments?|providers?|clouds?|aws|gcp|azure|databricks|hosting costs?)\b"
         )
 
         def has_intent(phrases: set[str]) -> bool:
@@ -383,7 +381,12 @@ class Architect:
             or (re.search(compare_targets, desc_lower) and re.search(compare_targets, desc_lower[comparison.end() :]))
         ):
             return COMPARISON_SYSTEM
-        if re.search(r"^\s*(?:cost comparison|tco)\b", desc_lower):
+        if re.search(
+            r"^\s*(?:(?:please|help me|can you|could you|i want to|we need to)\s+)?(?:compare|calculate the tco)\b",
+            desc_lower,
+        ):
+            return COMPARISON_SYSTEM
+        if re.search(r"^\s*(?:cost comparison|tco)\b|\btco\s+(?:of|for|between)\s+", desc_lower):
             return COMPARISON_SYSTEM
         return DESIGN_SYSTEM
 

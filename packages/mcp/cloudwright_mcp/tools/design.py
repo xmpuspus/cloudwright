@@ -35,7 +35,7 @@ def register(mcp: FastMCP) -> None:
             ),
         ] = "aws",
         region: Annotated[
-            str,
+            str | None,
             Field(
                 description=(
                     "Cloud region for the generated architecture (e.g. 'us-east-1' for AWS, "
@@ -44,7 +44,7 @@ def register(mcp: FastMCP) -> None:
                 ),
                 examples=["us-east-1", "us-central1", "eastus", "eu-west-1"],
             ),
-        ] = "us-east-1",
+        ] = None,
         budget_monthly: Annotated[
             float | None,
             Field(
@@ -87,8 +87,11 @@ def register(mcp: FastMCP) -> None:
         """
         from cloudwright.architect import Architect
         from cloudwright.cost import CostEngine
+        from cloudwright.designer import _default_region, _normalize_provider
         from cloudwright.spec import Constraints
 
+        provider = _normalize_provider(provider)
+        region = region if region is not None else _default_region(provider)
         constraints = Constraints(regions=[region], budget_monthly=budget_monthly, compliance=compliance or [])
         spec = Architect().design(description, constraints=constraints, provider=provider)
         if spec.cost_estimate is None and "requirements" not in spec.metadata:

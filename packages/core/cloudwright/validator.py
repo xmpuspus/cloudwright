@@ -699,8 +699,10 @@ def _check_well_architected(spec: ArchSpec) -> ValidationResult:
 
 def _get_regions(spec: ArchSpec) -> list[str]:
     """Include the deployment region and every region declared in constraints."""
+    from cloudwright.deployment_regions import deployment_locations
+
     declared = spec.constraints.regions if spec.constraints else []
-    return sorted({spec.region, *declared})
+    return sorted({*declared, *(region for _, region in deployment_locations(spec) if region is not None)})
 
 
 def _check_fedramp(spec: ArchSpec) -> ValidationResult:

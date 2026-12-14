@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from cloudwright.catalog.store import REGION_MAP
 from cloudwright.cost import VALID_WORKLOAD_PROFILES, CostEngine, has_invalid_pricing_quantities
+from cloudwright.deployment_regions import deployment_locations
 from cloudwright.prompts import DATABASE_SERVICES
 from cloudwright.spec import ArchSpec, Constraints
 from cloudwright.validator import Validator
@@ -142,13 +143,7 @@ def _region(spec: ArchSpec, constraints: Constraints, provider: str | None) -> R
     name = "region"
     if not constraints.regions and not provider:
         return RequirementResult(name=name, status="unknown", reason="No region or provider requirement was supplied.")
-    locations = [(spec.provider, spec.region)]
-    locations.extend(
-        (component.provider or spec.provider, component.config.get("region", spec.region))
-        for component in spec.components
-    )
-    if any(cloud == "gcp" for cloud, _ in locations) and "gcp_region" in spec.metadata:
-        locations.append(("gcp", spec.metadata["gcp_region"]))
+    locations = deployment_locations(spec)
     if constraints.regions and any(region and region not in constraints.regions for _, region in locations):
         return RequirementResult(
             name=name, status="violated", reason="A declared region is outside the requested scope."

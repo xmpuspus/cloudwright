@@ -221,7 +221,11 @@ def _post_validate(spec: ArchSpec, constraints: Constraints | None) -> ArchSpec:
             cfg["instance_type"] = defaults["compute"]
             updated = True
 
-        if comp.service in DATABASE_SERVICES and "instance_class" not in cfg:
+        if (
+            comp.service in DATABASE_SERVICES
+            and "instance_class" not in cfg
+            and not (comp.service == "cloud_sql" and "tier" in cfg)
+        ):
             cfg["instance_class"] = defaults["database"]
             updated = True
 

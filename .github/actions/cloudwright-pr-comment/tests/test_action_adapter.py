@@ -297,7 +297,7 @@ def test_candidate_workflows_assess_json_with_read_only_tokens():
     assert set(architecture["jobs"]["review"]["permissions"].values()) == {"read"}
     inputs = preview["jobs"]["preview"]["steps"][-1]["with"]
     assert inputs["install-source"] == "candidate" and inputs["comment"] == "false"
-    assert inputs["artifact-name"] == "cloudwright-pr-review-v1"
+    assert inputs["artifact-name"] == "cloudwright-pr-review-v1-${{ github.run_attempt }}"
 
 
 def test_candidate_artifact_identifies_its_run_attempt(tmp_path):

@@ -98,7 +98,6 @@ def test_validated_archive_is_rendered_locally_and_never_repeats_candidate_free_
         ('{"x":NaN}', "review.json", stat.S_IFREG),
         ("{}", "../review.json", stat.S_IFREG),
         ("{}", "review.json", stat.S_IFLNK),
-        ("x" * (publisher.MAX_JSON + 1), "review.json", stat.S_IFREG),
     ],
 )
 def test_rejects_malformed_ambiguous_or_unbounded_archive(payload, name, mode):
@@ -106,12 +105,18 @@ def test_rejects_malformed_ambiguous_or_unbounded_archive(payload, name, mode):
         publisher.unpack_review(*archive(payload, name=name, mode=mode))
 
 
+def test_rejects_a_valid_json_report_that_exceeds_the_limit():
+    large = json.dumps({"padding": "x" * publisher.MAX_JSON})
+    with pytest.raises(publisher.PublishError, match="Unexpected candidate archive entry"):
+        publisher.unpack_review(*archive(large))
+
+
 def test_artifact_digest_and_run_association_are_verified_before_download(monkeypatch):
     blob, digest = archive(json.dumps(REPORT))
     owner = {"id": RUN, "repository_id": REPO_ID, "head_repository_id": REPO_ID, "head_sha": PAIR[1]}
     artifact = {
         "id": 19,
-        "name": publisher.ARTIFACT,
+        "name": f"{publisher.ARTIFACT}-2",
         "expired": False,
         "size_in_bytes": len(blob),
         "digest": digest,
@@ -125,16 +130,20 @@ def test_artifact_digest_and_run_association_are_verified_before_download(monkey
         return blob
 
     monkeypatch.setattr(publisher, "gh", download)
-    assert publisher.get_review(REPO, RUN, REPO_ID, PAIR[1]) == REPORT
+    assert publisher.get_review(REPO, RUN, REPO_ID, PAIR[1], 2) == REPORT
     assert downloads == [f"repos/{REPO}/actions/artifacts/19/zip"]
+    owner["id"] = RUN + 1
+    with pytest.raises(publisher.PublishError, match="source run"):
+        publisher.get_review(REPO, RUN, REPO_ID, PAIR[1], 2)
+    owner["id"] = RUN
     owner["head_sha"] = PAIR[0]
     with pytest.raises(publisher.PublishError, match="source run"):
-        publisher.get_review(REPO, RUN, REPO_ID, PAIR[1])
+        publisher.get_review(REPO, RUN, REPO_ID, PAIR[1], 2)
     assert len(downloads) == 1
     owner["head_sha"] = PAIR[1]
     artifact["digest"] = f"sha256:{'0' * 64}"
     with pytest.raises(publisher.PublishError, match="checksum"):
-        publisher.get_review(REPO, RUN, REPO_ID, PAIR[1])
+        publisher.get_review(REPO, RUN, REPO_ID, PAIR[1], 2)
 
 
 @pytest.mark.parametrize(
@@ -166,7 +175,7 @@ def test_writer_rejects_an_artifact_from_a_prior_attempt(tmp_path, monkeypatch):
         "id": RUN,
         "run_attempt": 2,
         "head_sha": PAIR[1],
-        "path": publisher.WORKFLOW,
+        "path": ".github/workflows/cloudwright-pr-preview.yml@refs/heads/main",
         "event": "pull_request",
         "status": "completed",
         "conclusion": "failure",
@@ -185,6 +194,20 @@ def test_writer_rejects_an_artifact_from_a_prior_attempt(tmp_path, monkeypatch):
     )
     with pytest.raises(publisher.PublishError, match="different run or attempt"):
         publisher.main()
+
+
+def test_matching_comments_paginates_with_the_expected_author_and_marker(monkeypatch):
+    requests = []
+
+    def page(endpoint, flag, program):
+        requests.append(endpoint)
+        assert flag == "--jq" and "github-actions[bot]" in program and publisher.MARKER in program
+        return {"count": 50, "ids": []} if len(requests) == 1 else {"count": 12, "ids": [53]}
+
+    monkeypatch.setattr(publisher, "api", page)
+    assert publisher.matching_comments(REPO, 42) == [53]
+    assert "page=1&" in requests[0]
+    assert "page=2&" in requests[1]
 
 
 def test_delivery_rechecks_revision_and_neutralizes_stale_patch(monkeypatch):
@@ -229,3 +252,69 @@ def test_delivery_updates_one_marker_and_removes_owned_duplicate(monkeypatch):
     monkeypatch.setattr(publisher, "gh", comment)
     assert publisher.deliver(REPO, 42, PAIR, body)
     assert commands == [(11, "--method", "PATCH"), (12, "--method", "DELETE")]
+
+
+def test_delivery_creates_a_first_comment_only_for_an_open_pr(monkeypatch):
+    monkeypatch.setattr(publisher, "matching_comments", lambda *args: [])
+    monkeypatch.setattr(publisher, "live_pull", lambda *args: pull())
+    body = publisher.render(REPORT, REPO, RUN, PAIR)
+    writes = []
+
+    def create(endpoint, *options, payload=None):
+        writes.append((endpoint, options))
+        return {"id": 11, "body": payload["body"], "user": {"login": publisher.AUTHOR}}
+
+    monkeypatch.setattr(publisher, "api", create)
+    assert publisher.deliver(REPO, 42, PAIR, body)
+    assert writes == [(f"repos/{REPO}/issues/42/comments", ("--method", "POST"))]
+    monkeypatch.setattr(publisher, "live_pull", lambda *args: {**pull(), "state": "closed"})
+    assert not publisher.deliver(REPO, 42, PAIR, body)
+    assert len(writes) == 1
+
+
+def test_delivery_confirms_a_timed_out_write_without_posting_again(monkeypatch):
+    comments = iter(([], [11]))
+    monkeypatch.setattr(publisher, "matching_comments", lambda *args: next(comments))
+    monkeypatch.setattr(publisher, "live_pull", lambda *args: pull())
+    body = publisher.render(REPORT, REPO, RUN, PAIR)
+    writes = []
+
+    def api(endpoint, *options, payload=None):
+        if options == ("--method", "POST"):
+            writes.append(endpoint)
+            raise publisher.PublishError("Write timed out")
+        return {"id": 11, "body": body, "user": {"login": publisher.AUTHOR}}
+
+    monkeypatch.setattr(publisher, "api", api)
+    assert publisher.deliver(REPO, 42, PAIR, body)
+    assert writes == [f"repos/{REPO}/issues/42/comments"]
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_delivery_retries_when_the_second_read_fails(monkeypatch, recovers):
+    attempts = iter((True, False, recovers))
+
+    def read(*args):
+        if not next(attempts):
+            raise publisher.PublishError("temporary API failure")
+        return pull()
+
+    monkeypatch.setattr(publisher, "live_pull", read)
+    monkeypatch.setattr(publisher, "matching_comments", lambda *args: [11])
+    body = publisher.render(REPORT, REPO, RUN, PAIR)
+    writes = []
+
+    def api(endpoint, *options, payload=None):
+        if options:
+            writes.append(payload["body"])
+        return {"id": 11, "body": body, "user": {"login": publisher.AUTHOR}}
+
+    monkeypatch.setattr(publisher, "api", api)
+    if recovers:
+        assert publisher.deliver(REPO, 42, PAIR, body)
+        assert writes == [body]
+    else:
+        with pytest.raises(publisher.PublishError, match="post-write PR revision check was unavailable"):
+            publisher.deliver(REPO, 42, PAIR, body)
+        assert writes[0] == body
+        assert "A new review is pending." in writes[1]

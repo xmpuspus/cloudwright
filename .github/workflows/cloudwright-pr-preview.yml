@@ -37,4 +37,4 @@ jobs:
           compliance: soc2
           install-source: candidate
           comment: 'false'
-          artifact-name: cloudwright-pr-review-v1
+          artifact-name: cloudwright-pr-review-v1-${{ github.run_attempt }}

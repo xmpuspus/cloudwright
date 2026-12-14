@@ -7,7 +7,7 @@ Cloudwright’s PR Preview compares the configured ArchSpec at the pull request�
 1. Copy `.github/workflows/cloudwright-pr-preview.yml` and `.github/actions/cloudwright-pr-comment/` into your repository. To use the Architecture Check adapter, copy `.github/actions/cloudwright/` as well. For automated comments, add `.github/workflows/cloudwright-pr-comment-publish.yml` to the default branch before running the candidate workflow on a PR.
 2. Set `spec-path` to the repository-relative ArchSpec path. Cloudwright’s own workflows read `CLOUDWRIGHT_SPEC_PATH` or use `packages/core/cloudwright/data/templates/three_tier_web.yaml`.
 3. Use `install-source: release` and a published `release-version` in a repository that consumes the action. Cloudwright’s own workflows set `install-source: candidate` to build and install both core and CLI from the checkout. For a local action, check out the PR head with base history available. Use `persist-credentials: false` for that checkout.
-4. Give the candidate jobs read-only permissions and use `comment: 'false'`. The comment publisher alone receives `pull-requests: write`. Keep the fixed candidate artifact name `cloudwright-pr-review-v1` when using the supplied publisher. Fork and Dependabot runs use the summary and artifact.
+4. Give the candidate jobs read-only permissions and use `comment: 'false'`. The comment publisher alone receives `pull-requests: write`. Use the artifact name `cloudwright-pr-review-v1-${{ github.run_attempt }}` with the supplied publisher. Fork and Dependabot runs use the summary and artifact.
 
 The paired check runs locally in the job using the installed Cloudwright packages, catalog, and compliance framework. It requires no model-provider credentials. Use the default-branch publisher as the sole writer for its marker. It verifies the candidate workflow, same-repository PR and current revisions against GitHub, then renders permitted fields from the bounded candidate artifact. If a revision advances during the write, the publisher replaces its just-written report with a pending message. The candidate summary and artifact remain available.
 
@@ -35,7 +35,7 @@ Add `require: no-introduced-blockers` to reject introduced blockers, or add `pre
 | `install-source` | `release` | Install a release or the checked-out candidate |
 | `release-version` | `1.11.0` | Exact version to install in release mode |
 | `comment` | `true` | Enable direct comment delivery in workflows using trusted action code. The supplied PR candidate workflow sets it to `false`. |
-| `artifact-name` (PR Preview) | Generated name | Set a fixed name when using the default-branch publisher. |
+| `artifact-name` (PR Preview) | Generated name | Use the publisher's expected name with the workflow run attempt suffix. |
 | `marker` | `<!-- cloudwright-pr-comment -->` | Reuse the comment with this first-line marker |
 | `github-token` | Job token | Token for the optional comment step |
 | `comment-author` | `github-actions[bot]` | Comment owner to match when using a custom token |

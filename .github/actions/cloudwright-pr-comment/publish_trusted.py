@@ -175,8 +175,9 @@ def unpack_review(blob, digest):
     return dictionary(decode(raw))
 
 
-def get_review(repository, run_id, repo_id, head):
-    listing = dictionary(api(f"repos/{repository}/actions/runs/{run_id}/artifacts?name={ARTIFACT}&per_page=2"))
+def get_review(repository, run_id, repo_id, head, attempt):
+    artifact_name = f"{ARTIFACT}-{positive_id(attempt)}"
+    listing = dictionary(api(f"repos/{repository}/actions/runs/{run_id}/artifacts?name={artifact_name}&per_page=2"))
     if listing.get("total_count") == 0:
         return None
     require(listing.get("total_count") == 1, "Expected one candidate artifact.")
@@ -184,7 +185,7 @@ def get_review(repository, run_id, repo_id, head):
     artifact = dictionary(artifact)
     owner = dictionary(artifact.get("workflow_run"))
     require(
-        artifact.get("name") == ARTIFACT
+        artifact.get("name") == artifact_name
         and artifact.get("expired") is False
         and type(artifact.get("size_in_bytes")) is int
         and 0 < artifact["size_in_bytes"] <= MAX_ZIP
@@ -319,29 +320,51 @@ def still_owned(repository, comment_id, body=None):
 
 def deliver(repository, number, pair, body):
     comments = matching_comments(repository, number)
-    if pull_identity(live_pull(repository, number)) != pair:
+    pull = live_pull(repository, number)
+    if pull.get("state") != "open" or pull_identity(pull) != pair:
         return False
     endpoint = f"repos/{repository}/issues/{number}/comments"
     if comments:
         endpoint = f"repos/{repository}/issues/comments/{comments[0]}"
-    response = dictionary(api(endpoint, "--method", "PATCH" if comments else "POST", payload={"body": body}))
-    comment_id = positive_id(response.get("id"))
-    require(
-        (not comments or comment_id == comments[0])
-        and response.get("body") == body
-        and dictionary(response.get("user")).get("login") == AUTHOR,
-        "GitHub did not confirm the expected comment write.",
-    )
-    if pull_identity(live_pull(repository, number)) != pair:
+    try:
+        response = dictionary(api(endpoint, "--method", "PATCH" if comments else "POST", payload={"body": body}))
+        comment_id = positive_id(response.get("id"))
+        require(
+            (not comments or comment_id == comments[0])
+            and response.get("body") == body
+            and dictionary(response.get("user")).get("login") == AUTHOR,
+            "GitHub did not confirm the expected comment write.",
+        )
+    except (PublishError, OSError, ValueError, subprocess.SubprocessError):
+        possible = comments[:1] or matching_comments(repository, number)
+        matching = [comment for comment in possible if still_owned(repository, comment, body)]
+        require(len(matching) == 1, "The comment write could not be confirmed by readback.")
+        comment_id = matching[0]
+    pending = ""
+    verification_error = None
+    for _attempt in range(2):
+        try:
+            pull = live_pull(repository, number)
+            verification_error = None
+            if pull.get("state") != "open" or pull_identity(pull) != pair:
+                pending = "The PR revisions changed during delivery. A new review is pending."
+            break
+        except (PublishError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            verification_error = exc
+    if verification_error is not None:
+        pending = "The publisher could not verify the current PR revisions. A new review is pending."
+    if pending:
         if still_owned(repository, comment_id, body):
             api(
                 f"repos/{repository}/issues/comments/{comment_id}",
                 "--method",
                 "PATCH",
                 payload={
-                    "body": f"{MARKER}\n## Cloudwright architecture review\n\nThe PR revisions changed during delivery. A new review is pending.\n",
+                    "body": f"{MARKER}\n## Cloudwright architecture review\n\n{pending}\n",
                 },
             )
+        if verification_error is not None:
+            raise PublishError("The post-write PR revision check was unavailable.") from None
         return False
     for duplicate in comments[1:]:
         if still_owned(repository, duplicate):
@@ -362,11 +385,13 @@ def main():
     run_event, owner = dictionary(event.get("workflow_run")), dictionary(event.get("repository"))
     run_id, repo_id = positive_id(run_event.get("id")), positive_id(owner.get("id"))
     run = dictionary(api(f"repos/{repository}/actions/runs/{run_id}"))
+    path = run.get("path")
     require(
         owner.get("full_name") == repository
         and event.get("action") == "completed"
         and run.get("id") == run_id
-        and run.get("path") == WORKFLOW
+        and isinstance(path, str)
+        and path.partition("@")[0] == WORKFLOW
         and run.get("event") == "pull_request"
         and run.get("status") == "completed"
         and run.get("conclusion") in ("success", "failure")
@@ -381,7 +406,7 @@ def main():
         print("Candidate did not identify one current, trusted pull request.")
         return
     number, pair = resolved
-    report = get_review(repository, run_id, repo_id, pair[1])
+    report = get_review(repository, run_id, repo_id, pair[1], run.get("run_attempt"))
     if report is None:
         print("This run did not produce the trusted comment artifact.")
         return

@@ -18,7 +18,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.error import URLError
 from urllib.request import urlopen
+from xml.etree import ElementTree
 
+from release_acceptance import CALM_VERSION, release_line
 from release_wheels import directory_bytes
 
 MODULES = {
@@ -34,7 +36,15 @@ FRONTEND = ROOT / "packages" / "web" / "frontend"
 def offline_env() -> dict[str, str]:
     excluded = {"PYTHONPATH", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CLOUDWRIGHT_API_KEY", "CLOUDWRIGHT_REQUIRE_AUTH"}
     env = {key: value for key, value in os.environ.items() if key not in excluded}
-    return env | {"PYTHON_DOTENV_DISABLED": "1", "AWS_EC2_METADATA_DISABLED": "true", "NO_COLOR": "1"}
+    return env | {
+        "PYTHON_DOTENV_DISABLED": "1",
+        "AWS_EC2_METADATA_DISABLED": "true",
+        "ANTHROPIC_API_KEY": "",
+        "OPENAI_API_KEY": "",
+        "ANTHROPIC_BASE_URL": "http://127.0.0.1:9",
+        "OPENAI_BASE_URL": "http://127.0.0.1:9",
+        "NO_COLOR": "1",
+    }
 
 
 def check_installed(version_number: str) -> Path:
@@ -75,10 +85,60 @@ def check_cli(cli: Path, work: Path, env: dict[str, str], version_number: str) -
     migration = json.loads(run("--json", "migrate", "demo"))["data"]
     if len(migration["assessment"]["transition"]["waves"]) != 5 or migration["evidence_pack"]["passed"] != 22:
         raise RuntimeError("Packaged migration demo did not produce five waves and 22 satisfied criteria")
+    integration = run("integrate", "--harness", "claude-code")
+    match = re.search(r"\{.*\}", integration, re.DOTALL)
+    if match is None or json.loads(match[0])["mcpServers"]["cloudwright"] != {
+        "command": "cloudwright",
+        "args": ["mcp"],
+    }:
+        raise RuntimeError("The clean README onboarding run did not generate the documented MCP wiring")
     print(
         f"CLI created the three-tier spec, estimated ${estimate['monthly_total']:.2f}/month and passed the migration demo"
     )
     return spec
+
+
+def check_terminal(cli: Path, work: Path, env: dict[str, str]) -> None:
+    validator = Path(env["CLOUDWRIGHT_CALM_BIN"])
+    case_env = env | {"CLOUDWRIGHT_TUI_BIN": str(cli)}
+    result = subprocess.run(
+        [str(validator), "--version"], cwd=work, env=case_env, check=True, capture_output=True, text=True, timeout=20
+    )
+    if result.stdout.strip() != CALM_VERSION:
+        raise RuntimeError(f"The installed terminal journey needs CALM {CALM_VERSION}")
+    evidence = Path(env.get("CLOUDWRIGHT_RELEASE_ARTIFACTS", work)) / "terminal"
+    evidence.mkdir(parents=True, exist_ok=True)
+    case_env["CLOUDWRIGHT_TUI_EVIDENCE"] = str(evidence)
+    junit = evidence / "pytest.xml"
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "--import-mode=importlib",
+            "-o",
+            "pythonpath=",
+            "-q",
+            "-x",
+            f"--junitxml={junit}",
+            str(ROOT / "packages/cli/tests/test_tui_pty.py"),
+        ],
+        cwd=work,
+        env=case_env,
+        check=True,
+        timeout=240,
+    )
+    cases = ElementTree.parse(junit).findall(".//testcase")
+    names = {case.get("name") for case in cases}
+    required_cases = {
+        "test_calm_relationship_round_trip_from_keyboard",
+        "test_required_calm_without_validator_preserves_offline_review_and_exits_unsatisfied",
+        "test_tui_at_real_terminal_width[80]",
+        "test_tui_at_real_terminal_width[120]",
+    }
+    if not required_cases <= names or any(case.find("skipped") is not None for case in cases):
+        raise RuntimeError("Mandatory installed terminal cases were missing or skipped")
+    print(f"Installed terminal passed {len(cases)} real PTY cases")
 
 
 async def check_stdio(cli: Path, spec: dict, work: Path, env: dict[str, str]) -> None:
@@ -176,11 +236,23 @@ def main() -> None:
     if args.browser and not os.environ.get("CLOUDWRIGHT_RELEASE_ARTIFACTS"):
         parser.error("Set CLOUDWRIGHT_RELEASE_ARTIFACTS to the browser evidence directory")
     env = offline_env()
+    line = release_line(args.version)
+    if args.browser and line != "1.11" and env.get("CLOUDWRIGHT_BROWSER_CALM_POLICY") != "1":
+        parser.error("Enable the required CALM browser journey with the release acceptance environment")
+    if (
+        args.browser
+        and line in {"1.13", "1.14", "2.0"}
+        and not Path(env.get("CLOUDWRIGHT_CALM_IMPORT_SCHEMA_MAP", "")).is_file()
+    ):
+        parser.error("Set CLOUDWRIGHT_CALM_IMPORT_SCHEMA_MAP to the tagged source fixture")
     cli = Path(sys.executable).with_name("cloudwright")
     static = check_installed(args.version)
     with TemporaryDirectory(prefix="cloudwright-wheel-smoke-") as directory:
         work = Path(directory).resolve()
+        env["HOME"] = str(work)
         spec = check_cli(cli, work, env, args.version)
+        if line != "1.11":
+            check_terminal(cli, work, env)
         check_web(static, work, env, args.frontend_build, args.browser)
         asyncio.run(check_stdio(cli, spec, work, env))
 

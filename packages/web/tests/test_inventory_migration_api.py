@@ -62,6 +62,33 @@ def test_inventory_route_and_plan_use_same_typed_draft(inputs):
     assert not proof["closed"] and "before the assessment boundary" in proof["results"][0]["detail"]
 
 
+def test_inventory_document_accepts_portable_files_and_preserves_the_snapshot():
+    from cloudwright_web.app import app
+
+    client = TestClient(app)
+    request = {
+        "project": {"format": "yaml", "content": PROJECT.read_text()},
+        "inventory": {"format": "json", "content": (DATA / "timed-estate.json").read_text()},
+        "review": {"format": "yaml", "content": (DATA / "reviewed.yaml").read_text()},
+        "observed_at": "2026-11-01T00:00:00Z",
+    }
+    actual = client.post("/api/migration/inventory/document", json=request)
+    assert actual.status_code == 200, actual.text
+    expected = InventoryMigrationInput(
+        project=yaml.safe_load(request["project"]["content"]),
+        inventory=json.loads(request["inventory"]["content"]),
+        review=yaml.safe_load(request["review"]["content"]),
+        observed_at=request["observed_at"],
+    ).build()
+    assert actual.json() == expected.as_dict()
+
+    request["review"]["content"] = "[broken"
+    rejected = client.post("/api/migration/inventory/document", json=request)
+    assert rejected.status_code == 422
+    assert rejected.json()["detail"][0]["loc"] == ["review"]
+    assert "[broken" not in rejected.text
+
+
 def test_inventory_route_reports_partial_denied_and_stale_inputs(inputs):
     from cloudwright_web.app import app
 

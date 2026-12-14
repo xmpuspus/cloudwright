@@ -77,10 +77,32 @@ interface MigrationPanelProps {
   apiBase: string;
 }
 
+interface InventoryResult {
+  project: Record<string, unknown> | null;
+  intake: {
+    snapshot_digest: string;
+    observed_at: string;
+    coverage: string;
+    unobserved: string[];
+    unresolved_services: string[];
+    unmapped_assets: string[];
+    dependencies: {
+      id: string;
+      source: string;
+      target: string;
+      origin: string;
+      decision: string | null;
+      source_observed: boolean;
+      target_observed: boolean;
+    }[];
+  };
+}
+
 const API_KEY_STORAGE = "cloudwright-api-key";
 const MAX_DOCUMENT_BYTES = 500_000;
-type DocumentKind = "project" | "evidence";
-type Run = "demo" | "plan" | "verify";
+const documentNames = { project: "Project", evidence: "Evidence", inventory: "Inventory", review: "Inventory review" };
+type DocumentKind = keyof typeof documentNames;
+type Run = "demo" | "plan" | "verify" | "inventory";
 type DocumentFormat = "yaml" | "json";
 type Draft = { content: string; format: DocumentFormat; name?: string };
 type FieldError = { loc: (string | number)[]; msg: string };
@@ -127,7 +149,7 @@ function DocumentEditor({
   onChange: (draft: Draft) => void;
   onOpen: (file: File) => void;
 }) {
-  const name = kind === "project" ? "Project" : "Evidence";
+  const name = documentNames[kind];
   const messages = errors.filter((error) => error.loc[0] === kind);
   return (
     <section className="migration-editor">
@@ -181,12 +203,18 @@ function DocumentEditor({
 
 export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
   const [result, setResult] = useState<MigrationResult | null>(null);
+  const [inventoryResult, setInventoryResult] = useState<InventoryResult | null>(null);
   const [project, setProject] = useState<Draft>(EMPTY_DRAFT);
   const [evidence, setEvidence] = useState<Draft>(EMPTY_DRAFT);
+  const [inventory, setInventory] = useState<Draft>(EMPTY_DRAFT);
+  const [inventoryReview, setInventoryReview] = useState<Draft>(EMPTY_DRAFT);
+  const [observedAt, setObservedAt] = useState("");
   const [packs, setPacks] = useState<{ name: string; title: string }[]>([]);
   const [pack, setPack] = useState("$project");
   const [running, setRunning] = useState<Run | null>(null);
-  const [reading, setReading] = useState<Record<DocumentKind, boolean>>({ project: false, evidence: false });
+  const [reading, setReading] = useState<Record<DocumentKind, boolean>>({
+    project: false, evidence: false, inventory: false, review: false,
+  });
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldError[]>([]);
   const [apiKey, setApiKey] = useState(savedApiKey);
@@ -195,7 +223,7 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
   const [isDemo, setIsDemo] = useState(false);
   const request = useRef<AbortController | null>(null);
   const inputRevision = useRef(0);
-  const fileRevision = useRef({ project: 0, evidence: 0 });
+  const fileRevision = useRef({ project: 0, evidence: 0, inventory: 0, review: 0 });
   const retry = useRef<Run>("demo");
 
   useEffect(() => {
@@ -211,8 +239,7 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
 
   useEffect(() => () => {
     request.current?.abort();
-    fileRevision.current.project += 1;
-    fileRevision.current.evidence += 1;
+    for (const kind of Object.keys(documentNames) as DocumentKind[]) fileRevision.current[kind] += 1;
   }, []);
 
   const invalidate = useCallback(() => {
@@ -220,14 +247,15 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
     request.current?.abort();
     request.current = null;
     setResult(null);
+    setInventoryResult(null);
     setRunning(null);
     setError(null);
     setFieldErrors([]);
   }, []);
 
   const writeDraft = useCallback((kind: DocumentKind, draft: Draft) => {
-    if (kind === "project") setProject(draft);
-    else setEvidence(draft);
+    const setters = { project: setProject, evidence: setEvidence, inventory: setInventory, review: setInventoryReview };
+    setters[kind](draft);
   }, []);
 
   const edit = (kind: DocumentKind, draft: Draft) => {
@@ -271,8 +299,14 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
     setError(null);
     setFieldErrors([]);
     setResult(null);
+    setInventoryResult(null);
     try {
-      const required = action === "verify" ? { project, evidence } : { project };
+      const required: Partial<Record<DocumentKind, Draft>> = { project };
+      if (action === "verify") required.evidence = evidence;
+      if (action === "inventory") {
+        required.inventory = inventory;
+        if (inventoryReview.content.trim()) required.review = inventoryReview;
+      }
       if (action !== "demo") {
         const issues = Object.entries(required).flatMap(([field, draft]) => new TextEncoder().encode(draft.content).length > MAX_DOCUMENT_BYTES
           ? [{ loc: [field], msg: "The document exceeds 500,000 bytes." }] : []);
@@ -286,10 +320,11 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
       const documents = Object.fromEntries(Object.entries(required).map(([name, draft]) => [
         name, { format: draft.format, content: draft.content },
       ]));
+      const settings = action === "inventory" ? { observed_at: observedAt.trim() || null } : selectedPack;
       const response = await fetch(`${apiBase}/migration/${action === "demo" ? action : action + "/document"}`, {
         method: action === "demo" ? "GET" : "POST",
         headers: action === "demo" ? headers : { ...headers, "Content-Type": "application/json" },
-        body: action === "demo" ? undefined : JSON.stringify({ ...documents, ...selectedPack }),
+        body: action === "demo" ? undefined : JSON.stringify({ ...documents, ...settings }),
         signal: controller.signal,
       });
       if (!current()) return;
@@ -306,16 +341,20 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
         }
         throw new Error(await parseApiError(response));
       }
-      const payload = await response.json() as MigrationResult;
+      const payload = await response.json();
       if (!current()) return;
+      setNeedsApiKey(false);
+      if (action === "inventory") {
+        setInventoryResult(payload as InventoryResult);
+        return;
+      }
       if (action === "demo") {
         setProject({ content: JSON.stringify(payload.project, null, 2), format: "json", name: "PH telco proof project" });
         setEvidence(payload.evidence ? { content: JSON.stringify(payload.evidence, null, 2), format: "json" } : EMPTY_DRAFT);
         setPack("$project");
       }
-      setNeedsApiKey(false);
       setIsDemo(action === "demo");
-      setResult(payload);
+      setResult(payload as MigrationResult);
     } catch (caught) {
       if (current()) setError(caught instanceof Error ? caught.message : "Could not run the migration request.");
     } finally {
@@ -324,7 +363,7 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
         setRunning(null);
       }
     }
-  }, [apiBase, apiKey, evidence, pack, project]);
+  }, [apiBase, apiKey, evidence, inventory, inventoryReview, observedAt, pack, project]);
 
   const submitApiKey = useCallback((event: React.FormEvent) => {
     event.preventDefault();
@@ -351,8 +390,8 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
   const economics = result?.assessment.transition.economics;
   const monthlySavings = economics ? Math.max(0, -economics.monthly_delta) : 0;
   const evidencePack = result?.evidence_pack;
-  const busy = running !== null || reading.project || reading.evidence;
-  const requestErrors = fieldErrors.filter(({ loc }) => loc[0] !== "project" && loc[0] !== "evidence");
+  const busy = running !== null || Object.values(reading).some(Boolean);
+  const requestErrors = fieldErrors.filter(({ loc }) => !Object.prototype.hasOwnProperty.call(documentNames, loc[0]));
 
   return (
     <div className="panel__body panel__body--wide migration">
@@ -403,6 +442,67 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
           {running === "verify" ? "Verifying evidence..." : "Verify evidence"}
         </button>
       </div>
+
+      <details className="review-details">
+        <summary>Import dated inventory</summary>
+        <p>Open a target project template above. Add a dated inventory and, when available, its reviewed mapping.</p>
+        <div className="migration-editors">
+          <DocumentEditor kind="inventory" draft={inventory} errors={fieldErrors}
+            onChange={(draft) => edit("inventory", draft)} onOpen={(file) => void openFile("inventory", file)} />
+          <DocumentEditor kind="review" draft={inventoryReview} errors={fieldErrors}
+            onChange={(draft) => edit("review", draft)} onOpen={(file) => void openFile("review", file)} />
+        </div>
+        <div className="migration-editor__actions">
+          <label>
+            Snapshot timestamp
+            <input className="field" aria-label="Snapshot timestamp" value={observedAt} placeholder="Latest available"
+              onChange={(event) => { invalidate(); setObservedAt(event.target.value); }} />
+          </label>
+          <button className="btn" onClick={() => void run("inventory")}
+            disabled={busy || !inventory.content.trim() || !project.content.trim()}>
+            {running === "inventory" ? "Building draft..." : "Build inventory draft"}
+          </button>
+        </div>
+        {inventoryResult && (
+          <section aria-label="Inventory findings">
+            <h3>Collection coverage {inventoryResult.intake.coverage}</h3>
+            <p>Observed at {inventoryResult.intake.observed_at}</p>
+            {inventoryResult.intake.unobserved.length > 0 &&
+              <p>Unobserved scope {inventoryResult.intake.unobserved.join(", ")}</p>}
+            {inventoryResult.intake.unmapped_assets.length > 0 &&
+              <p>Unmapped assets {inventoryResult.intake.unmapped_assets.join(", ")}</p>}
+            {inventoryResult.intake.unresolved_services.length > 0 &&
+              <p>Unknown services {inventoryResult.intake.unresolved_services.join(", ")}</p>}
+            {inventoryResult.intake.dependencies.length > 0 && (
+              <div className="table-wrap">
+                <table className="data" aria-label="Inventory dependencies">
+                  <thead><tr><th scope="col">Dependency</th><th scope="col">Evidence</th><th scope="col">Decision</th></tr></thead>
+                  <tbody>
+                    {inventoryResult.intake.dependencies.map((edge) => (
+                      <tr key={edge.id}>
+                        <td>
+                          <details><summary>{edge.source} → {edge.target}</summary><code>{edge.id}</code></details>
+                        </td>
+                        <td>{edge.origin}{(!edge.source_observed || !edge.target_observed) && " · endpoints unobserved"}</td>
+                        <td>{edge.decision ?? "Needs review"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <details className="migration-editor__id">
+              <summary>Snapshot digest</summary>
+              <code>{inventoryResult.intake.snapshot_digest}</code>
+            </details>
+            {inventoryResult.project ? (
+              <button className="btn btn--sm" onClick={() => edit("project", {
+                content: JSON.stringify(inventoryResult.project, null, 2), format: "json", name: "Inventory draft",
+              })}>Use draft as project</button>
+            ) : <p>No project draft was produced.</p>}
+          </section>
+        )}
+      </details>
 
       {needsApiKey && (
         <form className="migration__auth" onSubmit={submitApiKey}>

@@ -18,7 +18,7 @@ from cloudwright.migration.demo import run_demo
 from cloudwright.migration.limits import MAX_MIGRATION_NESTED_ITEMS
 from cloudwright.migration.packs import list_packs
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ValidationError
+from pydantic import AwareDatetime, BaseModel, ValidationError
 
 from cloudwright_web.middleware import MAX_BODY_BYTES, check_migration_limit
 
@@ -55,6 +55,13 @@ class DocumentPlanRequest(BaseModel):
 
 class DocumentVerifyRequest(DocumentPlanRequest):
     evidence: MigrationDocument
+
+
+class DocumentInventoryRequest(BaseModel):
+    project: MigrationDocument
+    inventory: MigrationDocument
+    review: MigrationDocument | None = None
+    observed_at: AwareDatetime | None = None
 
 
 def _document_error(field: str, message: str, *, status: int = 422) -> HTTPException:
@@ -145,6 +152,19 @@ def migration_inventory(req: InventoryMigrationInput):
     except Exception as exc:
         log.exception("Migration inventory import failed")
         raise HTTPException(status_code=500, detail="Internal server error") from exc
+
+
+@router.post("/migration/inventory/document")
+def migration_inventory_document(req: DocumentInventoryRequest):
+    """Import bounded inventory and review documents without changing the project template."""
+    return migration_inventory(
+        InventoryMigrationInput(
+            project=_parse_document(req.project, "project"),
+            inventory=_parse_document(req.inventory, "inventory"),
+            review=_parse_document(req.review, "review") if req.review is not None else None,
+            observed_at=req.observed_at,
+        )
+    )
 
 
 @router.post("/migration/plan")

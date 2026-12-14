@@ -6,6 +6,7 @@ import hashlib
 import json
 from collections import defaultdict, deque
 
+from cloudwright.importer.inventory import inventory_blockers
 from cloudwright.migration.models import (
     AcceptanceCriterion,
     AssurancePlan,
@@ -30,7 +31,8 @@ class MigrationPlanner:
         assets = {asset.id: asset for asset in project.estate.assets}
         mappings = {mapping.source_asset_id: mapping for mapping in project.target.mappings}
         unresolved = sorted(set(assets) - set(mappings))
-        warnings = [f"Source asset {asset_id} has no target mapping" for asset_id in unresolved]
+        inventory_warnings = inventory_blockers(project)
+        warnings = [f"Source asset {asset_id} has no target mapping" for asset_id in unresolved] + inventory_warnings
 
         for dependency in project.estate.dependencies:
             dependency_mapping = mappings.get(dependency.target)
@@ -70,7 +72,7 @@ class MigrationPlanner:
             domain_pack=pack_name or project.domain_pack,
             transition=TransitionSpec(
                 project_name=project.name,
-                complete=not unresolved and rollbacks_ready,
+                complete=not unresolved and rollbacks_ready and not inventory_warnings,
                 waves=waves,
                 warnings=warnings,
                 unresolved_assets=unresolved,

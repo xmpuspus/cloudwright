@@ -6,7 +6,7 @@ from typing import Annotated
 import typer
 from cloudwright import Architect, Constraints
 from cloudwright.ascii_diagram import render_ascii, render_next_steps
-from cloudwright.cost import CostEngine
+from cloudwright.designer import _build_constraint_prompt, _default_region
 from cloudwright.validator import Validator
 from rich.console import Console
 from rich.panel import Panel
@@ -24,32 +24,39 @@ def design(
     ctx: typer.Context,
     description: Annotated[str, typer.Argument(help="Natural language architecture description")],
     provider: Annotated[str, typer.Option(help="Cloud provider", autocompletion=_complete_provider)] = "aws",
-    region: Annotated[str, typer.Option(help="Primary region")] = "us-east-1",
+    region: Annotated[str | None, typer.Option(help="Primary region (defaults to the provider's usual region)")] = None,
     budget: Annotated[float | None, typer.Option(help="Monthly budget in USD")] = None,
+    availability: Annotated[float | None, typer.Option(help="Availability target as a fraction or percent")] = None,
     compliance: Annotated[
         list[str] | None,
         typer.Option(
             help="Compliance frameworks (hipaa, pci-dss, soc2, fedramp, gdpr)", autocompletion=_complete_compliance
         ),
     ] = None,
+    pricing_tier: Annotated[
+        str, typer.Option(help="Pricing tier (on_demand, reserved_1yr, reserved_3yr, spot)")
+    ] = "on_demand",
+    workload_profile: Annotated[
+        str | None, typer.Option(help="Workload sizing profile (small, medium, large, enterprise)")
+    ] = None,
     output: Annotated[Path | None, typer.Option("--output", "-o", help="Write YAML to file")] = None,
     yaml_output: Annotated[bool, typer.Option("--yaml")] = False,
 ) -> None:
     """Design a cloud architecture from a natural language description."""
+    provider = provider.lower()
     constraints = Constraints(
-        regions=[region] if region else [],
+        regions=[region or _default_region(provider)],
         budget_monthly=budget,
+        availability=availability,
         compliance=compliance or [],
     )
 
     # Dry-run: show what the LLM call would look like
     if ctx.obj and ctx.obj.get("dry_run"):
-        from cloudwright.architect import _build_constraint_prompt
         from cloudwright.llm.anthropic import GENERATE_MODEL
 
         system = Architect._select_system_prompt(description)
-        if constraints:
-            system += _build_constraint_prompt(constraints)
+        system += _build_constraint_prompt(constraints, provider=provider)
         emit_dry_run(
             ctx,
             {
@@ -59,23 +66,36 @@ def design(
                 "system_prompt_preview": system[:200],
                 "user_prompt_preview": description,
                 "constraints": constraints.model_dump(exclude_none=True),
+                "pricing_tier": pricing_tier,
+                "workload_profile": workload_profile,
             },
         )
 
     try:
-        architect = Architect()
+        architect = Architect(defer_provider=True)
+        with console.status("Designing architecture..."):
+            spec = architect.design(
+                description,
+                constraints=constraints,
+                provider=provider,
+                pricing_tier=pricing_tier,
+                workload_profile=workload_profile,
+            )
     except RuntimeError as e:
-        emit_error(ctx, e, action="Set ANTHROPIC_API_KEY or OPENAI_API_KEY")
-
-    with console.status("Designing architecture..."):
-        spec = architect.design(description, constraints=constraints)
-        if spec.provider == "aws" and provider != "aws":
-            spec = spec.model_copy(update={"provider": provider})
-        if spec.region == "us-east-1" and region != "us-east-1":
-            spec = spec.model_copy(update={"region": region})
+        action = "Set ANTHROPIC_API_KEY or OPENAI_API_KEY" if "No LLM provider" in str(e) else ""
+        emit_error(ctx, e, action=action)
+    except ValueError as e:
+        emit_error(ctx, e)
 
     if is_json_mode(ctx):
-        emit_success(ctx, {"spec": spec.model_dump(exclude_none=True), "yaml": spec.to_yaml()})
+        emit_success(
+            ctx,
+            {
+                "spec": spec.model_dump(exclude_none=True),
+                "yaml": spec.to_yaml(),
+                "requirements": spec.metadata.get("requirements", []),
+            },
+        )
         return
 
     yaml_str = spec.to_yaml()
@@ -88,8 +108,8 @@ def design(
                 subtitle=f"{spec.provider.upper()} / {spec.region}",
             )
         )
-        if spec.cost_estimate:
-            _print_cost_table(spec)
+        _print_cost_table(spec)
+        _print_requirements(spec)
         if output:
             output.write_text(yaml_str)
             console.print(f"[green]Saved to {output}[/green]")
@@ -97,10 +117,8 @@ def design(
 
     # Default: ASCII diagram + auto-save + next steps
     console.print(render_ascii(spec))
-
-    if not spec.cost_estimate:
-        spec = spec.model_copy(update={"cost_estimate": CostEngine().estimate(spec)})
     _print_cost_table(spec)
+    _print_requirements(spec)
 
     _print_compliance_flags(spec)
 
@@ -125,14 +143,19 @@ def _print_compliance_flags(spec) -> None:
 
 
 def _print_cost_table(spec) -> None:
+    estimate = spec.cost_estimate
+    if estimate is None:
+        console.print("Current cost estimate unavailable.")
+        return
+
     table = Table(title="Cost Estimate", show_footer=True)
     table.add_column("Component", style="cyan")
     table.add_column("Service")
-    table.add_column("Monthly", justify="right", footer=f"${spec.cost_estimate.monthly_total:,.2f}")
+    table.add_column("Monthly", justify="right", footer=f"${estimate.monthly_total:,.2f}")
     table.add_column("Notes", style="dim")
 
     comp_map = {c.id: c for c in spec.components}
-    for item in spec.cost_estimate.breakdown:
+    for item in estimate.breakdown:
         service = comp_map.get(item.component_id, None)
         svc_label = service.service if service else item.service
         table.add_row(
@@ -142,4 +165,22 @@ def _print_cost_table(spec) -> None:
             item.notes,
         )
 
+    console.print(table)
+    console.print(
+        f"Pricing confidence: {estimate.pricing_confidence}. {estimate.pricing_confidence_detail}",
+        markup=False,
+        highlight=False,
+    )
+
+
+def _print_requirements(spec) -> None:
+    requirements = spec.metadata.get("requirements")
+    if not requirements:
+        return
+    table = Table(title="Design Requirements")
+    table.add_column("Requirement")
+    table.add_column("Status")
+    table.add_column("Reason")
+    for item in requirements:
+        table.add_row(item["name"].title(), item["status"], item["reason"])
     console.print(table)

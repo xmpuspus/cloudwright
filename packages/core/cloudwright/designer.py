@@ -6,6 +6,16 @@ import json
 import re
 import time
 
+from cloudwright.cost import VALID_WORKLOAD_PROFILES
+from cloudwright.design_constraints import (
+    HIGH_AVAILABILITY_TARGET,
+    PRICING_TIERS,
+    DesignOptions,
+    assess_design,
+    availability_fraction,
+    design_options,
+    requirements_regressed,
+)
 from cloudwright.llm import get_llm
 from cloudwright.llm.base import BaseLLM
 from cloudwright.logging import get_logger
@@ -46,8 +56,10 @@ class Architect:
         two_stage: bool = True,
         repair: bool = True,
         max_repair_iters: int = 1,
+        *,
+        defer_provider: bool = False,
     ):
-        self.llm = llm or get_llm()
+        self._llm = llm if llm is not None or defer_provider else get_llm()
         # Side-channel for the most recent usage dict produced by design()/modify().
         # The web routers read this to surface model/tokens/cost in API responses
         # without a breaking signature change to design().
@@ -65,44 +77,76 @@ class Architect:
         self.repair = repair
         self.max_repair_iters = max_repair_iters
 
-    def design(self, description: str, constraints: Constraints | None = None) -> ArchSpec:
+    @property
+    def llm(self) -> BaseLLM:
+        if self._llm is None:
+            self._llm = get_llm()
+        return self._llm
+
+    @llm.setter
+    def llm(self, client: BaseLLM) -> None:
+        self._llm = client
+
+    def design(
+        self,
+        description: str,
+        constraints: Constraints | None = None,
+        *,
+        provider: str | None = None,
+        pricing_tier: str = "on_demand",
+        workload_profile: str | None = None,
+    ) -> ArchSpec:
         self.last_usage = {}
-        provider = constraints.regions[0].split("-")[0] if constraints and constraints.regions else None
+        if pricing_tier not in PRICING_TIERS:
+            raise ValueError(f"Unsupported pricing tier: {pricing_tier}.")
+        if workload_profile is not None and workload_profile not in VALID_WORKLOAD_PROFILES:
+            raise ValueError(f"Unsupported workload profile: {workload_profile}.")
+        provider = provider.lower() if provider else None
         template_result = _match_template_for_design(description, provider)
-        if template_result is not None:
+        use_template = template_result is not None and template_result[1] >= 0.7
+        if use_template:
             template, confidence = template_result
-            if confidence >= 0.7:
-                log.info("Template match (confidence=%.2f) — skipping LLM call", confidence)
-                spec = _parse_arch_spec(template, constraints)
-                spec = spec.model_copy(
-                    update={
-                        "metadata": {
-                            **spec.metadata,
-                            "template_confidence": confidence,
-                            "template_name": template.get("name", ""),
-                        }
+            log.info("Template match (confidence=%.2f)", confidence)
+            spec = _parse_arch_spec(template, constraints, workload_profile=workload_profile)
+            spec = spec.model_copy(
+                update={
+                    "metadata": {
+                        **spec.metadata,
+                        "template_confidence": confidence,
+                        "template_name": template.get("name", ""),
                     }
-                )
-                if constraints and constraints.regions:
-                    spec = spec.model_copy(update={"region": constraints.regions[0]})
-                return spec
-
-        if self.two_stage and self._select_system_prompt(description) is DESIGN_SYSTEM:
-            spec = self._design_two_stage(description, constraints)
+                }
+            )
+            if constraints and constraints.regions:
+                spec = spec.model_copy(update={"region": constraints.regions[0]})
         else:
-            spec = self._design_single_shot(description, constraints)
+            generate = (
+                self._design_two_stage
+                if self.two_stage and self._select_system_prompt(description) is DESIGN_SYSTEM
+                else self._design_single_shot
+            )
+            spec = generate(description, constraints, provider=provider, workload_profile=workload_profile)
+            if template_result is not None:
+                spec = spec.model_copy(
+                    update={"metadata": {**spec.metadata, "template_confidence": template_result[1]}}
+                )
 
-        if template_result is not None:
-            _, confidence = template_result
-            spec = spec.model_copy(update={"metadata": {**spec.metadata, "template_confidence": confidence}})
-        if self.repair:
-            spec = self._critique_repair(spec, description, constraints)
+        options = design_options(spec, provider=provider, pricing_tier=pricing_tier, workload_profile=workload_profile)
+        spec = assess_design(spec, options)
+        if self.repair and not use_template:
+            spec = self._critique_repair(spec, description, constraints, options=options)
         return spec
 
-    def _critique_repair(self, spec: ArchSpec, description: str, constraints: Constraints | None) -> ArchSpec:
-        """Run the deterministic critics and, on blocking findings, repair once."""
+    def _critique_repair(
+        self, spec: ArchSpec, description: str, constraints: Constraints | None, *, options: DesignOptions | None = None
+    ) -> ArchSpec:
+        """Run deterministic critics and keep the last design that passed the repair comparison."""
+        from cloudwright.change_review import compare_findings
         from cloudwright.critique import critique
 
+        if options is None:
+            options = design_options(spec)
+            spec = assess_design(spec, options)
         try:
             report = critique(spec)
         except Exception as exc:  # critics must never break design()
@@ -123,13 +167,22 @@ class Architect:
             if repaired is None:
                 break
             try:
+                repaired = assess_design(repaired, options)
                 new_report = critique(repaired)
             except Exception:
                 break
-            if len(new_report.blocking) <= len(report.blocking):
-                spec, report = repaired, new_report
-            else:
-                break  # repair regressed the spec — keep the prior one
+            blocker_regression = any(
+                change.introduced_blocker
+                or (
+                    change.disposition == "worsened"
+                    and change.after is not None
+                    and change.after.severity in ("critical", "high")
+                )
+                for change in compare_findings(report.findings, new_report.findings)
+            )
+            if blocker_regression or requirements_regressed(spec, repaired):
+                break
+            spec, report = repaired, new_report
         meta["repair_iterations"] = iters
         meta["findings_after"] = len(report.findings)
         meta["blocking_after"] = len(report.blocking)
@@ -153,19 +206,26 @@ class Architect:
             start = time.perf_counter()
             text, usage = self.llm.generate_fast([{"role": "user", "content": user}], _REPAIR_SYSTEM, max_tokens=10000)
             data = _extract_json(text)
-            repaired = _parse_arch_spec(data, constraints)
+            data.pop("workload_profile", None)
+            if isinstance(data.get("metadata"), dict):
+                data["metadata"].pop("workload_profile", None)
+            profile = spec.metadata.get("workload_profile")
+            repaired = _parse_arch_spec(
+                data, constraints, workload_profile=profile if isinstance(profile, str) else None
+            )
         except Exception as exc:  # a failed repair is non-fatal
             log.warning("repair pass failed: %s", exc)
             return None
         self.last_usage = {**self.last_usage, "repair_usage": self._enrich_usage(usage, start)}
         return repaired
 
-    def _design_two_stage(self, description: str, constraints: Constraints | None) -> ArchSpec:
+    def _design_two_stage(
+        self, description: str, constraints: Constraints | None, *, provider: str | None, workload_profile: str | None
+    ) -> ArchSpec:
         """Two-stage: free-text reasoning -> strict JSON projection."""
         # Stage 1: free-text architectural reasoning (Sonnet, no JSON schema).
         stage1_system = DESIGN_REASONING_SYSTEM
-        if constraints:
-            stage1_system += _build_constraint_prompt(constraints)
+        stage1_system += _build_constraint_prompt(constraints or Constraints(), provider=provider)
         stage1_messages = [{"role": "user", "content": description}]
 
         stage1_start = time.perf_counter()
@@ -196,13 +256,14 @@ class Architect:
         stage2_enriched = self._enrich_usage(stage2_usage, stage2_start)
 
         self.last_usage = self._merge_two_stage_usage(stage1_enriched, stage2_enriched, reasoning)
-        return _parse_arch_spec(data, constraints)
+        return _parse_arch_spec(data, constraints, workload_profile=workload_profile)
 
-    def _design_single_shot(self, description: str, constraints: Constraints | None) -> ArchSpec:
+    def _design_single_shot(
+        self, description: str, constraints: Constraints | None, *, provider: str | None, workload_profile: str | None
+    ) -> ArchSpec:
         """Legacy single-shot path. Used for IMPORT/MIGRATION/COMPARE prompts and as fallback."""
         system = self._select_system_prompt(description)
-        if constraints:
-            system += _build_constraint_prompt(constraints)
+        system += _build_constraint_prompt(constraints or Constraints(), provider=provider)
 
         max_tokens = 10000
         messages = [{"role": "user", "content": description}]
@@ -224,7 +285,7 @@ class Architect:
             data = _extract_json(text)
 
         self.last_usage = self._enrich_usage(usage, start)
-        return _parse_arch_spec(data, constraints)
+        return _parse_arch_spec(data, constraints, workload_profile=workload_profile)
 
     def _enrich_usage(self, usage: dict, start: float) -> dict:
         if not usage:
@@ -498,12 +559,15 @@ def _match_template_for_design(description: str, provider: str | None) -> tuple[
     return best_match, best_score
 
 
-def _build_constraint_prompt(constraints: Constraints) -> str:
+def _build_constraint_prompt(constraints: Constraints, *, provider: str | None = None) -> str:
     sections: list[str] = []
 
-    if constraints.budget_monthly:
+    if provider:
+        sections.append(f"Cloud provider: {provider}.")
+
+    if constraints.budget_monthly is not None:
         sections.append(
-            f"HARD LIMIT: Total monthly cost MUST NOT exceed ${constraints.budget_monthly:.0f}. "
+            f"HARD LIMIT: Total monthly cost MUST NOT exceed ${constraints.budget_monthly:.2f}. "
             "If a component would push the total over budget, use a smaller instance type or "
             "remove non-essential components."
         )
@@ -519,10 +583,11 @@ def _build_constraint_prompt(constraints: Constraints) -> str:
         region = constraints.regions[0]
         sections.append(f"ALL components must be in region: {region}. Do not use services unavailable in this region.")
 
-    if constraints.availability and constraints.availability > 0.99:
+    target = availability_fraction(constraints.availability) if constraints.availability is not None else None
+    if target is not None and HIGH_AVAILABILITY_TARGET <= target <= 1:
         sections.append(
             "REQUIRED: multi_az=true on all data stores, auto_scaling on compute, load balancer "
-            f"(target availability: {constraints.availability * 100:.2f}%)"
+            f"(target availability: {target * 100:.2f}%)"
         )
 
     if constraints.latency_ms:

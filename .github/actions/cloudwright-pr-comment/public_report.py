@@ -9,6 +9,7 @@ from collections import Counter
 DEFAULT_MARKER = "<!-- cloudwright-pr-comment -->"
 MARKER_RE = re.compile(r"<!-- [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,80} -->")
 SAFE_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_./-]{0,100}")
+SAFE_PATH = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*")
 SAFE_RULE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9 :_./-]{0,105}")
 SAFE_HASH = re.compile(r"[a-f0-9]{64}")
 SAFE_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -40,6 +41,12 @@ def list_or_empty(value):
 
 def safe_id(value):
     return value if isinstance(value, str) and SAFE_ID.fullmatch(value) else None
+
+
+def public_path(value: str) -> str | None:
+    if len(value) <= 160 and SAFE_PATH.fullmatch(value) and not {".", ".."}.intersection(value.split("/")):
+        return value
+    return None
 
 
 def money(value):

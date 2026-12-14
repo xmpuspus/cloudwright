@@ -17,6 +17,7 @@ from public_report import (
     money,
     object_or_empty,
     project_review,
+    public_path,
     render,
     safe_id,
 )
@@ -300,7 +301,7 @@ def _inputs(report, scratch, opts):
     path = _path(opts.get("CW_SPEC", ""))
     old_path = next((old for old, new in renames.items() if new == path), path)
     new_path = renames.get(path, path)
-    report["head_spec"] = safe_id(new_path)
+    report["head_spec"] = public_path(new_path)
     report["head_from_workspace"] = not pr
     if pr:
         head_blob = _blob(head, new_path)

@@ -17,8 +17,8 @@ FIXTURES = Path(os.environ.get("CLOUDWRIGHT_CHECK_FIXTURES", ACTIONS.parents[1] 
 ADAPTERS = ("cloudwright", "cloudwright-pr-comment")
 
 
-def _candidate_pair(flow, *, json_spec=False):
-    path = "spec.json" if json_spec else "spec.yaml"
+def _candidate_pair(flow, *, json_spec=False, directory=""):
+    path = directory + ("spec.json" if json_spec else "spec.yaml")
     for fixture, count in (("base", 2), ("head-saved", 4)):
         spec = (FIXTURES / f"{fixture}.yaml").read_text()
         if json_spec:
@@ -124,7 +124,7 @@ def test_candidate_compares_and_enforces_selected_head_validation(tmp_path):
 
 def test_trusted_publisher_accepts_a_real_candidate_artifact(tmp_path):
     flow = ActionHarness(tmp_path, live=True)
-    _candidate_pair(flow, json_spec=True)
+    _candidate_pair(flow, json_spec=True, directory=".cloudwright/")
     _, report, _ = flow.collect("cloudwright-pr-comment", GITHUB_RUN_ID="987", GITHUB_RUN_ATTEMPT="2")
     module_spec = importlib.util.spec_from_file_location(
         "publisher", ACTIONS / "cloudwright-pr-comment" / "publish_trusted.py"
@@ -133,5 +133,6 @@ def test_trusted_publisher_accepts_a_real_candidate_artifact(tmp_path):
     module_spec.loader.exec_module(publisher)
     body = publisher.render(report, "test-owner/test-repo", 987, (report["base_sha"], report["head_sha"]))
     assert "USD 575.59 → USD 715.75 (change USD +140.16)" in body
+    assert "`.cloudwright/spec.json`" in body
     assert "`web.config.count` updated" in body and "Introduced blockers: 0" in body
     assert report["source_run_id"] == 987 and report["source_run_attempt"] == 2

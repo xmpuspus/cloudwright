@@ -25,6 +25,7 @@ MAX_JSON = 256 * 1024
 SHA = re.compile(r"[0-9a-f]{40}")
 REPO = re.compile(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+")
 IDENTIFIER = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.:/ -]{0,100}")
+SPEC_PATH = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*")
 ASSOCIATIONS = {"MEMBER", "OWNER", "COLLABORATOR"}
 FIELDS = {"config.count", "config.multi_az", "config.backup", "config.encryption", "tier", "port"}
 DECISIONS = {"advisory", "satisfied", "violated", "missing-evidence"}
@@ -229,8 +230,16 @@ def render(report, repository, run_id, pair):
     require(type(outcome) is int and 0 <= outcome <= 2, "Unexpected review outcome.")
     base, head = pair
     lines = [MARKER, "## Cloudwright architecture review", "", f"- Base commit `{base}`", f"- Head commit `{head}`"]
-    if report.get("head_spec") is not None:
-        lines.append(f"- Architecture spec: `{identifier(report['head_spec'])}`")
+    spec_path = report.get("head_spec")
+    if spec_path is not None:
+        require(
+            isinstance(spec_path, str)
+            and len(spec_path) <= 160
+            and SPEC_PATH.fullmatch(spec_path)
+            and not {".", ".."}.intersection(spec_path.split("/")),
+            "Unexpected architecture spec path.",
+        )
+        lines.append(f"- Architecture spec: `{spec_path}`")
     if report.get("terraform_changes"):
         lines.append(
             f"- Terraform-related paths changed: {count(report['terraform_changes'])}. Preview evidence unavailable."
@@ -242,9 +251,17 @@ def render(report, repository, run_id, pair):
         result = dictionary(result)
         cost = dictionary(result.get("cost"))
         currency = cost.get("currency")
-        baseline = price(dictionary(cost.get("base")).get("monthly_total"), currency)
-        proposal = price(dictionary(cost.get("head")).get("monthly_total"), currency)
-        delta = price(cost.get("delta_monthly"), currency, delta=True)
+        base_total = dictionary(cost.get("base")).get("monthly_total")
+        head_total = dictionary(cost.get("head")).get("monthly_total")
+        delta_total = cost.get("delta_monthly")
+        baseline = price(base_total, currency)
+        proposal = price(head_total, currency)
+        delta = price(delta_total, currency, delta=True)
+        if delta_total is not None:
+            require(
+                base_total is not None and head_total is not None and delta_total == round(head_total - base_total, 2),
+                "Published price change does not match the paired estimates.",
+            )
         lines.extend(("", "### Monthly estimates", "", f"{baseline} → {proposal} (change {delta})"))
         lines.extend(("", f"### Architecture changes ({count(result.get('change_count'))})", ""))
         for row in list_of(result.get("changes"), 30):

@@ -133,6 +133,7 @@ def _run_inventory_drift(
     from cloudwright.importer.inventory import DatedInventory
     from cloudwright.importer.terraform_state import TerraformStateImporter
     from cloudwright.inventory_drift import compare_inventory
+    from cloudwright.remediation import preview_inventory_remediation
     from cloudwright.spec import ArchSpec
 
     approved = ArchSpec.from_file(Path(spec_file))
@@ -151,15 +152,7 @@ def _run_inventory_drift(
         observed_at=when,
         max_age=timedelta(hours=max_age_hours) if max_age_hours is not None else None,
     )
-    preview = None
-    if remediate:
-        preview = {
-            "mode": "preview",
-            "status": "ready" if report.complete else "incomplete-evidence",
-            "resources_with_verified_drift": [
-                row.identity for row in report.resources if row.status in {"changed", "missing", "extra"}
-            ],
-        }
+    preview = preview_inventory_remediation(report) if remediate else None
     if is_json_mode(ctx):
         emit_success(
             ctx, {"drift": report.model_dump(mode="json") | {"complete": report.complete}, "remediation": preview}

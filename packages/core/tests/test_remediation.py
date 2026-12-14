@@ -7,8 +7,31 @@ binary-absent branch directly.
 
 from __future__ import annotations
 
-from cloudwright.remediation import remediate
+from pathlib import Path
+
+from cloudwright.importer.inventory import DatedInventory
+from cloudwright.inventory_drift import compare_inventory
+from cloudwright.remediation import preview_inventory_remediation, remediate
 from cloudwright.spec import ArchSpec, Component, Connection
+
+
+def test_inventory_remediation_preview_retains_incomplete_coverage(monkeypatch):
+    def unexpected_plan(*args, **kwargs):
+        raise AssertionError("Inventory preview must not invoke Terraform")
+
+    monkeypatch.setattr("cloudwright.planner.plan_terraform", unexpected_plan)
+    fixture = Path(__file__).parent / "fixtures" / "dated-inventory.json"
+    inventory = DatedInventory.model_validate_json(fixture.read_bytes())
+    changed = compare_inventory(inventory, observed_at=inventory.snapshots[1].at)
+    preview = preview_inventory_remediation(changed)
+    assert preview["mode"] == "preview" and preview["status"] == "incomplete-evidence"
+    assert set(preview["resources_with_verified_drift"]) == {"db-01", "frontend-01", "extra-01"}
+    restored = compare_inventory(inventory, observed_at=inventory.snapshots[-1].at)
+    assert preview_inventory_remediation(restored) == {
+        "mode": "preview",
+        "status": "ready",
+        "resources_with_verified_drift": [],
+    }
 
 
 def _small_spec() -> ArchSpec:

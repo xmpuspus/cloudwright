@@ -17,8 +17,10 @@ def test_calm_import_tool_returns_recoverable_original_and_selection(register_to
         mapping=json.loads((FIXTURES / "sku-map.json").read_bytes()),
         node_ids=["attendees", "attendees-store"],
     )
-    assert "error" not in result
-    assert base64.b64decode(result["original_base64"]) == original
-    assert len(result["spec"]["components"]) == 2
-    assert len(result["report"]["nodes"]) == 5
-    assert [node["status"] for node in result["report"]["nodes"]].count("excluded") == 3
+    assert not result.isError
+    body = result.structuredContent
+    assert json.loads(result.content[0].text) == body
+    assert base64.b64decode(body["original_base64"]) == original
+    assert len(body["spec"]["components"]) == 2
+    assert len(body["report"]["nodes"]) == 5
+    assert [node["status"] for node in body["report"]["nodes"]].count("excluded") == 3

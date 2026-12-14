@@ -235,13 +235,15 @@ def _digest(value):
 
 
 def _plan_lines(plan, changed_count, head):
+    if plan is None:
+        return (
+            [f"- Terraform-related paths changed: {count(changed_count)}. Preview evidence unavailable."]
+            if changed_count
+            else []
+        )
     lines = []
     if changed_count:
         lines.append(f"- Terraform-related paths changed: {count(changed_count)}.")
-    if plan is None:
-        if lines:
-            lines.append("- Terraform plan evidence unavailable.")
-        return lines
     plan = dictionary(plan)
     status, preview = plan.get("status"), plan.get("preview_status")
     require(status in PLAN_STATES and preview in CHECK_STATES, "Unexpected Terraform coverage state.")
@@ -260,7 +262,7 @@ def _plan_lines(plan, changed_count, head):
         lines.append(f"- Terraform plan source: `{source}`.")
     if digest is not None:
         lines.append(f"- Terraform plan digest: `{_digest(digest)}`.")
-    if preview == "passed":
+    if status == "complete" or preview == "passed":
         require(
             status == "complete"
             and source == head
@@ -269,8 +271,9 @@ def _plan_lines(plan, changed_count, head):
             and counts is not None
             and plan.get("revision_status") == "matched"
             and plan.get("producer") == "terraform",
-            "Passing preview evidence does not match the reviewed head.",
+            "Complete or passing preview evidence does not match the reviewed head.",
         )
+        require(count(plan.get("unsupported_actions")) == 0, "Complete Terraform coverage has unsupported actions.")
     if counts is not None:
         counts = dictionary(counts)
         counts_text = ", ".join(f"{count(counts.get(action))} {action}" for action in PLAN_COUNT_FIELDS)
@@ -305,6 +308,7 @@ def _calm_lines(report):
         relationship = identifier(row.get("relationship"))
         expected, actual = (list_of(row.get(side), 2) for side in ("expected", "actual"))
         require(len(expected) == len(actual) == 2, "Unexpected CALM relationship endpoints.")
+        require(pattern == "failed" and expected != actual, "CALM endpoint mismatch contradicts the pattern result.")
         expected_route, actual_route = (" → ".join(map(identifier, endpoints)) for endpoints in (expected, actual))
         lines.append(f"- `{relationship}` expects `{expected_route}`. Actual `{actual_route}`.")
     return lines
@@ -328,7 +332,8 @@ def render(report, repository, run_id, pair):
             "Unexpected architecture spec path.",
         )
         lines.append(f"- Architecture spec: `{spec_path}`")
-    lines.extend(_plan_lines(report.get("terraform_plan"), report.get("terraform_changes"), head))
+    plan = report.get("terraform_plan")
+    lines.extend(_plan_lines(plan, report.get("terraform_changes"), head))
     lines.extend(_calm_lines(report))
     result = report.get("review")
     if result is None:
@@ -379,12 +384,18 @@ def render(report, repository, run_id, pair):
         lines.append(f"- Policy verdict: `{decision}`")
         for check in list_of(result.get("checks"), 25):
             check = dictionary(check)
-            check_status = check.get("status")
+            name, check_status = identifier(check.get("name")), check.get("status")
             require(
                 check_status in ("passed", "failed", "partial", "unavailable", "skipped"),
                 "Unexpected review check status.",
             )
-            lines.append(f"- `{identifier(check.get('name'))}`: `{check_status}`")
+            # Terraform and CALM results come from the validated evidence above.
+            # Preserve the old skipped rows for reviews without that evidence.
+            if name in ("comparison", "pricing", "findings", "compliance") or (
+                check_status == "skipped"
+                and ((name == "preview" and plan is None) or (name == "pattern" and report.get("calm") is None))
+            ):
+                lines.append(f"- `{name}`: `{check_status}`")
     label = ("completed", "required check failed", "execution failed")[outcome]
     lines.extend(
         (

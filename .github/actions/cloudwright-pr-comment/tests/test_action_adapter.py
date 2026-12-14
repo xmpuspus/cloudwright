@@ -257,9 +257,10 @@ def test_terraform_change_is_visible_without_preview_evidence(tmp_path, action):
     head = flow.commit("Terraform-only change")
     outputs, report, markdown = flow.collect(action, CW_BASE_SHA=base, CW_HEAD_SHA=head)
     assert report["terraform_changes"] == 1 and "Terraform plan evidence unavailable" in markdown
+    assert report["review"] is None and report["scope"] == "Terraform plan review"
     assert flow.gate(action, outputs).returncode == 0
     outputs, report, _ = flow.collect(action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_REQUIRE="preview")
-    assert report["review"]["checks"][0]["status"] == "skipped"
+    assert report["terraform_plan"]["preview_status"] == "skipped"
     assert flow.gate(action, outputs).returncode == 1
 
 

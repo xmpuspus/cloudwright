@@ -29,6 +29,12 @@ CHECK_REASONS = {
     "No pattern evidence was supplied.": "missing_evidence",
     "Comparable priced totals are unavailable.": "pricing_unavailable",
 }
+PLAN_STATES = {"complete", "partial", "missing", "stale", "invalid", "unsupported"}
+CHECK_STATES = {"passed", "failed", "partial", "unavailable", "skipped"}
+CALM_STATES = CHECK_STATES | {"error"}
+PLAN_COUNT_FIELDS = ("create", "update", "delete", "replace", "read", "move")
+PRODUCER_VERSION = re.compile(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:[-+][a-zA-Z0-9.+-]{1,40})?")
+GIT_REVISION = re.compile(r"[a-f0-9]{40}|[a-f0-9]{64}")
 
 
 def object_or_empty(value):
@@ -135,6 +141,71 @@ def _check(entry):
     }
 
 
+def project_plan(review):
+    plan = object_or_empty(review.get("terraform_plan"))
+    if not plan:
+        return None
+    status = plan.get("status")
+    preview = next(
+        (
+            row.get("status")
+            for row in map(object_or_empty, list_or_empty(review.get("checks")))
+            if row.get("name") == "preview"
+        ),
+        None,
+    )
+    if status not in PLAN_STATES or preview not in CHECK_STATES:
+        raise ValueError("Invalid Terraform plan coverage result.")
+    counts = plan.get("counts")
+    sizing = {field: plan.get(field) for field in ("examined_resources", "unsupported_actions")}
+    if any(type(number) is not int or not 0 <= number <= 10**6 for number in sizing.values()):
+        raise ValueError("Invalid Terraform coverage counts.")
+    if counts is not None and (
+        not isinstance(counts, dict)
+        or any(type(counts.get(key)) is not int or not 0 <= counts[key] <= 10**6 for key in PLAN_COUNT_FIELDS)
+    ):
+        raise ValueError("Invalid Terraform plan action counts.")
+    source = plan.get("source_revision")
+    version = plan.get("producer_version")
+    revision_status = plan.get("revision_status")
+    return {
+        "status": status,
+        "preview_status": preview,
+        "source_revision": source if isinstance(source, str) and GIT_REVISION.fullmatch(source) else None,
+        "digest": _hash(plan.get("digest")),
+        "producer": "terraform" if plan.get("producer") == "terraform" else None,
+        "producer_version": version if isinstance(version, str) and PRODUCER_VERSION.fullmatch(version) else None,
+        "revision_status": revision_status if revision_status in ("matched", "mismatch", "unverified") else None,
+        "counts": {key: counts[key] for key in PLAN_COUNT_FIELDS} if counts is not None else None,
+        **sizing,
+    }
+
+
+def project_calm(review):
+    calm = object_or_empty(review.get("calm"))
+    if not calm:
+        return None
+    schema, pattern = (object_or_empty(calm.get(key)) for key in ("schema", "pattern"))
+    if schema.get("state") not in CALM_STATES or pattern.get("state") not in CALM_STATES:
+        raise ValueError("Invalid CALM review evidence.")
+    diagnostics = []
+    for row in map(object_or_empty, list_or_empty(pattern.get("diagnostics"))[:8]):
+        if row.get("code") != "relationship_endpoints_changed":
+            continue
+        subject = safe_id(row.get("subject"))
+        expected, actual = (list_or_empty(row.get(key)) for key in ("expected", "actual"))
+        if subject and len(expected) == len(actual) == 2 and all(safe_id(item) for item in (*expected, *actual)):
+            diagnostics.append({"relationship": subject, "expected": expected, "actual": actual})
+    return {
+        "schema": schema["state"],
+        "pattern": pattern["state"],
+        "schema_digest": _hash(calm.get("schema_digest")),
+        "pattern_digest": _hash(calm.get("pattern_digest")),
+        "validator_version": safe_id(calm.get("validator_version")),
+        "diagnostics": diagnostics,
+    }
+
+
 def project_review(review: dict) -> dict:
     """Include only allowlisted values. Free-text diagnostics stay on the runner."""
     cost = object_or_empty(review.get("cost"))
@@ -196,7 +267,42 @@ def render(report: dict, marker: str) -> str:
     if report["head_spec"]:
         lines.append(f"- Architecture spec: `{report['head_spec']}`")
     if changes:
-        lines.append(f"- Terraform-related paths changed: {changes}. Terraform plan evidence unavailable.")
+        lines.append(f"- Terraform-related paths changed: {changes}.")
+    plan = report.get("terraform_plan")
+    if plan:
+        lines.append(f"- Terraform plan coverage: `{plan['status']}`. Preview check: `{plan['preview_status']}`.")
+        if plan["status"] == "missing":
+            lines.append("- Terraform plan evidence unavailable.")
+        elif plan["counts"] is not None:
+            lines.append(
+                f"- Examined resources: {plan['examined_resources']}. Unsupported actions: {plan['unsupported_actions']}."
+            )
+        for field, label in (
+            ("producer_version", "Terraform producer version"),
+            ("source_revision", "Terraform plan source"),
+            ("digest", "Terraform plan digest"),
+        ):
+            if plan[field]:
+                lines.append(f"- {label}: `{plan[field]}`.")
+        if plan["counts"] is not None:
+            lines.append(
+                "- Planned actions: " + ", ".join(f"{count} {action}" for action, count in plan["counts"].items()) + "."
+            )
+    elif changes:
+        lines.append("- Terraform plan evidence unavailable.")
+    calm = report.get("calm")
+    if calm:
+        lines.append(f"- CALM schema: `{calm['schema']}`. Approved CALM pattern: `{calm['pattern']}`.")
+        for field, label in (
+            ("schema_digest", "CALM schema digest"),
+            ("pattern_digest", "CALM pattern digest"),
+            ("validator_version", "CALM validator version"),
+        ):
+            if calm.get(field):
+                lines.append(f"- {label}: `{calm[field]}`.")
+        for row in calm["diagnostics"]:
+            expected, actual = (" → ".join(row[side]) for side in ("expected", "actual"))
+            lines.append(f"- `{row['relationship']}` expects `{expected}`. Actual `{actual}`.")
     if report.get("policy"):
         policy = report["policy"]
         lines.append(f"- Custom policy evaluated from the {policy['source']} revision.")

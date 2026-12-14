@@ -16,6 +16,8 @@ from public_report import (
     MARKER_RE,
     money,
     object_or_empty,
+    project_calm,
+    project_plan,
     project_review,
     public_path,
     render,
@@ -25,7 +27,7 @@ from public_report import (
 SHA = re.compile(r"[0-9a-f]{40}")
 REPOSITORY = re.compile(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+")
 KNOWN_CHECKS = {"validate", "cost", "score", "analyze", "lint", "diff", "policy"}
-POLICY_REQUIREMENTS = {"no-introduced-blockers", "preview"}
+POLICY_REQUIREMENTS = {"no-introduced-blockers", "preview", "calm-pattern"}
 LIMIT = 2_000_000
 
 
@@ -100,21 +102,21 @@ def _changed_paths(base, head):
     return renames, set(paths)
 
 
-def _read_local_spec(path, *, missing_ok=False):
+def _read_local_input(path, *, missing_ok=False, limit=LIMIT):
     try:
         descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
         if missing_ok:
             return None
-        raise ReviewError("The local architecture input is missing.") from None
+        raise ReviewError("The local review input is missing.") from None
     except OSError:
-        raise ReviewError("The local architecture input could not be opened safely.") from None
+        raise ReviewError("The local review input could not be opened safely.") from None
     with os.fdopen(descriptor, "rb") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise ReviewError("The local architecture input must be a regular file.")
-        content = stream.read(LIMIT + 1)
-    if len(content) > LIMIT:
-        raise ReviewError("The local architecture input exceeds the 2 MB limit.")
+            raise ReviewError("The local review input must be a regular file.")
+        content = stream.read(limit + 1)
+    if len(content) > limit:
+        raise ReviewError("A local review input exceeded its size limit.")
     return content
 
 
@@ -295,7 +297,10 @@ def _inputs(report, scratch, opts):
     report.update(base_sha=base, head_sha=head)
     renames, paths = _changed_paths(base, head) if base else ({}, set())
     report["terraform_changes"] = sum(
-        path.endswith((".tf", ".tf.json", ".tfstate", ".tfstate.backup")) for path in paths
+        path.endswith(
+            (".tf", ".tf.json", ".tfstate", ".tfstate.backup", ".tfvars", ".tfvars.json", ".terraform.lock.hcl")
+        )
+        for path in paths
     )
 
     path = _path(opts.get("CW_SPEC", ""))
@@ -310,12 +315,13 @@ def _inputs(report, scratch, opts):
         current = workspace / new_path
         if not current.resolve().is_relative_to(workspace):
             raise ReviewError("The generated architecture input must stay inside the workspace.")
-        head_blob = _read_local_spec(current, missing_ok=True)
+        head_blob = _read_local_input(current, missing_ok=True)
     base_blob = _blob(base, old_path) if base else None
     if not pr and opts.get("CW_OLD_SPEC"):
         old_path = opts["CW_OLD_SPEC"]
-        base_blob = _read_local_spec(Path(old_path))
+        base_blob = _read_local_input(Path(old_path))
         report["manual_baseline"] = True
+    report["architecture_changed"] = old_path != new_path or base_blob != head_blob
     before = _materialize_spec(scratch, "before", old_path, base_blob)
     after = _materialize_spec(scratch, "after", new_path, head_blob)
     if old_path != new_path and not report.get("manual_baseline"):
@@ -331,6 +337,71 @@ def _inputs(report, scratch, opts):
         if base_policy is not None:
             selected.write_bytes(base_policy)
     return before, after, scratch / "policy.yaml"
+
+
+def _plan_flags(scratch, opts):
+    if not (opts.get("CW_TERRAFORM_PLAN") or opts.get("CW_TERRAFORM_PLAN_METADATA")):
+        return []
+    from cloudwright.terraform_plan import MAX_METADATA_BYTES, MAX_PLAN_BYTES
+
+    workspace = Path(opts.get("GITHUB_WORKSPACE") or Path.cwd()).resolve()
+    roots = [workspace]
+    if opts.get("RUNNER_TEMP"):
+        roots.append(Path(opts["RUNNER_TEMP"]).resolve())
+    flags = []
+    for flag, key, limit in (
+        ("--terraform-plan", "CW_TERRAFORM_PLAN", MAX_PLAN_BYTES),
+        ("--terraform-plan-metadata", "CW_TERRAFORM_PLAN_METADATA", MAX_METADATA_BYTES),
+    ):
+        if opts.get(key):
+            supplied = workspace / opts[key]
+            if not any(supplied.resolve().is_relative_to(root) for root in roots):
+                raise ReviewError("Saved plan inputs must stay inside the workspace or runner temporary directory.")
+            private_path = scratch / (key.lower() + ".json")
+            private_path.write_bytes(_read_local_input(supplied, limit=limit))
+            flags.extend((flag, str(private_path)))
+    return flags
+
+
+def _calm_flags(report, scratch, opts):
+    pattern = opts.get("CW_CALM_PATTERN_PATH", "")
+    digest = opts.get("CW_CALM_SHA256", "")
+    mapping = opts.get("CW_CALM_MAP_PATH", "")
+    enabled = bool(pattern or digest or mapping or opts.get("CW_CALM") == "true")
+    if bool(pattern) != bool(digest) or (digest and not re.fullmatch(r"[a-f0-9]{64}", digest)):
+        raise ReviewError("Supply the approved CALM pattern path and independently pinned SHA-256 together.")
+    if not enabled:
+        return []
+    flags = ["--calm"]
+    for flag, supplied in (("--calm-pattern", pattern), ("--calm-map", mapping)):
+        if supplied:
+            path = _path(supplied)
+            source = report.get("base_sha")
+            content = _blob(source, path) if source else None
+            if content is None:
+                report["diagnostics"].append("Approved CALM inputs were unavailable at the baseline.")
+                # An explicitly selected missing pattern must never use fallback host inputs.
+                return None
+            private_path = scratch / (flag[2:] + ".json")
+            private_path.write_bytes(content)
+            flags.extend((flag, str(private_path)))
+    if digest:
+        flags.extend(("--calm-sha256", digest))
+    return flags
+
+
+def _plan_assessment(report, flags):
+    data, decision = _invoke("check", "--terraform-only", "--head-sha", report["head_sha"], *flags, allowed=(0, 1, 2))
+    review = object_or_empty(data.get("review"))
+    if review.get("head_sha") != report["head_sha"]:
+        raise ReviewError("The Terraform review did not attest to the requested head revision.")
+    try:
+        report["terraform_plan"] = project_plan(review)
+    except ValueError as exc:
+        raise ReviewError(str(exc)) from None
+    if report["terraform_plan"] is None:
+        raise ReviewError("The Terraform plan review did not return coverage.")
+    return decision
 
 
 def assess(scratch: Path, opts: dict[str, str]) -> tuple[dict, int]:
@@ -352,8 +423,20 @@ def assess(scratch: Path, opts: dict[str, str]) -> tuple[dict, int]:
         if fail_on not in ("error", "warning", "none") or (workload and not safe_id(workload)):
             raise ReviewError("The single-spec severity or workload option was invalid.")
         base, head, policy_file = _inputs(report, scratch, opts)
+        plan_flags = _plan_flags(scratch, opts)
+        calm_flags = _calm_flags(report, scratch, opts)
+        missing_policy = calm_flags is None
+        selected_requirements = [name for name in requirements if not (missing_policy and name == "calm-pattern")]
+        required_flags = [arg for name in selected_requirements for arg in ("--require", name)]
+        terraform_only = bool(report["terraform_changes"]) and not report["architecture_changed"]
         decision = 0
-        if not base or not head:
+        if (terraform_only and not (base and head and (calm_flags or "calm-pattern" in requirements))) or (
+            (not base or not head) and plan_flags
+        ):
+            report["scope"] = "Terraform plan review"
+            report["head_spec"] = None
+            decision = _plan_assessment(report, [*plan_flags, *required_flags])
+        elif not base or not head:
             report["scope"] = "single head architecture" if head else "architecture spec unavailable at head"
             if base is None and head is None:
                 report["diagnostics"].append("The architecture spec is absent from both comparison revisions.")
@@ -367,7 +450,17 @@ def assess(scratch: Path, opts: dict[str, str]) -> tuple[dict, int]:
                 decision = 1
         else:
             flags = [arg for framework in frameworks for arg in ("--compliance", framework)]
-            flags.extend(arg for requirement in requirements for arg in ("--require", requirement))
+            separate_plan = report["head_from_workspace"] and bool(plan_flags)
+            if separate_plan:
+                # The workspace ArchSpec may have been generated after checkout.
+                plan_policy = ["--require", "preview"] if "preview" in requirements else []
+                plan_decision = _plan_assessment(report, [*plan_flags, *plan_policy])
+                flags.extend(arg for name in selected_requirements if name != "preview" for arg in ("--require", name))
+            else:
+                plan_decision = 0
+                flags.extend(required_flags)
+                flags.extend(plan_flags)
+            flags.extend(calm_flags or [])
             if not report["head_from_workspace"]:
                 flags.extend(("--head-sha", report["head_sha"]))
             if report["base_sha"] and not report.get("manual_baseline"):
@@ -386,10 +479,20 @@ def assess(scratch: Path, opts: dict[str, str]) -> tuple[dict, int]:
                     raise ReviewError(f"The candidate review did not attest to the requested {revision} revision.")
             try:
                 report["review"] = project_review(review)
+                if not separate_plan:
+                    report["terraform_plan"] = project_plan(review)
+                report["calm"] = project_calm(review)
             except ValueError as exc:
                 raise ReviewError(str(exc)) from None
             report["scope"] = "paired architecture spec review"
-        if report["terraform_changes"]:
+            decision = max(decision, plan_decision)
+        if missing_policy:
+            report["calm"] = {"schema": "skipped", "pattern": "unavailable", "diagnostics": []}
+            if "calm-pattern" in requirements:
+                decision = max(decision, 1)
+                if report["review"] is not None and report["review"]["decision"] != "violated":
+                    report["review"]["decision"] = "missing-evidence"
+        if report["terraform_changes"] and not report.get("terraform_plan"):
             report["diagnostics"].append("Terraform coverage is unavailable. This workflow did not inspect a plan.")
         decision = max(
             decision,
@@ -402,8 +505,10 @@ def assess(scratch: Path, opts: dict[str, str]) -> tuple[dict, int]:
                 fail_on,
             ),
         )
-    except ReviewError as exc:
-        report["diagnostics"].append(str(exc))
+    except (OSError, ValueError) as exc:
+        report["diagnostics"].append(
+            str(exc) if isinstance(exc, ReviewError) else "Local review evidence could not be processed."
+        )
         decision = 2
     report["cost_delta_monthly"] = report["review"]["cost"]["delta_monthly"] if report["review"] else None
     report["outcome"] = ("completed", "required check failed", "execution failed")[decision]

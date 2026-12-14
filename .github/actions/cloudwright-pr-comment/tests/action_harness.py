@@ -173,6 +173,15 @@ assert sys.argv[1] == "--json"
 with Path(os.environ["TEST_CLI_CALLS"]).open("a") as log:
     log.write(json.dumps([sys.argv[1], command, *args]) + "\n")
 if command == "check":
+    if "--terraform-only" in args:
+        head = args[args.index("--head-sha") + 1]
+        print(json.dumps({"data": {"review": {
+            "head_sha": head,
+            "terraform_plan": {"status": "missing", "revision_status": "unverified", "examined_resources": 0,
+                               "unsupported_actions": 0},
+            "checks": [{"name": "preview", "status": "skipped"}],
+        }}}))
+        sys.exit(1 if "--require" in args else 0)
     left, right = [Path(path).read_text().strip().split()[1] for path in args[:2]]
     if os.environ.get("TEST_MODE") == "malformed":
         print("non-JSON CANARY_DO_NOT_RENDER")

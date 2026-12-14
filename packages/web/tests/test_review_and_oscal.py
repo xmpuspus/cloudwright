@@ -179,11 +179,13 @@ def test_paired_pricing_failure_keeps_review_evidence_and_refuses_policy(client,
         raise RuntimeError("price unavailable")
 
     monkeypatch.setattr(CostEngine, "estimate", unavailable)
+    proposed = _sample_spec()
+    proposed["components"][0]["config"]["count"] = 4
     response = client.post(
         "/api/review/change",
         json={
             "base": _sample_spec(),
-            "head": _sample_spec(),
+            "head": proposed,
             "requirements": ["no-introduced-blockers"],
         },
     )
@@ -191,3 +193,5 @@ def test_paired_pricing_failure_keeps_review_evidence_and_refuses_policy(client,
     report = response.json()["review"]
     assert report["decision"] == "missing-evidence"
     assert report["cost"]["delta_monthly"] is None
+    assert report["changes"][0]["path"] == ["web", "config", "count"]
+    assert report["changes"][0]["after"] == 4

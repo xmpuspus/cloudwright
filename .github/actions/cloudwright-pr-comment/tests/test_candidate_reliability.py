@@ -1,0 +1,138 @@
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+
+import pytest
+import yaml
+from action_harness import ACTIONS, ActionHarness
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("CLOUDWRIGHT_CHECK_CANDIDATE") != "1",
+    reason="run against the installed candidate using CLOUDWRIGHT_CHECK_CANDIDATE=1",
+)
+FIXTURES = Path(os.environ.get("CLOUDWRIGHT_CHECK_FIXTURES", ACTIONS.parents[1] / "examples/change-review"))
+ADAPTERS = ("cloudwright", "cloudwright-pr-comment")
+
+
+def _candidate_pair(flow, *, json_spec=False, directory=""):
+    path = directory + ("spec.json" if json_spec else "spec.yaml")
+    for fixture, count in (("base", 2), ("head-saved", 4)):
+        spec = (FIXTURES / f"{fixture}.yaml").read_text()
+        if json_spec:
+            literal = f'"count": {count}'
+            spec = json.dumps(yaml.safe_load(spec))
+            assert literal in spec
+            spec = spec.replace(literal, f"{literal}e0")
+        flow.put(path, spec)
+        flow.env[f"CW_{'BASE' if fixture == 'base' else 'HEAD'}_SHA"] = flow.commit(fixture)
+    flow.env["CW_SPEC"] = path
+
+
+def _candidate_fault(tmp_path, flow, source):
+    fault = tmp_path / "fault"
+    fault.mkdir()
+    (fault / "sitecustomize.py").write_text(source)
+    flow.env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(fault), flow.env.get("PYTHONPATH"))))
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+def test_candidate_keeps_json_numbers_numeric(tmp_path, action):
+    flow = ActionHarness(tmp_path, live=True)
+    _candidate_pair(flow, json_spec=True)
+    outputs, report, _ = flow.collect(action)
+    assert report["head_spec"] == "spec.json"
+    assert report["review"]["change_count"] == 1
+    assert report["review"]["cost"]["delta_monthly"] == pytest.approx(140.16)
+    assert flow.gate(action, outputs).returncode == 0
+
+
+def test_dispatch_assesses_an_uncommitted_generated_spec(tmp_path):
+    flow = ActionHarness(tmp_path, live=True)
+    commit = flow.commit("Checkout before generated architecture")
+    spec = yaml.safe_load((FIXTURES / "with-controls.yaml").read_text())
+    flow.put("generated.json", json.dumps(spec))
+    action = "cloudwright"
+    outputs, report, body = flow.collect(
+        action,
+        CW_EVENT="workflow_dispatch",
+        CW_SPEC="generated.json",
+        CW_CHECKS="validate,cost,lint",
+        CW_FAIL_ON="none",
+        CW_CAN_COMMENT="false",
+    )
+    assert report["scope"] == "single head architecture" and report["head_from_workspace"] is True
+    assert f"Workspace commit `{commit}`" in body
+    assert "Head-only validation:" in body and "Head-only monthly estimate:" in body and "Head lint:" in body
+    assert not flow.git("ls-files", "generated.json")
+    assert flow.gate(action, outputs).returncode == 0
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+def test_candidate_preserves_redacted_review_when_pricing_fails(tmp_path, action):
+    flow = ActionHarness(tmp_path, live=True)
+    _candidate_pair(flow)
+    _candidate_fault(
+        tmp_path,
+        flow,
+        """
+from cloudwright.cost import CostEngine
+def fail(*args, **kwargs):
+    raise RuntimeError('PRIVATE_PRICING_DIAGNOSTIC')
+CostEngine.estimate = fail
+""",
+    )
+    outputs, report, body = flow.collect(action)
+    assert report["review"]["cost"]["base"]["status"] == "failed"
+    assert report["review"]["cost"]["head"]["status"] == "failed"
+    assert "web.config.count" in body and "Head pricing failed" in body
+    assert "PRIVATE_PRICING_DIAGNOSTIC" not in json.dumps(report)
+    assert flow.gate(action, outputs).returncode == 2
+
+
+def test_candidate_missing_selected_validator_fails_required_policy(tmp_path):
+    flow = ActionHarness(tmp_path, live=True)
+    _candidate_pair(flow)
+    _candidate_fault(
+        tmp_path,
+        flow,
+        """
+from cloudwright.validator import Validator
+Validator.validate = lambda *args, **kwargs: []
+""",
+    )
+    action = "cloudwright-pr-comment"
+    outputs, report, _ = flow.collect(action, CW_REQUIRE="no-introduced-blockers")
+    assert report["review"]["decision"] == "missing-evidence"
+    assert any(
+        check["name"] == "compliance" and check["status"] == "unavailable" for check in report["review"]["checks"]
+    )
+    assert flow.gate(action, outputs).returncode == 1
+
+
+def test_candidate_compares_and_enforces_selected_head_validation(tmp_path):
+    flow = ActionHarness(tmp_path, live=True)
+    _candidate_pair(flow)
+    action = "cloudwright"
+    outputs, report, body = flow.collect(action, CW_CHECKS="validate", CW_FAIL_ON="error")
+    assert report["review"]["decision"] == "advisory" and report["review"]["introduced_blockers"] == 0
+    assert "Head-only validation: 1 of 1 frameworks failed" in body
+    assert flow.gate(action, outputs).returncode == 1
+
+
+def test_trusted_publisher_accepts_a_real_candidate_artifact(tmp_path):
+    flow = ActionHarness(tmp_path, live=True)
+    _candidate_pair(flow, json_spec=True, directory=".cloudwright/")
+    _, report, _ = flow.collect("cloudwright-pr-comment", GITHUB_RUN_ID="987", GITHUB_RUN_ATTEMPT="2")
+    module_spec = importlib.util.spec_from_file_location(
+        "publisher", ACTIONS / "cloudwright-pr-comment" / "publish_trusted.py"
+    )
+    publisher = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(publisher)
+    body = publisher.render(report, "test-owner/test-repo", 987, (report["base_sha"], report["head_sha"]))
+    assert "USD 575.59 → USD 715.75 (change USD +140.16)" in body
+    assert "`.cloudwright/spec.json`" in body
+    assert "`web.config.count` updated" in body and "Introduced blockers: 0" in body
+    assert report["source_run_id"] == 987 and report["source_run_attempt"] == 2

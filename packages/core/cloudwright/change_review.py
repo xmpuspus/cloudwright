@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 _SEVERITY = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 _FRAMEWORKS = {"soc2": "SOC 2", "hipaa": "HIPAA", "pci-dss": "PCI-DSS", "fedramp": "FedRAMP Moderate", "gdpr": "GDPR"}
 _MISSING = object()
+_PRICING_ERRORS = (OSError, TypeError, ValueError, ArithmeticError, sqlite3.Error, RuntimeError)
 Scope = Literal["spec", "component", "boundary", "connection"]
 Decision = Literal["advisory", "satisfied", "violated", "missing-evidence"]
 
@@ -320,7 +321,12 @@ def _disposition(base_known: bool, before: CritiqueFinding | None, after: Critiq
     return "existing"
 
 
-def compare_findings(base: list[CritiqueFinding] | None, head: list[CritiqueFinding]) -> list[FindingChange]:
+def compare_findings(
+    base: list[CritiqueFinding] | None,
+    head: list[CritiqueFinding],
+    *,
+    missing_validators: frozenset[str] = frozenset(),
+) -> list[FindingChange]:
     """Match occurrences by rule and subject, pairing equal severities first."""
     old, new = _finding_groups(base or []), _finding_groups(head)
     changes = []
@@ -339,13 +345,17 @@ def compare_findings(base: list[CritiqueFinding] | None, head: list[CritiqueFind
         ]
         pairs.sort(key=lambda pair: (-_rank(pair[1]), -_rank(pair[0])))
         for occurrence, (prior, current) in enumerate(pairs):
+            finding = current or prior
+            comparable = base is not None and (
+                finding.source != "validator" or finding.code.split(":", 1)[0] not in missing_validators
+            )
             changes.append(
                 FindingChange(
                     id=_digest([*key, occurrence])[:20],
-                    disposition=_disposition(base is not None, prior, current),
+                    disposition=_disposition(comparable, prior, current),
                     before=prior,
                     after=current,
-                    introduced_blocker=base is not None and _rank(prior) < _SEVERITY["high"] <= _rank(current),
+                    introduced_blocker=comparable and _rank(prior) < _SEVERITY["high"] <= _rank(current),
                 )
             )
     return sorted(
@@ -353,8 +363,16 @@ def compare_findings(base: list[CritiqueFinding] | None, head: list[CritiqueFind
     )
 
 
-def _price(spec: ArchSpec, options: ChangeReviewOptions, engine: CostEngine) -> tuple[ArchSpec, ReviewPrice]:
+def _failed_price(spec: ArchSpec, reason: str) -> tuple[ArchSpec, ReviewPrice]:
+    return spec.model_copy(update={"cost_estimate": None}), ReviewPrice(
+        status="failed", region=spec.region or "us-east-1", reason=reason
+    )
+
+
+def _price(spec: ArchSpec, options: ChangeReviewOptions, engine: CostEngine | None) -> tuple[ArchSpec, ReviewPrice]:
     region = spec.region or "us-east-1"
+    if not options.saved and engine is None:
+        return _failed_price(spec, "The pricing catalog was unavailable.")
     try:
         estimate = (
             spec.cost_estimate
@@ -363,11 +381,9 @@ def _price(spec: ArchSpec, options: ChangeReviewOptions, engine: CostEngine) -> 
                 spec, pricing_tier=options.pricing_tier, workload_profile=options.workload_profile, require_known=True
             )
         )
-    except (OSError, TypeError, ValueError, ArithmeticError, sqlite3.Error, RuntimeError) as exc:
+    except _PRICING_ERRORS as exc:
         log.warning("Review pricing failed (%s)", type(exc).__name__)
-        return spec.model_copy(update={"cost_estimate": None}), ReviewPrice(
-            status="failed", region=region, reason="Pricing inputs could not be evaluated."
-        )
+        return _failed_price(spec, "Pricing inputs could not be evaluated.")
     if estimate is None:
         return spec, ReviewPrice(status="missing", region=region, reason="No saved quote in this revision.")
     return spec.model_copy(update={"cost_estimate": estimate}), _price_details(estimate, options.saved)
@@ -438,22 +454,27 @@ def _decision(
     return "satisfied"
 
 
-def _compliance_check(options: ChangeReviewOptions, base: CritiqueReport | None, head: CritiqueReport) -> ReviewCheck:
+def _compliance_check(
+    options: ChangeReviewOptions, base: CritiqueReport | None, head: CritiqueReport
+) -> tuple[ReviewCheck, frozenset[str]]:
     expected = {_FRAMEWORKS[name] for name in options.compliance or []}
     if options.well_architected:
         expected.add("Well-Architected")
     if not expected:
-        return ReviewCheck(name="compliance", status="skipped", reason="No compliance validators were selected.")
+        return ReviewCheck(
+            name="compliance", status="skipped", reason="No compliance validators were selected."
+        ), frozenset()
 
     missing = expected - head.assessed_validators
     if base is not None:
         missing |= expected - base.assessed_validators
     if missing:
         reason = f"Validator evidence missing from a reviewed revision: {', '.join(sorted(missing))}."
-        return ReviewCheck(name="compliance", status="unavailable", reason=reason)
-    return ReviewCheck(
+        return ReviewCheck(name="compliance", status="unavailable", reason=reason), frozenset(missing)
+    check = ReviewCheck(
         name="compliance", status="passed", reason="Selected validators evaluated the supplied revisions."
     )
+    return check, frozenset()
 
 
 def _preview_check(plan: TerraformPlanReview | None, head_sha: str | None) -> ReviewCheck:
@@ -562,20 +583,33 @@ def review_change(
                 ],
             }
         )
-    engine = engine or CostEngine()
     base_revision, head_revision = _revision(base, base_git_sha) if base else None, _revision(head, head_git_sha)
-    with engine.catalog.read_snapshot() as catalog_digest:
-        catalog_date = engine.catalog.get_catalog_refresh_date()
-        base_priced, base_cost = _price(base, options, engine) if base else (None, None)
-        head_priced, head_cost = _price(head, options, engine)
+    catalog_digest, catalog_date = None, None
+    try:
+        if options.saved:
+            base_priced, base_cost = _price(base, options, None) if base else (None, None)
+            head_priced, head_cost = _price(head, options, None)
+        else:
+            engine = engine or CostEngine()
+            with engine.catalog.read_snapshot() as catalog_digest:
+                catalog_date = engine.catalog.get_catalog_refresh_date()
+                base_priced, base_cost = _price(base, options, engine) if base else (None, None)
+                head_priced, head_cost = _price(head, options, engine)
+    except _PRICING_ERRORS as exc:
+        log.warning("Review catalog unavailable (%s)", type(exc).__name__)
+        catalog_digest, catalog_date = None, None
+        base_priced, base_cost = _price(base, options, None) if base else (None, None)
+        head_priced, head_cost = _price(head, options, None)
     base_critique = (
         critique(base_priced, compliance=options.compliance, well_architected=options.well_architected)
         if base_priced
         else None
     )
     head_critique = critique(head_priced, compliance=options.compliance, well_architected=options.well_architected)
-    findings = compare_findings(base_critique.findings if base_critique else None, head_critique.findings)
-    controls = _compliance_check(options, base_critique, head_critique)
+    controls, missing_validators = _compliance_check(options, base_critique, head_critique)
+    findings = compare_findings(
+        base_critique.findings if base_critique else None, head_critique.findings, missing_validators=missing_validators
+    )
     introduced = sum(row.introduced_blocker for row in findings) if base else None
     calm = None
     calm_identity: dict = {}

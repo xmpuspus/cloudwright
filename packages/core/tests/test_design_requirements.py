@@ -215,7 +215,7 @@ def test_generated_location_and_topology_are_evaluated_without_silent_rewrite():
     assert by_name["budget"]["limit"] == 0
 
 
-def test_explicit_zero_and_passing_controls_allow_a_known_budget_pass():
+def test_explicit_zero_allows_a_known_budget_pass_independently_of_policy():
     original = ArchSpec.from_file(FIXTURES / "with-controls.yaml")
     limits = Constraints(budget_monthly=1000, regions=["us-east-1"], compliance=["soc2"])
     connected = _parse_arch_spec(original.model_dump(), limits)
@@ -236,7 +236,7 @@ def test_explicit_zero_and_passing_controls_allow_a_known_budget_pass():
     assert spec.cost_estimate.data_transfer_monthly == 0
     assert spec.cost_estimate.defaulted_transfer_connections == []
     assert _requirements(spec)["budget"]["status"] == "met"
-    assert _requirements(spec)["policy"]["status"] == "met"
+    assert _requirements(spec)["policy"]["status"] == "violated"
 
 
 def test_hipaa_high_failures_cannot_pass_a_design_requirement():
@@ -267,3 +267,17 @@ def test_negative_resource_quantity_cannot_reduce_a_hard_budget(component_id, qu
     assert budget["status"] == "unknown"
     assert "quantities" in budget["reason"]
     assert "observed" not in budget
+
+
+@pytest.mark.parametrize("with_pipeline", [False, True])
+def test_selected_soc2_low_failure_is_a_violated_design_policy(with_pipeline):
+    proposal = ArchSpec.from_file(FIXTURES / "with-controls.yaml")
+    proposal.constraints = Constraints(compliance=["soc2"])
+    if with_pipeline:
+        proposal.components.append(Component(id="pipeline", label="CI/CD", provider="aws", service="codepipeline"))
+    validation = Validator().validate(proposal, compliance=["soc2"])[0]
+    assert validation.passed
+    failures = [(check.name, check.severity) for check in validation.checks if not check.passed]
+    assert failures == ([] if with_pipeline else [("change_management", "low")])
+    assessment = _requirements(assess_design(proposal, DesignOptions()))
+    assert assessment["policy"]["status"] == ("met" if with_pipeline else "violated")

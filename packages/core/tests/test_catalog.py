@@ -1,5 +1,8 @@
 """Tests for the service catalog."""
 
+import sqlite3
+from contextlib import closing
+
 
 class TestCatalog:
     def test_catalog_init(self):
@@ -72,3 +75,18 @@ def test_strict_cache_lookup_requires_the_cache_service(tmp_path):
     assert catalog.get_service_pricing_with_match(
         "elasticache", "aws", {"node_type": "cache.test.medium"}, require_known_sku=True
     ) == (73.0, False)
+
+
+def test_existing_catalog_read_does_not_change_journal_mode(tmp_path):
+    from cloudwright.catalog import Catalog
+
+    path = tmp_path / "catalog.db"
+    catalog = Catalog(path)
+    peer = sqlite3.connect(path)
+    with closing(peer):
+        assert peer.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert peer.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+        peer.execute("BEGIN")
+        peer.execute("SELECT COUNT(*) FROM instance_types").fetchone()
+        assert catalog.get_stats()["instance_count"] == 0
+        assert peer.execute("PRAGMA journal_mode").fetchone()[0] == "delete"

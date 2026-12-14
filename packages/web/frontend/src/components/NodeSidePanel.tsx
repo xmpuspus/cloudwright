@@ -35,10 +35,15 @@ function formatValue(value: unknown): string {
   return JSON.stringify(value) ?? "";
 }
 
+function formatEntry([key, value]: [string, unknown]): string {
+  const serializedKey = !key || key.trim() !== key || /[="\r\n]/.test(key) ? JSON.stringify(key) : key;
+  return `${serializedKey}=${formatValue(value)}`;
+}
+
 function stringifyKeyValue(config: Record<string, unknown> | undefined, omitTags: boolean): string {
   return Object.entries(config ?? {})
     .filter(([key, value]) => value !== undefined && (!omitTags || key !== "tags"))
-    .map(([key, value]) => `${key}=${formatValue(value)}`)
+    .map(formatEntry)
     .join("\n");
 }
 
@@ -46,7 +51,7 @@ function stringifyTags(config: Record<string, unknown> | undefined): string {
   const tags = config?.tags;
   if (!tags || typeof tags !== "object" || Array.isArray(tags)) return "";
   return Object.entries(tags as Record<string, unknown>)
-    .map(([key, value]) => `${key}=${formatValue(value)}`)
+    .map(formatEntry)
     .join("\n");
 }
 
@@ -71,6 +76,14 @@ function parseKeyValue(text: string): Record<string, unknown> {
   for (const line of text.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed) continue;
+    const quoted = /^("(?:[^"\\]|\\.)*")\s*=/.exec(trimmed);
+    if (quoted) {
+      const key = parseScalar(quoted[1]);
+      if (typeof key === "string" && key !== quoted[1]) {
+        entries.push([key, parseScalar(trimmed.slice(quoted[0].length))]);
+        continue;
+      }
+    }
     const equalsIndex = trimmed.indexOf("=");
     if (equalsIndex === -1) {
       entries.push([trimmed, true]);
@@ -134,9 +147,18 @@ export default function NodeSidePanel({
   const monthly = cost?.monthly ?? null;
 
   const handleApply = () => {
-    const nextConfig = parseKeyValue(configText);
-    const tags = parseKeyValue(tagsText);
-    if (Object.keys(tags).length > 0) nextConfig.tags = tags;
+    const nextConfig = configText === stringifyKeyValue(component.config, true)
+      ? { ...component.config }
+      : parseKeyValue(configText);
+    if (tagsText === stringifyTags(component.config)) {
+      if (component.config && Object.prototype.hasOwnProperty.call(component.config, "tags")) {
+        nextConfig.tags = component.config.tags;
+      }
+    } else {
+      const tags = parseKeyValue(tagsText);
+      if (Object.keys(tags).length > 0) nextConfig.tags = tags;
+      else delete nextConfig.tags;
+    }
     onApply({
       ...component,
       label: label.trim() || component.label,

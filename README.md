@@ -4,7 +4,7 @@
 
 [![PyPI](https://img.shields.io/pypi/v/cloudwright-ai.svg)](https://pypi.org/project/cloudwright-ai/) [![CI](https://github.com/xmpuspus/cloudwright/actions/workflows/ci.yml/badge.svg)](https://github.com/xmpuspus/cloudwright/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Python 3.12+](https://img.shields.io/pypi/pyversions/cloudwright-ai)](https://pypi.org/project/cloudwright-ai/) [![xmpuspus/cloudwright MCP server](https://glama.ai/mcp/servers/xmpuspus/cloudwright/badges/score.svg)](https://glama.ai/mcp/servers/xmpuspus/cloudwright)
 
-<p align="center"><img src="docs/screenshots/cloudwright-change-review.webp" alt="The browser shows the complete architecture beside base and current prices, the monthly cost change, and the SOC 2 verdict." width="820"></p>
+<p align="center"><img src="docs/screenshots/cloudwright-change-review.webp" alt="The change review shows base and current prices, the monthly cost change, and the SOC 2 verdict beside the architecture diagram." width="820"></p>
 
 ```bash
 pip install 'cloudwright-ai[cli]'
@@ -30,6 +30,20 @@ Use `cloudwright --json check BASE HEAD --compliance soc2` to compare exact
 fields, fresh prices, and the findings each revision introduces or resolves.
 Add `--require no-introduced-blockers` to enforce that policy. The same report
 is available in the browser and MCP. [Change review guide](docs/change-review.md)
+
+## Review cost changes and evidence in a terminal
+
+```sh
+python3 -m pip install 'cloudwright-ai-cli[tui]'
+cloudwright tui examples/change-review/head-saved.yaml --base examples/change-review/base.yaml
+```
+
+Use the keyboard to inspect a change, return to its row, and save a draft separately.
+Compare corrections under explicit demand floors and transfer assumptions. Require
+approved CALM evidence or an existing Terraform plan when the review needs those checks.
+
+See the [terminal controls](docs/terminal-review.md), [cost corrections](docs/cost-corrections.md),
+[CALM export and validation](docs/calm.md), and [saved Terraform plan format](docs/terraform-plan-review.md).
 
 ## Migration plans stop when evidence is missing
 

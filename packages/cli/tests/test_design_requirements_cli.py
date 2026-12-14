@@ -109,6 +109,7 @@ def test_cli_migration_only_constrains_an_explicit_provider(flags, expected_prov
     assert ("Cloud provider: aws." in calls[0]) == (expected_provider == "aws")
     data = json.loads(result.stdout)["data"]
     assert data["spec"]["provider"] == "gcp"
+    assert data["spec"]["metadata"]["design_pricing"]["provider"] == expected_provider
     limits = {item["name"]: item["status"] for item in data["requirements"]}
     assert limits["region"] == ("violated" if expected_provider else "met")
 
@@ -131,3 +132,24 @@ def test_multicloud_comparison_discloses_incomplete_totals(tmp_path, missing_sku
         assert any("Priced subtotal" in line and "$435.43" in line for line in output.splitlines())
     else:
         assert "$575.59" in total
+
+
+def test_named_gcp_design_uses_the_bundled_template_without_repeating_the_provider(tmp_path):
+    data = json.loads(
+        _run(tmp_path, "--json", "design", "GCP Google three-tier 3-tier web app on Cloud Run with Cloud SQL")
+    )["data"]
+    assert data["spec"]["provider"] == "gcp"
+    assert data["spec"]["region"] == "us-central1"
+    assert data["spec"]["metadata"]["template_name"] == "3-Tier Web Application (GCP)"
+    assert data["spec"]["metadata"]["design_pricing"]["provider"] == "gcp"
+    assert next(item for item in data["requirements"] if item["name"] == "region")["status"] == "met"
+
+
+def test_mixed_provider_names_leave_location_open_unless_the_flag_sets_it(tmp_path):
+    description = "Design an AWS frontend for a Google Cloud database."
+    inferred = json.loads(_run(tmp_path, "--json", "--dry-run", "design", description))["data"]["dry_run"]
+    explicit = json.loads(_run(tmp_path, "--json", "--dry-run", "design", description, "--provider", "azure"))["data"][
+        "dry_run"
+    ]
+    assert inferred["constraints"]["regions"] == []
+    assert explicit["constraints"]["regions"] == ["eastus"]

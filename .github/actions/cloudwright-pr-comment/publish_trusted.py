@@ -1,0 +1,534 @@
+"""Publish bounded candidate evidence from a trusted default-branch checkout."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import math
+import os
+import re
+import selectors
+import stat
+import subprocess
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+MARKER = "<!-- cloudwright-pr-comment -->"
+AUTHOR = "github-actions[bot]"
+ARTIFACT = "cloudwright-pr-review-v1"
+WORKFLOW = ".github/workflows/cloudwright-pr-preview.yml"
+MAX_ZIP = 128 * 1024
+MAX_JSON = 256 * 1024
+SHA = re.compile(r"[0-9a-f]{40}")
+REPO = re.compile(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+")
+IDENTIFIER = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.:/ -]{0,100}")
+SPEC_PATH = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*")
+ASSOCIATIONS = {"MEMBER", "OWNER", "COLLABORATOR"}
+FIELDS = {"config.count", "config.multi_az", "config.backup", "config.encryption", "tier", "port"}
+DECISIONS = {"advisory", "satisfied", "violated", "missing-evidence"}
+DISPOSITIONS = {"existing", "introduced", "resolved", "worsened", "improved", "unknown"}
+PLAN_STATES = {"complete", "partial", "missing", "stale", "invalid", "unsupported"}
+CHECK_STATES = {"passed", "failed", "partial", "unavailable", "skipped"}
+CALM_STATES = CHECK_STATES | {"error"}
+PLAN_COUNT_FIELDS = ("create", "update", "delete", "replace", "read", "move")
+PRODUCER_VERSION = re.compile(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:[-+][a-zA-Z0-9.+-]{1,40})?")
+SHA256 = re.compile(r"[a-f0-9]{64}")
+GIT_OBJECT = re.compile(r"[a-f0-9]{40}|[a-f0-9]{64}")
+
+
+class PublishError(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise PublishError(message)
+
+
+def dictionary(value):
+    require(isinstance(value, dict), "Expected a structured evidence object.")
+    return value
+
+
+def list_of(value, limit):
+    require(isinstance(value, list) and len(value) <= limit, "Unexpected evidence list size.")
+    return value
+
+
+def positive_id(value):
+    require(type(value) is int and 0 < value < 10**18, "Unexpected GitHub identifier.")
+    return value
+
+
+def revision(value):
+    require(isinstance(value, str) and SHA.fullmatch(value), "Missing full Git revision identity.")
+    return value
+
+
+def decode(raw):
+    def unique(pairs):
+        obj = dict(pairs)
+        require(len(obj) == len(pairs), "JSON contains a repeated field.")
+        return obj
+
+    def invalid_constant(_):
+        raise PublishError("JSON contains a non-finite number.")
+
+    try:
+        return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid_constant)
+    except (ValueError, RecursionError):
+        raise PublishError("Invalid JSON evidence.") from None
+
+
+def gh(*args, limit=MAX_JSON, payload=None):
+    """Read at most the configured response size, including when downloading ZIP bytes."""
+    command = ["gh", "api", *args]
+    with tempfile.TemporaryFile() as request:
+        if payload is not None:
+            request.write(json.dumps(payload).encode())
+            request.seek(0)
+            command.extend(("--input", "-"))
+        with subprocess.Popen(command, stdin=request, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+            deadline = time.monotonic() + 20
+            chunks, size = [], 0
+            try:
+                with selectors.DefaultSelector() as streams:
+                    streams.register(process.stdout, selectors.EVENT_READ)
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        require(remaining > 0 and streams.select(remaining), "GitHub request timed out.")
+                        chunk = os.read(process.stdout.fileno(), min(65536, limit + 1 - size))
+                        if not chunk:
+                            break
+                        size += len(chunk)
+                        require(size <= limit, "GitHub response exceeded its size limit.")
+                        chunks.append(chunk)
+                require(process.wait(timeout=max(0.1, deadline - time.monotonic())) == 0, "GitHub API request failed.")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+            return b"".join(chunks)
+
+
+def api(endpoint, *options, payload=None):
+    return decode(gh(endpoint, *options, payload=payload))
+
+
+def live_pull(repository, number):
+    return dictionary(api(f"repos/{repository}/pulls/{number}"))
+
+
+def pull_identity(pull):
+    return tuple(revision(dictionary(pull.get(side)).get("sha")) for side in ("base", "head"))
+
+
+def pull_is_trusted(pull, repo_id, head, branch):
+    base_ref, head_ref = (dictionary(pull.get(side)) for side in ("base", "head"))
+    author = dictionary(pull.get("user")).get("login")
+    return (
+        pull.get("state") == "open"
+        and isinstance(author, str)
+        and author != "dependabot[bot]"
+        and pull.get("author_association") in ASSOCIATIONS
+        and base_ref.get("repo", {}).get("id") == repo_id
+        and head_ref.get("repo", {}).get("id") == repo_id
+        and head_ref.get("sha") == head
+        and head_ref.get("ref") == branch
+    )
+
+
+def resolve_pull(repository, repo_id, run):
+    head = revision(run.get("head_sha"))
+    branch = run.get("head_branch")
+    require(isinstance(branch, str) and 0 < len(branch) <= 255, "Missing candidate branch identity.")
+    links = list_of(run.get("pull_requests"), 30)
+    if not links:
+        # An empty association list occurs for some PR runs. The REST lookup
+        # still needs to identify exactly one live same-repository PR.
+        links = list_of(api(f"repos/{repository}/commits/{head}/pulls?per_page=30"), 30)
+        require(len(links) < 30, "Candidate PR lookup exceeded its bound.")
+    if len(links) != 1:
+        return None
+    linked_pull = dictionary(links[0])
+    number = positive_id(linked_pull.get("number"))
+    if pull_identity(linked_pull)[1] != head:
+        return None
+    pull = live_pull(repository, number)
+    if not pull_is_trusted(pull, repo_id, head, branch) or pull_identity(linked_pull) != pull_identity(pull):
+        return None
+    return number, pull_identity(pull)
+
+
+def unpack_review(blob, digest):
+    require(len(blob) <= MAX_ZIP, "Candidate archive exceeded its size limit.")
+    require(f"sha256:{hashlib.sha256(blob).hexdigest()}" == digest, "Candidate archive checksum mismatch.")
+    try:
+        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+            (entry,) = list_of(archive.infolist(), 1)
+            require(
+                entry.filename == "review.json" and 0 < entry.file_size <= MAX_JSON,
+                "Unexpected candidate archive entry.",
+            )
+            require(
+                stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG), "Unexpected candidate archive file type."
+            )
+            with archive.open(entry) as handle:
+                raw = handle.read(MAX_JSON + 1)
+                require(len(raw) <= MAX_JSON, "Candidate review exceeded its size limit.")
+    except (zipfile.BadZipFile, NotImplementedError, RuntimeError, ValueError):
+        raise PublishError("Invalid candidate archive.") from None
+    return dictionary(decode(raw))
+
+
+def get_review(repository, run_id, repo_id, head, attempt):
+    artifact_name = f"{ARTIFACT}-{positive_id(attempt)}"
+    listing = dictionary(api(f"repos/{repository}/actions/runs/{run_id}/artifacts?name={artifact_name}&per_page=2"))
+    if listing.get("total_count") == 0:
+        return None
+    require(listing.get("total_count") == 1, "Expected one candidate artifact.")
+    (artifact,) = list_of(listing.get("artifacts"), 1)
+    artifact = dictionary(artifact)
+    owner = dictionary(artifact.get("workflow_run"))
+    require(
+        artifact.get("name") == artifact_name
+        and artifact.get("expired") is False
+        and type(artifact.get("size_in_bytes")) is int
+        and 0 < artifact["size_in_bytes"] <= MAX_ZIP
+        and owner.get("id") == run_id
+        and owner.get("repository_id") == repo_id
+        and owner.get("head_repository_id") == repo_id
+        and owner.get("head_sha") == head,
+        "Candidate artifact does not match the verified source run.",
+    )
+    artifact_id = positive_id(artifact.get("id"))
+    return unpack_review(
+        gh(f"repos/{repository}/actions/artifacts/{artifact_id}/zip", limit=MAX_ZIP), artifact.get("digest")
+    )
+
+
+def identifier(value):
+    require(isinstance(value, str) and IDENTIFIER.fullmatch(value), "Unexpected published identifier.")
+    return value
+
+
+def count(value):
+    require(type(value) is int and 0 <= value <= 1000000, "Unexpected published count.")
+    return value
+
+
+def price(value, currency, delta=False):
+    if value is None:
+        return "unknown"
+    require(
+        type(value) in (int, float) and abs(value) <= 10**12 and math.isfinite(value), "Unexpected published price."
+    )
+    require(isinstance(currency, str) and re.fullmatch(r"[A-Z]{3}", currency), "Unexpected currency.")
+    return f"{currency} {value:+,.2f}" if delta else f"{currency} {value:,.2f}"
+
+
+def _digest(value):
+    require(isinstance(value, str) and SHA256.fullmatch(value), "Unexpected evidence digest.")
+    return value
+
+
+def _plan_lines(plan, changed_count, head):
+    lines = []
+    if changed_count:
+        lines.append(f"- Terraform-related paths changed: {count(changed_count)}.")
+    if plan is None:
+        if lines:
+            lines.append("- Terraform plan evidence unavailable.")
+        return lines
+    plan = dictionary(plan)
+    status, preview = plan.get("status"), plan.get("preview_status")
+    require(status in PLAN_STATES and preview in CHECK_STATES, "Unexpected Terraform coverage state.")
+    lines.append(f"- Terraform plan coverage: `{status}`. Preview check: `{preview}`.")
+    if status == "missing":
+        lines.append("- Terraform plan evidence unavailable.")
+    version, source, digest = (plan.get(key) for key in ("producer_version", "source_revision", "digest"))
+    counts = plan.get("counts")
+    if version is not None:
+        require(
+            isinstance(version, str) and PRODUCER_VERSION.fullmatch(version), "Unexpected Terraform producer version."
+        )
+        lines.append(f"- Terraform producer version: `{version}`.")
+    if source is not None:
+        require(isinstance(source, str) and GIT_OBJECT.fullmatch(source), "Unexpected Terraform source revision.")
+        lines.append(f"- Terraform plan source: `{source}`.")
+    if digest is not None:
+        lines.append(f"- Terraform plan digest: `{_digest(digest)}`.")
+    if preview == "passed":
+        require(
+            status == "complete"
+            and source == head
+            and digest is not None
+            and version is not None
+            and counts is not None
+            and plan.get("revision_status") == "matched"
+            and plan.get("producer") == "terraform",
+            "Passing preview evidence does not match the reviewed head.",
+        )
+    if counts is not None:
+        counts = dictionary(counts)
+        counts_text = ", ".join(f"{count(counts.get(action))} {action}" for action in PLAN_COUNT_FIELDS)
+        lines.append(
+            f"- Examined resources: {count(plan.get('examined_resources'))}. Unsupported actions: {count(plan.get('unsupported_actions'))}."
+        )
+        lines.append(f"- Planned actions: {counts_text}.")
+    return lines
+
+
+def _calm_lines(report):
+    evidence = report.get("calm")
+    if evidence is None:
+        return []
+    calm = dictionary(evidence)
+    schema, pattern = calm.get("schema"), calm.get("pattern")
+    require(schema in CALM_STATES and pattern in CALM_STATES, "Unexpected CALM check state.")
+    if pattern == "passed":
+        require(
+            schema == "passed"
+            and all(calm.get(key) is not None for key in ("schema_digest", "pattern_digest", "validator_version")),
+            "Passing CALM pattern evidence is missing its pinned provenance.",
+        )
+    lines = [f"- CALM schema: `{schema}`. Approved CALM pattern: `{pattern}`."]
+    for key, label in (("schema_digest", "CALM schema digest"), ("pattern_digest", "CALM pattern digest")):
+        if calm.get(key) is not None:
+            lines.append(f"- {label}: `{_digest(calm[key])}`.")
+    if calm.get("validator_version") is not None:
+        lines.append(f"- CALM validator version: `{identifier(calm['validator_version'])}`.")
+    for diagnostic in list_of(calm.get("diagnostics"), 8):
+        row = dictionary(diagnostic)
+        relationship = identifier(row.get("relationship"))
+        expected, actual = (list_of(row.get(side), 2) for side in ("expected", "actual"))
+        require(len(expected) == len(actual) == 2, "Unexpected CALM relationship endpoints.")
+        expected_route, actual_route = (" → ".join(map(identifier, endpoints)) for endpoints in (expected, actual))
+        lines.append(f"- `{relationship}` expects `{expected_route}`. Actual `{actual_route}`.")
+    return lines
+
+
+def render(report, repository, run_id, pair):
+    require(
+        (report.get("base_sha"), report.get("head_sha")) == pair, "Candidate review identities do not match the PR."
+    )
+    outcome = report.get("exit")
+    require(type(outcome) is int and 0 <= outcome <= 2, "Unexpected review outcome.")
+    base, head = pair
+    lines = [MARKER, "## Cloudwright architecture review", "", f"- Base commit `{base}`", f"- Head commit `{head}`"]
+    spec_path = report.get("head_spec")
+    if spec_path is not None:
+        require(
+            isinstance(spec_path, str)
+            and len(spec_path) <= 160
+            and SPEC_PATH.fullmatch(spec_path)
+            and not {".", ".."}.intersection(spec_path.split("/")),
+            "Unexpected architecture spec path.",
+        )
+        lines.append(f"- Architecture spec: `{spec_path}`")
+    lines.extend(_plan_lines(report.get("terraform_plan"), report.get("terraform_changes"), head))
+    lines.extend(_calm_lines(report))
+    result = report.get("review")
+    if result is None:
+        lines.extend(("", "Paired monthly cost change: unknown."))
+    else:
+        result = dictionary(result)
+        cost = dictionary(result.get("cost"))
+        currency = cost.get("currency")
+        base_total = dictionary(cost.get("base")).get("monthly_total")
+        head_total = dictionary(cost.get("head")).get("monthly_total")
+        delta_total = cost.get("delta_monthly")
+        baseline = price(base_total, currency)
+        proposal = price(head_total, currency)
+        delta = price(delta_total, currency, delta=True)
+        if delta_total is not None:
+            require(
+                base_total is not None and head_total is not None and delta_total == round(head_total - base_total, 2),
+                "Published price change does not match the paired estimates.",
+            )
+        lines.extend(("", "### Monthly estimates", "", f"{baseline} → {proposal} (change {delta})"))
+        lines.extend(("", f"### Architecture changes ({count(result.get('change_count'))})", ""))
+        for row in list_of(result.get("changes"), 30):
+            row = dictionary(row)
+            subject, field, operation = row.get("subject") or row.get("scope"), row.get("field"), row.get("operation")
+            require(operation in ("added", "removed", "updated", "change"), "Unexpected change operation.")
+            label = identifier(subject)
+            values = ""
+            if field is not None:
+                require(field in FIELDS, "Unexpected change field.")
+                label += f".{field}"
+                before, after = row.get("before"), row.get("after")
+                if before is not None and after is not None:
+                    require(
+                        all(type(value) in (int, bool) and abs(value) <= 10**9 for value in (before, after)),
+                        "Unexpected change value.",
+                    )
+                    values = f" ({before} → {after})"
+            lines.append(f"- `{label}` {operation}{values}")
+        lines.extend(("", "### Findings", "", f"- Introduced blockers: {count(result.get('introduced_blockers'))}"))
+        for finding in list_of(result.get("findings"), 20):
+            finding = dictionary(finding)
+            severity, position = finding.get("severity"), finding.get("disposition")
+            if severity in ("critical", "high") and finding.get("code") is not None:
+                require(position in DISPOSITIONS, "Unexpected finding disposition.")
+                lines.append(f"- `{identifier(finding['code'])}`, {severity}, {position}")
+        decision = result.get("decision")
+        require(decision in DECISIONS, "Unexpected architecture policy verdict.")
+        lines.append(f"- Policy verdict: `{decision}`")
+        for check in list_of(result.get("checks"), 25):
+            check = dictionary(check)
+            check_status = check.get("status")
+            require(
+                check_status in ("passed", "failed", "partial", "unavailable", "skipped"),
+                "Unexpected review check status.",
+            )
+            lines.append(f"- `{identifier(check.get('name'))}`: `{check_status}`")
+    label = ("completed", "required check failed", "execution failed")[outcome]
+    lines.extend(
+        (
+            "",
+            f"Review outcome: **{label}**.",
+            f"[Candidate assessment](https://github.com/{repository}/actions/runs/{run_id})",
+            "",
+        )
+    )
+    return "\n".join(lines)
+
+
+def matching_comments(repository, number):
+    endpoint = f"repos/{repository}/issues/{number}/comments"
+    check = '{count:length,ids:[.[]|select(.user.login=="github-actions[bot]" and ((.body // "")|startswith("<!-- cloudwright-pr-comment -->\n")))|.id]}'
+    comments = []
+    for page in range(1, 41):
+        result = dictionary(api(f"{endpoint}?per_page=50&page={page}&sort=created&direction=asc", "--jq", check))
+        comments.extend(positive_id(value) for value in list_of(result.get("ids"), 50))
+        if count(result.get("count")) < 50:
+            return sorted(set(comments))
+    raise PublishError("Comment lookup exceeded its page limit.")
+
+
+def still_owned(repository, comment_id, body=None):
+    comment = dictionary(api(f"repos/{repository}/issues/comments/{comment_id}"))
+    text = comment.get("body")
+    return (
+        comment.get("id") == comment_id
+        and dictionary(comment.get("user")).get("login") == AUTHOR
+        and isinstance(text, str)
+        and text.startswith(MARKER + "\n")
+        and (body is None or text == body)
+    )
+
+
+def deliver(repository, number, pair, body):
+    comments = matching_comments(repository, number)
+    pull = live_pull(repository, number)
+    if pull.get("state") != "open" or pull_identity(pull) != pair:
+        return False
+    endpoint = f"repos/{repository}/issues/{number}/comments"
+    if comments:
+        endpoint = f"repos/{repository}/issues/comments/{comments[0]}"
+    try:
+        response = dictionary(api(endpoint, "--method", "PATCH" if comments else "POST", payload={"body": body}))
+        comment_id = positive_id(response.get("id"))
+        require(
+            (not comments or comment_id == comments[0])
+            and response.get("body") == body
+            and dictionary(response.get("user")).get("login") == AUTHOR,
+            "GitHub did not confirm the expected comment write.",
+        )
+    except (PublishError, OSError, ValueError, subprocess.SubprocessError):
+        possible = comments[:1] or matching_comments(repository, number)
+        matching = [comment for comment in possible if still_owned(repository, comment, body)]
+        require(len(matching) == 1, "The comment write could not be confirmed by readback.")
+        comment_id = matching[0]
+    pending = ""
+    verification_error = None
+    for _attempt in range(2):
+        try:
+            pull = live_pull(repository, number)
+            verification_error = None
+            if pull.get("state") != "open" or pull_identity(pull) != pair:
+                pending = "The PR revisions changed during delivery. A new review is pending."
+            break
+        except (PublishError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            verification_error = exc
+    if verification_error is not None:
+        pending = "The publisher could not verify the current PR revisions. A new review is pending."
+    if pending:
+        if still_owned(repository, comment_id, body):
+            api(
+                f"repos/{repository}/issues/comments/{comment_id}",
+                "--method",
+                "PATCH",
+                payload={
+                    "body": f"{MARKER}\n## Cloudwright architecture review\n\n{pending}\n",
+                },
+            )
+        if verification_error is not None:
+            raise PublishError("The post-write PR revision check was unavailable.") from None
+        return False
+    for duplicate in comments[1:]:
+        if still_owned(repository, duplicate):
+            gh(f"repos/{repository}/issues/comments/{duplicate}", "--method", "DELETE")
+    return True
+
+
+def main():
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    require(
+        os.environ.get("GITHUB_EVENT_NAME") == "workflow_run" and REPO.fullmatch(repository),
+        "Expected a GitHub workflow run event.",
+    )
+    with Path(os.environ["GITHUB_EVENT_PATH"]).open("rb") as handle:
+        raw_event = handle.read(MAX_JSON + 1)
+    require(len(raw_event) <= MAX_JSON, "GitHub event exceeds its size limit.")
+    event = dictionary(decode(raw_event))
+    run_event, owner = dictionary(event.get("workflow_run")), dictionary(event.get("repository"))
+    run_id, repo_id = positive_id(run_event.get("id")), positive_id(owner.get("id"))
+    run = dictionary(api(f"repos/{repository}/actions/runs/{run_id}"))
+    path = run.get("path")
+    require(
+        owner.get("full_name") == repository
+        and event.get("action") == "completed"
+        and run.get("id") == run_id
+        and isinstance(path, str)
+        and path.partition("@")[0] == WORKFLOW
+        and run.get("event") == "pull_request"
+        and run.get("status") == "completed"
+        and run.get("conclusion") in ("success", "failure")
+        and run.get("head_sha") == run_event.get("head_sha")
+        and run.get("run_attempt") == run_event.get("run_attempt")
+        and dictionary(run.get("repository")).get("id") == repo_id
+        and dictionary(run.get("head_repository")).get("id") == repo_id,
+        "Unexpected candidate workflow source.",
+    )
+    resolved = resolve_pull(repository, repo_id, run)
+    if resolved is None:
+        print("Candidate did not identify one current, trusted pull request.")
+        return
+    number, pair = resolved
+    report = get_review(repository, run_id, repo_id, pair[1], run.get("run_attempt"))
+    if report is None:
+        print("This run did not produce the trusted comment artifact.")
+        return
+    require(
+        positive_id(report.get("source_run_id")) == run_id
+        and positive_id(report.get("source_run_attempt")) == positive_id(run.get("run_attempt")),
+        "Candidate review names a different run or attempt.",
+    )
+    body = render(report, repository, run_id, pair)
+    if deliver(repository, number, pair, body):
+        print("Published the current Cloudwright review.")
+    else:
+        print("The PR advanced. The report is available in the originating job.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except PublishError as error:
+        raise SystemExit(f"Cloudwright comment delivery failed. {error}") from None
+    except (OSError, TypeError, KeyError, ValueError, AttributeError, subprocess.SubprocessError):
+        raise SystemExit("Cloudwright comment delivery failed. GitHub or candidate evidence was invalid.") from None

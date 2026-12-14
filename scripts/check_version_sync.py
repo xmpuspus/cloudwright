@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import posixpath
 import re
 import sys
 import tomllib
@@ -16,6 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+HATCH_VERSION = re.compile(r"""^(__version__|VERSION) *= *(['"])v?(?P<version>.+?)\2""", re.IGNORECASE | re.MULTILINE)
 INIT_FILES = (
     "packages/core/cloudwright/__init__.py",
     "packages/cli/cloudwright_cli/__init__.py",
@@ -23,6 +25,12 @@ INIT_FILES = (
     "packages/mcp/cloudwright_mcp/__init__.py",
 )
 CORE_PROJECT = "packages/core/pyproject.toml"
+DISTRIBUTIONS = {
+    "core": "cloudwright-ai",
+    "cli": "cloudwright-ai-cli",
+    "web": "cloudwright-ai-web",
+    "mcp": "cloudwright-ai-mcp",
+}
 CORE_EXTRAS = {
     "cli": {"cloudwright-ai-cli"},
     "web": {"cloudwright-ai-cli", "cloudwright-ai-web"},
@@ -71,18 +79,25 @@ class Marker:
 
 
 def split_requirement(requirement: str) -> tuple[str, list[str]]:
-    match = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", requirement)
+    match = re.match(r"[ \t]*([A-Za-z0-9][A-Za-z0-9._-]*)", requirement)
     if not match:
         return "", []
     name = re.sub(r"[-_.]+", "-", match[1]).lower()
-    bounds = requirement[match.end() :].replace(" ", "").replace("\t", "")
-    return name, sorted(bounds.split(","))
+    bounds = []
+    for bound in requirement[match.end() :].split(","):
+        clause = re.fullmatch(r"[ \t]*(==|>=|<=|!=|<|>)[ \t]*([0-9]+(?:\.[0-9]+){0,2})[ \t]*", bound)
+        if clause is None:
+            return name, []
+        bounds.append(clause[1] + clause[2])
+    return name, sorted(bounds)
 
 
 def read_init_version(source: str, path: str) -> str:
+    python_source = source.removeprefix("\ufeff")
+    parsed = ast.parse(python_source, filename=path)
     assignments = [
         node.value
-        for node in ast.parse(source, filename=path).body
+        for node in parsed.body
         if isinstance(node, ast.Assign)
         and any(isinstance(target, ast.Name) and target.id == "__version__" for target in node.targets)
     ]
@@ -92,22 +107,78 @@ def read_init_version(source: str, path: str) -> str:
         or not isinstance(assignments[0].value, str)
     ):
         raise SourceError(f"{path} must have one literal __version__ assignment")
+    literal = ast.get_source_segment(python_source, assignments[0])
+    if literal not in {f'"{assignments[0].value}"', f"'{assignments[0].value}'"}:
+        raise SourceError(f"{path} must use one plain string for Hatch's version")
+    mutations = [
+        node
+        for node in ast.walk(parsed)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)) and node.id == "__version__"
+    ]
+    imports_version = any(
+        (node.asname or node.name.split(".", 1)[0]) == "__version__"
+        for node in ast.walk(parsed)
+        if isinstance(node, ast.alias)
+    )
+    if len(mutations) != 1 or imports_version:
+        raise SourceError(f"{path} cannot assign __version__ a second time or delete it")
+    hatch = HATCH_VERSION.search(source.replace("\r\n", "\n").replace("\r", "\n"))
+    if hatch is None or hatch["version"] != assignments[0].value:
+        raise SourceError(f"{path} gives Hatchling a different version than the Python initializer")
     return assignments[0].value
 
 
 def read_requirement(requirements: list[str], distribution: str, label: str) -> str:
+    if not isinstance(requirements, list) or not all(isinstance(entry, str) for entry in requirements):
+        raise SourceError(f"{label} dependencies must be an array of requirement strings")
     matches = [entry for entry in requirements if split_requirement(entry)[0] == distribution]
     if len(matches) != 1:
         raise SourceError(f"{label} must declare exactly one {distribution} dependency (found {len(matches)})")
     return matches[0]
 
 
+def table(document: dict, name: str, path: str) -> dict:
+    value = document.get(name)
+    if not isinstance(value, dict):
+        raise SourceError(f"{path} {name} must be a TOML table")
+    return value
+
+
 def collect_markers(sources: dict[str, str]) -> list[Marker]:
     markers = [Marker(path, "__version__", read_init_version(sources[path], path)) for path in INIT_FILES]
-    extras = tomllib.loads(sources[CORE_PROJECT])["project"]["optional-dependencies"]
+    metadata = {}
+    for item in markers:
+        _, package, initializer = item.path.split("/", 2)
+        path = f"packages/{package}/pyproject.toml"
+        document = tomllib.loads(sources[path])
+        project = table(document, "project", path)
+        build = table(document, "build-system", path)
+        tool = table(document, "tool", path)
+        version_source = table(table(tool, "hatch", path), "version", path)
+        dynamic = project.get("dynamic")
+        hatch_path = version_source.get("path")
+        if project.get("name") != DISTRIBUTIONS[package]:
+            raise SourceError(f"{path} must publish the distribution {DISTRIBUTIONS[package]}")
+        if (
+            build.get("build-backend") != "hatchling.build"
+            or "version" in project
+            or not isinstance(dynamic, list)
+            or "version" not in dynamic
+            or version_source.get("source", "regex") != "regex"
+            or version_source.keys() - {"path", "source"}
+            or not isinstance(hatch_path, str)
+            or posixpath.normpath(hatch_path) != initializer
+        ):
+            raise SourceError(f"{path} must build the dynamic version from {initializer} with Hatchling")
+        metadata[path] = project
+    extras = metadata[CORE_PROJECT]["optional-dependencies"]
+    if not isinstance(extras, dict):
+        raise SourceError(f"{CORE_PROJECT} optional-dependencies must be a TOML table")
     for extra in sorted(extras.keys() | CORE_EXTRAS.keys()):
         expected = CORE_EXTRAS.get(extra, set())
         entries = extras.get(extra, [])
+        if not isinstance(entries, list) or not all(isinstance(entry, str) for entry in entries):
+            raise SourceError(f"{CORE_PROJECT} extra [{extra}] must be an array of requirement strings")
         names = {split_requirement(entry)[0] for entry in entries}
         label = f"extra [{extra}]"
         for distribution in sorted(expected | {name for name in names if name.startswith("cloudwright-ai-")}):
@@ -116,13 +187,17 @@ def collect_markers(sources: dict[str, str]) -> list[Marker]:
 
     for package, distributions in COMPANION_REQUIREMENTS.items():
         path = f"packages/{package}/pyproject.toml"
-        entries = tomllib.loads(sources[path])["project"]["dependencies"]
+        entries = metadata[path]["dependencies"]
         for distribution in distributions:
             requirement = read_requirement(entries, distribution, path)
             markers.append(Marker(path, "dependency", requirement, distribution, companion=True))
 
     server = json.loads(sources["server.json"])
-    matching_packages = [package for package in server["packages"] if package["identifier"] == "cloudwright-ai-mcp"]
+    matching_packages = [
+        package
+        for package in server["packages"]
+        if package["identifier"] == DISTRIBUTIONS["mcp"] and package.get("registryType") == "pypi"
+    ]
     if len(matching_packages) != 1:
         raise SourceError("server.json must list one cloudwright-ai-mcp package")
     markers.append(Marker("server.json", "server version", server["version"]))
@@ -146,25 +221,49 @@ def bump_patch(sources: dict[str, str], markers: list[Marker], version: str) -> 
     if re.fullmatch(VERSION, version) is None:
         raise SourceError(f"Expected a stable X.Y.Z version, found {version!r}")
     updated = sources.copy()
-    replacements = Counter((item.path, item.value, item.expected(version)) for item in markers)
+    replacements = Counter(
+        (item.path, item.value, item.expected(version)) for item in markers if item.path != "server.json"
+    )
     for (path, old, new), expected_count in replacements.items():
-        token = re.compile(r"""(["'])""" + re.escape(old) + r"\1")
-        updated[path], count = token.subn(lambda match: f"{match[1]}{new}{match[1]}", updated[path])
+        basic = re.escape(json.dumps(old, ensure_ascii=False))
+        literal = re.escape(f"'{old}'")
+        token = re.compile(f"{basic}|{literal}")
+        updated[path], count = token.subn(lambda match: f"{match[0][0]}{new}{match[0][0]}", updated[path])
         if count != expected_count:
             raise SourceError(
                 f"{path} does not have exactly {expected_count} unambiguous quoted occurrences of {old!r}"
             )
+    server_source = sources["server.json"]
+    server = json.loads(server_source)
+    package = next(
+        record
+        for record in server["packages"]
+        if record["identifier"] == DISTRIBUTIONS["mcp"] and record.get("registryType") == "pypi"
+    )
+    if server["version"] != version or package["version"] != version:
+        server["version"] = package["version"] = version
+        newline = "\r\n" if "\r\n" in server_source else "\n"
+        updated["server.json"] = json.dumps(server, indent=2, ensure_ascii=False, allow_nan=False).replace(
+            "\n", newline
+        )
+        if server_source.endswith("\n"):
+            updated["server.json"] += newline
     validate(collect_markers(updated), version)
     return "".join(
-        line
+        line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
         for path, original in sources.items()
         for line in unified_diff(
-            original.splitlines(keepends=True),
-            updated[path].splitlines(keepends=True),
+            git_lines(original),
+            git_lines(updated[path]),
             fromfile=f"a/{path}",
             tofile=f"b/{path}",
         )
     )
+
+
+def git_lines(text: str) -> list[str]:
+    *lines, tail = text.split("\n")
+    return [line + "\n" for line in lines] + ([tail] if tail else [])
 
 
 def main() -> int:
@@ -174,11 +273,14 @@ def main() -> int:
     mode.add_argument("--bump", metavar="VERSION", help="Print a validated git apply patch without editing files")
     arguments = parser.parse_args()
     try:
-        sources = {path: (ROOT / path).read_text(encoding="utf-8") for path in SOURCE_FILES}
+        sources = {}
+        for path in SOURCE_FILES:
+            with (ROOT / path).open(encoding="utf-8", newline="") as handle:
+                sources[path] = handle.read()
         markers = collect_markers(sources)
-        version = arguments.version.removeprefix("v") if arguments.version else markers[0].value
+        version = markers[0].value if arguments.version is None else arguments.version.removeprefix("v")
         validate(markers, version)
-        if arguments.bump:
+        if arguments.bump is not None:
             sys.stdout.write(bump_patch(sources, markers, arguments.bump.removeprefix("v")))
         else:
             print(f"All {len(markers)} version markers agree: {version}")

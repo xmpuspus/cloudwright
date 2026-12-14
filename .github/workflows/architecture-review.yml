@@ -5,11 +5,15 @@ on:
     paths:
       - '**/*.yaml'
       - '**/*.yml'
+      - '**/*.json'
       - '**/*.tf'
-      - '**/*.tf.json'
+      - '**/*.tfvars'
       - '**/*.tfstate'
+      - '**/*.tfstate.backup'
+      - '**/.terraform.lock.hcl'
       - '.cloudwright/**'
       - '.github/actions/cloudwright*/**'
+      - '.github/workflows/architecture-review.yml'
 
 concurrency:
   group: architecture-review-${{ github.event.pull_request.number }}

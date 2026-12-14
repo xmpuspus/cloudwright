@@ -20,13 +20,41 @@ inputs:
     required: false
     default: soc2
   require:
-    description: Comma-separated paired requirements such as no-introduced-blockers or preview
+    description: Comma-separated requirements such as no-introduced-blockers, preview, or calm-pattern
+    required: false
+    default: ''
+  terraform-plan:
+    description: Saved Terraform plan JSON from an earlier job step
+    required: false
+    default: ''
+  terraform-plan-metadata:
+    description: JSON attestation containing the producer, version, source revision, and SHA-256
+    required: false
+    default: ''
+  calm:
+    description: Check CALM schema and a configured approved pattern
+    required: false
+    default: 'false'
+  calm-pattern-path:
+    description: Repository-relative approved pattern read from the baseline revision
+    required: false
+    default: ''
+  calm-pattern-sha256:
+    description: Independently pinned SHA-256 of the approved CALM pattern
+    required: false
+    default: ''
+  calm-map-path:
+    description: Repository-relative CALM relationship map read from the baseline revision
     required: false
     default: ''
   comment:
     description: Post or update the PR comment when the token can write
     required: false
     default: 'true'
+  artifact-name:
+    description: Optional fixed name for the redacted report artifact
+    required: false
+    default: ''
   github-token:
     description: Token used by the optional comment step
     required: false
@@ -46,7 +74,7 @@ inputs:
   release-version:
     description: Exact PyPI version used in release mode
     required: false
-    default: '1.11.0'
+    default: '1.12.0'
   python-version:
     description: Python runtime version
     required: false
@@ -107,13 +135,20 @@ runs:
         CW_SPEC: ${{ inputs.spec-path }}
         CW_BASE_REF: ${{ inputs.base-ref }}
         CW_WORKLOAD: ${{ inputs.workload-profile }}
+        CW_TERRAFORM_PLAN: ${{ inputs.terraform-plan }}
+        CW_TERRAFORM_PLAN_METADATA: ${{ inputs.terraform-plan-metadata }}
+        CW_CALM: ${{ inputs.calm }}
+        CW_CALM_PATTERN_PATH: ${{ inputs.calm-pattern-path }}
+        CW_CALM_SHA256: ${{ inputs.calm-pattern-sha256 }}
+        CW_CALM_MAP_PATH: ${{ inputs.calm-map-path }}
       run: python "$GITHUB_ACTION_PATH/action_runtime.py" collect
 
     - name: Upload redacted assessment
       uses: actions/upload-artifact@v4
       with:
-        name: ${{ steps.review.outputs.artifact_id }}
+        name: ${{ inputs.artifact-name || steps.review.outputs.artifact_id }}
         path: ${{ steps.review.outputs.report_path }}
+        overwrite: ${{ inputs.artifact-name != '' }}
         if-no-files-found: error
         retention-days: 14
 

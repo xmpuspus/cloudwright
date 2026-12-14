@@ -50,7 +50,7 @@ class ActionHarness:
         }
         for key in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"):
             self.env.pop(key, None)
-        self.git("init", "-q", "-b", "main")
+        self.git("init", "-q", "--template=", "-b", "main")
         if not live:
             self._double("cloudwright", CLI)
         self._double("gh", GH)
@@ -173,6 +173,15 @@ assert sys.argv[1] == "--json"
 with Path(os.environ["TEST_CLI_CALLS"]).open("a") as log:
     log.write(json.dumps([sys.argv[1], command, *args]) + "\n")
 if command == "check":
+    if "--terraform-only" in args:
+        head = args[args.index("--head-sha") + 1]
+        print(json.dumps({"data": {"review": {
+            "head_sha": head,
+            "terraform_plan": {"status": "missing", "revision_status": "unverified", "examined_resources": 0,
+                               "unsupported_actions": 0},
+            "checks": [{"name": "preview", "status": "skipped"}],
+        }}}))
+        sys.exit(1 if "--require" in args else 0)
     left, right = [Path(path).read_text().strip().split()[1] for path in args[:2]]
     if os.environ.get("TEST_MODE") == "malformed":
         print("non-JSON CANARY_DO_NOT_RENDER")
@@ -203,7 +212,7 @@ if command == "check":
     review = {
         "changes": changes, "findings": findings, "introduced_blockers": introduced,
         "base": {"git_sha": args[args.index("--base-sha") + 1] if "--base-sha" in args else None},
-        "head": {"git_sha": args[args.index("--head-sha") + 1]},
+        "head": {"git_sha": args[args.index("--head-sha") + 1] if "--head-sha" in args else None},
         "cost": {"base": estimates[0], "head": estimates[1], "delta_monthly": round(amounts[right] - amounts[left], 2)},
         "checks": [{"name": "preview", "status": "skipped", "reason": "not_requested"},
                    {"name": "compliance", "status": "unavailable" if unavailable else "passed",
@@ -216,7 +225,10 @@ if command == "check":
     sys.exit(1 if "preview" in requirements or ("no-introduced-blockers" in requirements and (introduced or unavailable)) else 0)
 elif command == "validate":
     assert args[1:] == ["--compliance", "soc2"]
-    print(json.dumps({"data": {"results": [{"framework": "soc2", "passed": False, "detail": "CANARY_DO_NOT_RENDER"}]}}))
+    results = [] if os.environ.get("TEST_MODE") == "no_validator" else [
+        {"framework": "SOC 2", "passed": False, "detail": "CANARY_DO_NOT_RENDER"}
+    ]
+    print(json.dumps({"data": {"results": results}}))
 elif command == "lint":
     print(json.dumps({"data": {"warnings": []}}))
 else:
@@ -245,10 +257,18 @@ if args[:1] == ["--jq"] and "comments?" in endpoint:
     query = args[1]
     author = json.loads(re.search(r'\.user.login == ("[^"]*")', query)[1])
     prefix = json.loads(re.search(r'startswith\(("[^"]*")', query)[1])
-    ids = [row["id"] for row in rows if row["user"]["login"] == author and row["body"].startswith(prefix)]
+    headers = [json.loads(value) for value in re.findall(r'contains\(("[^"]*")', query)]
+    ids = [row["id"] for row in rows if row["user"]["login"] == author
+           and row["body"].startswith(prefix) and all(header in row["body"] for header in headers)]
     state.setdefault("pages", []).append(page)
     path.write_text(json.dumps(state))
     print(json.dumps({"count": len(rows), "ids": ids}))
+elif args[:1] == ["--jq"] and "/issues/comments/" in endpoint:
+    comment_id = int(endpoint.rsplit("/", 1)[1])
+    comment = next((row for row in state["comments"] if row["id"] == comment_id), None)
+    if comment is None:
+        sys.exit("not found (HTTP 404)")
+    print(json.dumps(comment))
 elif args[:1] == ["--jq"]:
     assert endpoint == "repos/test-owner/test-repo/pulls/42"
     assert args[1] == "{base: .base.sha, head: .head.sha}"
@@ -269,6 +289,9 @@ else:
         assert endpoint == "repos/test-owner/test-repo/issues/42/comments"
         if state.get("racing_create"):
             state["comments"].append({"id": 11, "user": {"login": "github-actions[bot]"}, **payload})
+        if state.get("racing_stale_create"):
+            stale = payload["body"].replace(state["sha"], "0" * 40)
+            state["comments"].append({"id": 11, "user": {"login": "github-actions[bot]"}, "body": stale})
         comment = {"id": 12, "user": {"login": "github-actions[bot]"}, **payload}
         state["comments"].append(comment)
     else:
@@ -276,6 +299,8 @@ else:
         comment = next(entry for entry in state["comments"] if entry["id"] == 12)
         comment.update(payload)
     state["writes"].append(method)
+    if state.get("advance_during_write"):
+        state[state["advance_during_write"]] = "0" * 40
     path.write_text(json.dumps(state))
-    print(json.dumps(comment))
+    print(json.dumps({**comment, "body": "Different response body"} if state.get("wrong_write_body") else comment))
 """

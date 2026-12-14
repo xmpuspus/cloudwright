@@ -1,29 +1,37 @@
 # Architecture review on GitHub
 
-Cloudwright’s PR Preview compares the configured ArchSpec at the pull request’s exact base and head commits. The Architecture Review workflow runs a separate summary with a read-only token. The PR Preview workflow owns the comment. It creates one comment with `<!-- cloudwright-pr-comment -->` and updates that comment after a new commit. The job summary and redacted JSON artifact are available for every completed assessment, including runs with comment writes disabled.
+Cloudwright’s PR Preview compares the configured ArchSpec at the pull request’s exact base and head commits. PR Preview and Architecture Review run with read-only tokens and publish a job summary and redacted JSON artifact. The separate Publish Cloudwright PR Comment workflow runs from the default branch and updates one comment with the marker `<!-- cloudwright-pr-comment -->` for an eligible PR.
 
 ## Set up a review
 
-1. Copy `.github/workflows/cloudwright-pr-preview.yml` and `.github/actions/cloudwright-pr-comment/` into your repository. To use the Architecture Check adapter, copy `.github/actions/cloudwright/` as well.
+1. Copy `.github/workflows/cloudwright-pr-preview.yml` and `.github/actions/cloudwright-pr-comment/` into your repository. To use the Architecture Check adapter, copy `.github/actions/cloudwright/` as well. For automated comments, add `.github/workflows/cloudwright-pr-comment-publish.yml` to the default branch before running the candidate workflow on a PR.
 2. Set `spec-path` to the repository-relative ArchSpec path. Cloudwright’s own workflows read `CLOUDWRIGHT_SPEC_PATH` or use `packages/core/cloudwright/data/templates/three_tier_web.yaml`.
 3. Use `install-source: release` and a published `release-version` in a repository that consumes the action. Cloudwright’s own workflows set `install-source: candidate` to build and install both core and CLI from the checkout. For a local action, check out the PR head with base history available. Use `persist-credentials: false` for that checkout.
-4. Give the review job `contents: read`. For comment delivery from trusted same-repository branches, add `pull-requests: write`. Use `comment: 'false'` with a read-only job. Fork and Dependabot runs use the summary and artifact.
+4. Give the candidate jobs read-only permissions and use `comment: 'false'`. The comment publisher alone receives `pull-requests: write`. Use the artifact name `cloudwright-pr-review-v1-${{ github.run_attempt }}` with the supplied publisher. Fork and Dependabot runs use the summary and artifact.
 
-The paired check runs locally in the job using the installed Cloudwright packages, catalog, and compliance framework. It requires no model-provider credentials.
+The paired check runs locally in the job using the installed Cloudwright packages, catalog, and compliance framework. It requires no model-provider credentials. Use the default-branch publisher as the sole writer for its marker. It verifies the candidate workflow, same-repository PR and current revisions against GitHub, then renders permitted fields from the bounded candidate artifact. If a revision advances during the write, the publisher replaces its just-written report with a pending message. The candidate summary and artifact remain available.
 
 ## What the job assessed
 
-The comment identifies the base and head commits, the configured spec, current cost estimates and their monthly difference, structured architecture changes, and the finding lifecycle and policy result. The artifact keeps the redacted data for the same assessment. A missing baseline or head keeps the paired cost delta unknown. If Git identifies a rename, the workflow follows the old path at base and the new path at head.
+The comment identifies the base and head commits, the configured spec, current cost estimates and their monthly difference, structured architecture changes, and the finding lifecycle and policy result. The artifact keeps the redacted data for the same assessment. A missing baseline or head keeps the paired cost delta unknown. If Git identifies a rename, the workflow follows the old path at base and the new path at head. ArchSpecs may be YAML or JSON. On runs outside pull requests, a previous step can generate the architecture file inside the workspace. The report labels the checkout commit as the workspace commit when assessing those files.
 
-The supplied workflows trigger for changes to YAML, Terraform or Terraform-state paths and action files. Configure the spec path for the architecture you want assessed. An assessment of that architecture applies only to the named spec. The report identifies Terraform-related changes and marks preview evidence unavailable. A required preview fails if its evidence is missing. The workflow operates on the ArchSpec and reports coverage for Terraform changes based on their paths.
+The supplied workflows trigger for changes to YAML, JSON, Terraform configuration, state, and action files. An architecture assessment applies to the configured spec. The report identifies Terraform-related changes separately. A Terraform-only change can receive its own plan review, and mixed changes can report both architecture and Terraform evidence.
 
 When Architecture Check uses a custom policy, it evaluates the policy file from the base revision and reports proposed changes to that file. Its optional head-only checks report aggregate results. Published comments and artifacts contain selected comparison values, field changes, finding counts, status codes and provenance. Raw plans, specs, policy files, field values outside the display allowlist, and detailed subprocess diagnostics stay on the runner.
+
+## Supply an existing Terraform plan
+
+Pass `terraform-plan` and `terraform-plan-metadata` from an earlier trusted step in the same job. Put both files in the workspace or the runner's temporary directory. The metadata must contain `producer` set to `terraform`, `producer_version` equal to the plan's Terraform version, `source_revision` with the full reviewed Git SHA, and `digest` with the SHA-256 of the exact plan bytes. Configure `require: preview` to fail when the evidence is absent, stale, or incomplete. Cloudwright reads the saved plan JSON directly and reports coverage and action counts. GitHub artifacts and comments receive only the redacted result.
+
+## Check an approved CALM pattern
+
+Install the pinned FINOS CALM validator in an earlier step and set `CLOUDWRIGHT_CALM_BIN` to its executable. Use `calm: 'true'` for advisory schema and pattern checking. Set `calm-pattern-path` and the independently approved `calm-pattern-sha256` to enforce a fixed rule, with `calm-map-path` for stable relationship identities. The action reads those files at the baseline revision. Set `require: calm-pattern` to enforce the pattern and fail when its evidence cannot be evaluated. CALM schema, pattern, pricing, and Terraform preview each retain their own result.
 
 ## Advisory and enforcing modes
 
 By default PR Preview is advisory. It reports findings and unavailable checks and completes when the paired review runs successfully. Invalid input and execution failures still fail the job.
 
-Add `require: no-introduced-blockers` to reject introduced blockers, or add `preview` when your policy requires preview evidence. Separate multiple requirements with commas. Required violations or missing evidence exit 1. Invalid input or execution failures exit 2. Use an empty `require` to return to advisory mode. If the Architecture Check adapter also enforces an auxiliary head-only check, use `fail-on: none` to return that check to advisory mode. These settings apply to the workflow job.
+Add `require: no-introduced-blockers` to reject introduced blockers. Separate multiple requirements with commas. Required violations or missing evidence exit 1. Invalid input or execution failures exit 2. When pricing fails, the report retains the available architecture changes and findings alongside the failed pricing check. Use an empty `require` to return to advisory mode. If the Architecture Check adapter enforces a selected head-only check and the head spec is missing, the job exits 1. Use `fail-on: none` to return that check to advisory mode. These settings apply to the workflow job.
 
 ## Action inputs
 
@@ -31,10 +39,16 @@ Add `require: no-introduced-blockers` to reject introduced blockers, or add `pre
 |---|---|---|
 | `spec-path` (PR Preview) or `spec-file` (Architecture Check) | Required | Repository-relative ArchSpec path |
 | `compliance` | `soc2` | Comma-separated frameworks |
-| `require` | Empty | Comma-separated `no-introduced-blockers` and `preview` requirements |
+| `require` | Empty | Comma-separated `no-introduced-blockers`, `preview`, and `calm-pattern` requirements |
+| `terraform-plan` | Empty | Existing plan JSON produced by an earlier step |
+| `terraform-plan-metadata` | Empty | JSON attestation from the trusted plan producer |
+| `calm` | `false` | Run CALM checks in advisory mode unless policy requires a pass |
+| `calm-pattern-path` and `calm-pattern-sha256` | Empty | Approved baseline pattern path and independently pinned digest |
+| `calm-map-path` | Empty | Baseline CALM relationship map |
 | `install-source` | `release` | Install a release or the checked-out candidate |
-| `release-version` | `1.11.0` | Exact version to install in release mode |
-| `comment` | `true` | Enable comment delivery for eligible PR jobs |
+| `release-version` | `1.12.0` | Exact version to install in release mode |
+| `comment` | `true` | Enable direct comment delivery in workflows using trusted action code. The supplied PR candidate workflow sets it to `false`. |
+| `artifact-name` (PR Preview) | Generated name | Use the publisher's expected name with the workflow run attempt suffix. |
 | `marker` | `<!-- cloudwright-pr-comment -->` | Reuse the comment with this first-line marker |
 | `github-token` | Job token | Token for the optional comment step |
 | `comment-author` | `github-actions[bot]` | Comment owner to match when using a custom token |
@@ -50,7 +64,7 @@ Both actions expose `comment-body` and `review-artifact` as runner file paths, `
 
 ## Run the action checks locally
 
-Install the candidate CLI and core packages in your project environment. The second command exercises the controlled pass and fail policies against the installed candidate and the tracked fixtures. The first exercises the other adapter and its legacy validation and policy inputs.
+Install the candidate CLI and core in your project environment. The test suite exercises both adapters, the pinned synthetic Terraform plan, and the trusted comment writer. Set `CLOUDWRIGHT_CALM_BIN` to the pinned validator to include the CALM pass and fail cases.
 
 ```sh
 python -m pytest .github/actions/cloudwright/tests/ -x -q

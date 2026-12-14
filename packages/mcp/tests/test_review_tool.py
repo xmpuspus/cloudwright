@@ -154,3 +154,37 @@ def test_mcp_calm_review_uses_host_policy_and_has_a_text_fallback(register_tools
     report = result.structuredContent["review"]
     assert report["decision"] == "violated"
     assert report["calm"]["pattern_digest"] == digest
+
+    def test_review_change_ranks_cost_corrections_with_structured_and_text_parity(self, register_tools):
+        from cloudwright.alternatives import CorrectionOptions, DemandFloor, compare_corrections
+        from cloudwright_mcp.tools import review
+
+        fixtures = Path(__file__).resolve().parents[3] / "examples/change-review"
+        base = ArchSpec.from_file(fixtures / "base.yaml")
+        head = ArchSpec.from_file(fixtures / "head-saved.yaml")
+        tool = register_tools(review)["review_change"]
+        result = tool(
+            base=base.model_dump(),
+            head=head.model_dump(),
+            compliance=["soc2"],
+            correction_options={
+                "budget_monthly": 600,
+                "demand_floors": [{"component_id": "web", "minimum": 2}],
+                "assume_zero_transfer": True,
+            },
+        )
+        expected = compare_corrections(
+            head,
+            CorrectionOptions(
+                budget_monthly=600,
+                demand_floors=[DemandFloor(component_id="web", minimum=2)],
+                workload_profile=None,
+                compliance=["soc2"],
+                assume_zero_transfer=True,
+            ),
+            baseline=base,
+        )
+        assert not result.isError
+        assert result.structuredContent["corrections"] == expected.model_dump(mode="json")
+        assert "resize:web:count:2 at USD 575.59/month" in result.content[0].text
+        assert "-140.16 USD" in result.content[0].text

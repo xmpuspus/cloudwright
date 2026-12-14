@@ -257,3 +257,74 @@ def test_calm_review_uses_host_policy_and_links_the_redirected_edge(client, monk
             "subject": "database-access",
         }
     ]
+
+
+@pytest.mark.parametrize(("minimum", "preferred"), [(2, "resize:web:count:2"), (4, None)])
+def test_paired_review_can_rank_cost_corrections(client, minimum, preferred):
+    from cloudwright import ArchSpec
+    from cloudwright.alternatives import CorrectionOptions, DemandFloor, compare_corrections
+
+    fixtures = Path(__file__).resolve().parents[3] / "examples/change-review"
+    base = ArchSpec.from_file(fixtures / "base.yaml")
+    head = ArchSpec.from_file(fixtures / "head-saved.yaml")
+    request = {
+        "budget_monthly": 600,
+        "demand_floors": [{"component_id": "web", "minimum": minimum}],
+        "assume_zero_transfer": True,
+    }
+    response = client.post(
+        "/api/review/change",
+        json={
+            "base": base.model_dump(),
+            "head": head.model_dump(),
+            "compliance": ["soc2"],
+            "correction_options": request,
+        },
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    expected = compare_corrections(
+        head,
+        CorrectionOptions(
+            budget_monthly=600,
+            demand_floors=[DemandFloor(component_id="web", minimum=minimum)],
+            workload_profile=None,
+            compliance=["soc2"],
+            assume_zero_transfer=True,
+        ),
+        baseline=base,
+    )
+    assert payload["corrections"] == expected.model_dump(mode="json")
+    assert payload["corrections"]["preferred_id"] == preferred
+    assert payload["review"]["cost"]["delta_monthly"] == 140.16
+
+
+def test_paired_review_rechecks_an_edited_copy_with_the_selected_workload(client):
+    from cloudwright import ArchSpec
+    from cloudwright.cost import CostEngine
+
+    fixtures = Path(__file__).resolve().parents[3] / "examples/change-review"
+    base = ArchSpec.from_file(fixtures / "base.yaml")
+    head = ArchSpec.from_file(fixtures / "head-saved.yaml")
+    edited = base.model_copy(deep=True)
+    next(component for component in edited.components if component.id == "web").config["count"] = 3
+    response = client.post(
+        "/api/review/change",
+        json={
+            "base": base.model_dump(),
+            "head": head.model_dump(),
+            "pricing_tier": "reserved_1yr",
+            "workload_profile": "large",
+            "correction_options": {
+                "budget_monthly": 3000,
+                "demand_floors": [{"component_id": "web", "minimum": 2}],
+                "candidates": {"edited": edited.model_dump()},
+            },
+        },
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    choice = next(row for row in payload["corrections"]["candidates"] if row["id"] == "edited:edited")
+    expected = CostEngine().estimate(edited, pricing_tier="reserved_1yr", workload_profile="large", require_known=True)
+    assert choice["monthly_total"] == expected.monthly_total
+    assert payload["corrections"]["current"]["monthly_total"] == payload["review"]["cost"]["head"]["monthly_total"]

@@ -188,8 +188,8 @@ def _compare_corrections(
             regions=regions,
             compliance=compliance,
             pricing_tier=pricing_tier,
-            workload_profile=workload_profile,
             assume_zero_transfer=assume_zero_transfer,
+            **({"workload_profile": workload_profile} if workload_profile is not None else {}),
         )
         edits = {path.stem: ArchSpec.from_file(path) for path in candidates}
         if len(edits) != len(candidates):

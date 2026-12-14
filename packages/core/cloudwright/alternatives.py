@@ -23,20 +23,23 @@ class DemandFloor(BaseModel):
     minimum: int = Field(strict=True, ge=0)
 
 
-class CorrectionOptions(BaseModel):
+class CorrectionRequirements(BaseModel):
     budget_monthly: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     demand_floors: list[DemandFloor] = Field(default_factory=list)
     regions: list[str] = Field(default_factory=list)
-    compliance: list[str] = Field(default_factory=list)
-    pricing_tier: Literal["on_demand", "reserved_1yr", "reserved_3yr", "spot"] = "on_demand"
-    workload_profile: Literal["small", "medium", "large", "enterprise"] | None = None
     assume_zero_transfer: bool = False
 
     @model_validator(mode="after")
-    def unique_demand_floors(self) -> CorrectionOptions:
+    def unique_demand_floors(self) -> CorrectionRequirements:
         if len({(floor.component_id, floor.field) for floor in self.demand_floors}) != len(self.demand_floors):
             raise ValueError("Specify each component's demand floor only once.")
         return self
+
+
+class CorrectionOptions(CorrectionRequirements):
+    compliance: list[str] = Field(default_factory=list)
+    pricing_tier: Literal["on_demand", "reserved_1yr", "reserved_3yr", "spot"] = "on_demand"
+    workload_profile: Literal["small", "medium", "large", "enterprise"] | None = None
 
 
 class CorrectionFinding(BaseModel):
@@ -260,13 +263,18 @@ def compare_corrections(
     baseline: ArchSpec | None = None,
     candidates: Mapping[str, ArchSpec] | None = None,
     engine: CostEngine | None = None,
+    candidate_limit: int | None = None,
+    pricing: DesignOptions | None = None,
 ) -> CorrectionReport:
     """Generate reversible size corrections and independently recheck edited alternatives."""
     from cloudwright.change_review import _structure
 
     options = options or CorrectionOptions()
     constraints = _policy_scope(spec, options)
-    pricing = design_options(spec, pricing_tier=options.pricing_tier, workload_profile=options.workload_profile)
+    if "workload_profile" in options.model_fields_set:
+        pricing = DesignOptions(pricing_tier=options.pricing_tier, workload_profile=options.workload_profile)
+    else:
+        pricing = design_options(spec, pricing_tier=options.pricing_tier)
     options = options.model_copy(update={"workload_profile": pricing.workload_profile})
     engine = engine or CostEngine()
     floors = {(floor.component_id, floor.field): floor.minimum for floor in options.demand_floors}
@@ -311,6 +319,8 @@ def compare_corrections(
     choices = _generate(original, baseline, floors)
     for identifier, candidate in (candidates or {}).items():
         choices[f"edited:{identifier}"] = candidate
+    if candidate_limit is not None and len(choices) > candidate_limit:
+        raise ValueError(f"Limit this review to {candidate_limit} generated and edited corrections.")
     with engine.catalog.read_snapshot() as catalog_digest:
         catalog_date = engine.catalog.get_catalog_refresh_date()
         original_price = _price(original, options, pricing, engine)

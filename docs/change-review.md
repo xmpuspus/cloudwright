@@ -17,6 +17,11 @@ The review shows a monthly difference when both revisions cover the same
 transfer charges. If one revision omits a charge that the other includes, the
 monthly difference stays unknown.
 
+Provider comparisons in `POST /api/cost` use the same tier and workload
+profile for the source and alternatives. An alternative with incomplete
+pricing has `total_complete: false` and a `priced_subtotal`. Its nested
+estimate shows which components or transfer volumes were unavailable.
+
 In the Python API, `cloudwright.change_review.review_change(base, head)` returns a
 versioned report with input hashes, policy and catalog digests, the priced
 breakdown, and field-level changes. Keep the fingerprint with its evidence.

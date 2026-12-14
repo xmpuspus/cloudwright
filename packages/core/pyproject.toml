@@ -67,7 +67,7 @@ Changelog = "https://github.com/xmpuspus/cloudwright/blob/main/CHANGELOG.md"
 path = "cloudwright/__init__.py"
 
 [tool.hatch.build]
-artifacts = ["cloudwright/data/catalog.db", "cloudwright/data/icons/**/*.svg", "cloudwright/data/modules/**/*.yaml", "cloudwright/data/migration_packs/**/*.yaml", "cloudwright/data/migration_demos/**/*.yaml", "cloudwright/data/compliance_controls.yaml", "cloudwright/data/calm/1.3/*"]
+artifacts = ["cloudwright/data/catalog.db", "cloudwright/data/icons/**/*.svg", "cloudwright/data/modules/**/*.yaml", "cloudwright/data/migration_packs/**/*.yaml", "cloudwright/data/migration_demos/**/*.yaml", "cloudwright/data/compliance_controls.yaml", "cloudwright/data/calm/1.3/*", "cloudwright/data/calm/workshop/*"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["cloudwright"]

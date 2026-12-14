@@ -71,13 +71,13 @@ class Marker:
 
 
 def split_requirement(requirement: str) -> tuple[str, list[str]]:
-    match = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", requirement)
+    match = re.match(r"[ \t]*([A-Za-z0-9][A-Za-z0-9._-]*)", requirement)
     if not match:
         return "", []
     name = re.sub(r"[-_.]+", "-", match[1]).lower()
     bounds = []
     for bound in requirement[match.end() :].split(","):
-        clause = re.fullmatch(r"\s*(==|>=|<=|!=|<|>)\s*([0-9]+(?:\.[0-9]+){0,2})\s*", bound)
+        clause = re.fullmatch(r"[ \t]*(==|>=|<=|!=|<|>)[ \t]*([0-9]+(?:\.[0-9]+){0,2})[ \t]*", bound)
         if clause is None:
             return name, []
         bounds.append(clause[1] + clause[2])
@@ -97,6 +97,9 @@ def read_init_version(source: str, path: str) -> str:
         or not isinstance(assignments[0].value, str)
     ):
         raise SourceError(f"{path} must have one literal __version__ assignment")
+    literal = ast.get_source_segment(source, assignments[0])
+    if literal not in {f'"{assignments[0].value}"', f"'{assignments[0].value}'"}:
+        raise SourceError(f"{path} must use one plain string for Hatch's version")
     return assignments[0].value
 
 
@@ -109,7 +112,24 @@ def read_requirement(requirements: list[str], distribution: str, label: str) -> 
 
 def collect_markers(sources: dict[str, str]) -> list[Marker]:
     markers = [Marker(path, "__version__", read_init_version(sources[path], path)) for path in INIT_FILES]
-    extras = tomllib.loads(sources[CORE_PROJECT])["project"]["optional-dependencies"]
+    metadata = {}
+    for item in markers:
+        _, package, initializer = item.path.split("/", 2)
+        path = f"packages/{package}/pyproject.toml"
+        document = tomllib.loads(sources[path])
+        project = document["project"]
+        version_source = document["tool"]["hatch"]["version"]
+        if (
+            document["build-system"]["build-backend"] != "hatchling.build"
+            or "version" in project
+            or "version" not in project.get("dynamic", [])
+            or version_source != {"path": initializer}
+        ):
+            raise SourceError(f"{path} must build the dynamic version from {initializer} with Hatchling")
+        metadata[path] = project
+    extras = metadata[CORE_PROJECT]["optional-dependencies"]
+    if not isinstance(extras, dict):
+        raise SourceError(f"{CORE_PROJECT} optional-dependencies must be a TOML table")
     for extra in sorted(extras.keys() | CORE_EXTRAS.keys()):
         expected = CORE_EXTRAS.get(extra, set())
         entries = extras.get(extra, [])
@@ -121,7 +141,7 @@ def collect_markers(sources: dict[str, str]) -> list[Marker]:
 
     for package, distributions in COMPANION_REQUIREMENTS.items():
         path = f"packages/{package}/pyproject.toml"
-        entries = tomllib.loads(sources[path])["project"]["dependencies"]
+        entries = metadata[path]["dependencies"]
         for distribution in distributions:
             requirement = read_requirement(entries, distribution, path)
             markers.append(Marker(path, "dependency", requirement, distribution, companion=True))
@@ -179,7 +199,10 @@ def main() -> int:
     mode.add_argument("--bump", metavar="VERSION", help="Print a validated git apply patch without editing files")
     arguments = parser.parse_args()
     try:
-        sources = {path: (ROOT / path).read_text(encoding="utf-8") for path in SOURCE_FILES}
+        sources = {}
+        for path in SOURCE_FILES:
+            with (ROOT / path).open(encoding="utf-8", newline="") as handle:
+                sources[path] = handle.read()
         markers = collect_markers(sources)
         version = markers[0].value if arguments.version is None else arguments.version.removeprefix("v")
         validate(markers, version)

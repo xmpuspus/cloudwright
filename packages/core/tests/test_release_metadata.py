@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from pathlib import Path
 
 import cloudwright
 import pytest
+import yaml
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 
@@ -19,21 +21,27 @@ def _next_major(version: str) -> int:
     return int(version.split(".")[0]) + 1
 
 
-def test_companion_packages_require_this_core_release():
-    expected = f"cloudwright-ai>={cloudwright.__version__},<{_next_major(cloudwright.__version__)}"
+def _has_companion_pin(dependencies, package, version):
+    expected = {f">={version}", f"<{_next_major(version)}"}
+    for dependency in dependencies:
+        candidate = dependency.strip()
+        if candidate.startswith(package):
+            bounds = candidate.removeprefix(package).split(",")
+            if {bound.replace(" ", "").replace("\t", "") for bound in bounds} == expected:
+                return True
+    return False
 
+
+def test_companion_packages_require_this_core_release():
     for package in ("cli", "web", "mcp"):
         metadata = tomllib.loads((REPOSITORY / f"packages/{package}/pyproject.toml").read_text())
-        assert expected in metadata["project"]["dependencies"]
+        assert _has_companion_pin(metadata["project"]["dependencies"], "cloudwright-ai", cloudwright.__version__)
 
 
 def test_standalone_mcp_package_installs_the_cli_launcher():
     metadata = tomllib.loads((REPOSITORY / "packages/mcp/pyproject.toml").read_text())
 
-    assert (
-        f"cloudwright-ai-cli>={cloudwright.__version__},<{_next_major(cloudwright.__version__)}"
-        in metadata["project"]["dependencies"]
-    )
+    assert _has_companion_pin(metadata["project"]["dependencies"], "cloudwright-ai-cli", cloudwright.__version__)
 
 
 def test_mcp_inventory_documents_the_migration_group():
@@ -105,7 +113,7 @@ def test_prepared_release_patch_produces_synchronized_metadata(metadata_checkout
     ("package", "distribution"),
     [("cli", "cloudwright-ai"), ("web", "cloudwright-ai"), ("mcp", "cloudwright-ai"), ("mcp", "cloudwright-ai-cli")],
 )
-@pytest.mark.parametrize("invalid", ["floor", "ceiling", "unbounded", "extra", "split-version"])
+@pytest.mark.parametrize("invalid", ["floor", "ceiling", "unbounded", "extra", "split-version", "newline"])
 def test_bad_companion_ranges_fail(metadata_checkout, package, distribution, invalid):
     path = metadata_checkout / f"packages/{package}/pyproject.toml"
     version = cloudwright.__version__
@@ -117,12 +125,13 @@ def test_bad_companion_ranges_fail(metadata_checkout, package, distribution, inv
         "unbounded": f"{distribution}>={version}",
         "extra": f"{original},!=9.0.0",
         "split-version": f"{distribution}>={version.replace('.', '. ', 1)},<{next_major}",
+        "newline": f"{distribution}>={version},\\n<{next_major}",
     }[invalid]
     path.write_text(path.read_text().replace(original, malformed), encoding="utf-8")
     result = _check(metadata_checkout, version)
     assert result.returncode == 1
     assert f"packages/{package}/pyproject.toml" in result.stderr
-    assert malformed in result.stderr
+    assert repr(malformed.replace("\\n", "\n")) in result.stderr
     assert original in result.stderr
 
 
@@ -147,10 +156,11 @@ def test_explicit_empty_version_is_invalid(metadata_checkout, arguments):
 def test_bump_patch_preserves_a_missing_final_newline(metadata_checkout):
     path = metadata_checkout / "packages/core/cloudwright/__init__.py"
     path.write_text(f'__version__ = "{cloudwright.__version__}"')
-    proposed = _check(metadata_checkout, "--bump", "2.0.0")
+    target = "2.0.1" if cloudwright.__version__ == "2.0.0" else "2.0.0"
+    proposed = _check(metadata_checkout, "--bump", target)
     assert proposed.returncode == 0, proposed.stderr
     subprocess.run(["git", "apply"], input=proposed.stdout, cwd=metadata_checkout, text=True, check=True)
-    assert path.read_text() == '__version__ = "2.0.0"'
+    assert path.read_text() == f'__version__ = "{target}"'
 
 
 @pytest.mark.parametrize("field", ["server", "package"])
@@ -165,6 +175,67 @@ def test_mcp_registry_versions_are_checked_independently(metadata_checkout, fiel
     result = _check(metadata_checkout)
     assert result.returncode == 1
     assert "server.json" in result.stderr and "9.0.0" in result.stderr
+
+
+def test_mcp_registry_matches_by_package_identity(metadata_checkout):
+    path = metadata_checkout / "server.json"
+    registry = json.loads(path.read_text())
+    registry["packages"].insert(0, {"identifier": "unrelated", "version": "9.0.0"})
+    path.write_text(json.dumps(registry))
+    current = _check(metadata_checkout)
+    assert current.returncode == 0, current.stderr
+
+
+@pytest.mark.parametrize("change", ["static", "path", "concatenated"])
+def test_checker_rejects_divergent_hatch_version_sources(metadata_checkout, change):
+    if change == "concatenated":
+        package = metadata_checkout / "packages/cli/cloudwright_cli/__init__.py"
+        major, rest = cloudwright.__version__.split(".", 1)
+        package.write_text(f'__version__ = "{major}" ".{rest}"\n')
+    else:
+        package = metadata_checkout / "packages/cli/pyproject.toml"
+        source = package.read_text()
+        if change == "static":
+            source = source.replace('dynamic = ["version"]', 'version = "0.0.1"')
+        else:
+            source = source.replace('path = "cloudwright_cli/__init__.py"', 'path = "other_version.py"')
+        package.write_text(source)
+    result = _check(metadata_checkout)
+    assert result.returncode == 1 and "Hatch" in result.stderr
+
+
+def test_bump_patch_preserves_crlf(metadata_checkout):
+    cli = metadata_checkout / "packages/cli/cloudwright_cli/__init__.py"
+    cli.write_bytes(cli.read_bytes().replace(b"\n", b"\r\n"))
+    target = "2.0.1" if cloudwright.__version__ == "2.0.0" else "2.0.0"
+    proposed = subprocess.run(
+        [sys.executable, "scripts/check_version_sync.py", "--bump", target],
+        cwd=metadata_checkout,
+        capture_output=True,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-c", "core.autocrlf=false", "apply"], input=proposed.stdout, cwd=metadata_checkout, check=True
+    )
+    assert f'__version__ = "{target}"\r\n'.encode() in cli.read_bytes()
+
+
+def test_ci_checks_the_workflow_tag_version(metadata_checkout):
+    workflow = yaml.safe_load((REPOSITORY / ".github/workflows/ci.yml").read_text())
+    command = next(
+        step["run"]
+        for step in workflow["jobs"]["version-sync"]["steps"]
+        if "check_version_sync.py" in step.get("run", "")
+    )
+    other = "v2.0.1" if cloudwright.__version__ == "2.0.0" else "v2.0.0"
+    run = subprocess.run(
+        ["bash", "-e", "-c", command],
+        cwd=metadata_checkout,
+        capture_output=True,
+        text=True,
+        env=os.environ | {"GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": other},
+    )
+    assert run.returncode == 1 and "Version mismatch" in run.stderr
 
 
 def test_v2_rejects_stale_1x_ceilings(metadata_checkout):

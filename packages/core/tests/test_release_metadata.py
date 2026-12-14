@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -24,9 +25,9 @@ def _next_major(version: str) -> int:
 def _has_companion_pin(dependencies, package, version):
     expected = {f">={version}", f"<{_next_major(version)}"}
     for dependency in dependencies:
-        candidate = dependency.strip()
-        if candidate.startswith(package):
-            bounds = candidate.removeprefix(package).split(",")
+        candidate = re.match(r"[ \t]*([A-Za-z0-9][A-Za-z0-9._-]*)(.*)", dependency)
+        if candidate and re.sub(r"[-_.]+", "-", candidate[1].lower()) == package:
+            bounds = candidate[2].split(",")
             if {bound.replace(" ", "").replace("\t", "") for bound in bounds} == expected:
                 return True
     return False
@@ -119,6 +120,12 @@ def test_bad_companion_ranges_fail(metadata_checkout, package, distribution, inv
     version = cloudwright.__version__
     next_major = _next_major(version)
     original = f"{distribution}>={version},<{next_major}"
+    source = path.read_text()
+    current = next(
+        pin
+        for pin in tomllib.loads(source)["project"]["dependencies"]
+        if _has_companion_pin([pin], distribution, version)
+    )
     malformed = {
         "floor": f"{distribution}>=1.0.0,<{next_major}",
         "ceiling": f"{distribution}>={version},<{next_major + 1}",
@@ -127,7 +134,8 @@ def test_bad_companion_ranges_fail(metadata_checkout, package, distribution, inv
         "split-version": f"{distribution}>={version.replace('.', '. ', 1)},<{next_major}",
         "newline": f"{distribution}>={version},\\n<{next_major}",
     }[invalid]
-    path.write_text(path.read_text().replace(original, malformed), encoding="utf-8")
+    assert current in source
+    path.write_text(source.replace(current, malformed), encoding="utf-8")
     result = _check(metadata_checkout, version)
     assert result.returncode == 1
     assert f"packages/{package}/pyproject.toml" in result.stderr
@@ -180,18 +188,32 @@ def test_mcp_registry_versions_are_checked_independently(metadata_checkout, fiel
 def test_mcp_registry_matches_by_package_identity(metadata_checkout):
     path = metadata_checkout / "server.json"
     registry = json.loads(path.read_text())
-    registry["packages"].insert(0, {"identifier": "unrelated", "version": "9.0.0"})
+    registry["packages"].insert(0, {"identifier": "unrelated", "version": cloudwright.__version__})
     path.write_text(json.dumps(registry))
     current = _check(metadata_checkout)
     assert current.returncode == 0, current.stderr
+    target = "2.0.1" if cloudwright.__version__ == "2.0.0" else "2.0.0"
+    proposed = _check(metadata_checkout, "--bump", target)
+    assert proposed.returncode == 0, proposed.stderr
+    subprocess.run(["git", "apply"], input=proposed.stdout, cwd=metadata_checkout, text=True, check=True)
+    changed = json.loads(path.read_text())
+    assert changed["packages"][0]["version"] == cloudwright.__version__
+    assert changed["packages"][1]["version"] == target
 
 
-@pytest.mark.parametrize("change", ["static", "path", "concatenated"])
+@pytest.mark.parametrize("change", ["static", "path", "concatenated", "version-alias", "docstring", "annotated"])
 def test_checker_rejects_divergent_hatch_version_sources(metadata_checkout, change):
-    if change == "concatenated":
+    if change in {"concatenated", "version-alias", "docstring", "annotated"}:
         package = metadata_checkout / "packages/cli/cloudwright_cli/__init__.py"
         major, rest = cloudwright.__version__.split(".", 1)
-        package.write_text(f'__version__ = "{major}" ".{rest}"\n')
+        original = package.read_text()
+        content = {
+            "concatenated": f'__version__ = "{major}" ".{rest}"\n',
+            "version-alias": 'VERSION = "9.0.0"\n' + original,
+            "docstring": '"""Example\n__version__ = "9.0.0"\n"""\n' + original,
+            "annotated": original + '\n__version__: str = "9.0.0"\n',
+        }[change]
+        package.write_text(content)
     else:
         package = metadata_checkout / "packages/cli/pyproject.toml"
         source = package.read_text()
@@ -201,7 +223,8 @@ def test_checker_rejects_divergent_hatch_version_sources(metadata_checkout, chan
             source = source.replace('path = "cloudwright_cli/__init__.py"', 'path = "other_version.py"')
         package.write_text(source)
     result = _check(metadata_checkout)
-    assert result.returncode == 1 and "Hatch" in result.stderr
+    assert result.returncode == 1
+    assert "Hatch" in result.stderr or "assign __version__" in result.stderr
 
 
 def test_bump_patch_preserves_crlf(metadata_checkout):
@@ -220,6 +243,30 @@ def test_bump_patch_preserves_crlf(metadata_checkout):
     assert f'__version__ = "{target}"\r\n'.encode() in cli.read_bytes()
 
 
+def test_bump_patch_preserves_a_unicode_separator_in_a_comment(metadata_checkout):
+    cli = metadata_checkout / "packages/cli/cloudwright_cli/__init__.py"
+    comment = f"# A Unicode separator {chr(0x2028)} within this Git line\n"
+    cli.write_text(comment + cli.read_text())
+    target = "2.0.1" if cloudwright.__version__ == "2.0.0" else "2.0.0"
+    proposed = _check(metadata_checkout, "--bump", target)
+    assert proposed.returncode == 0, proposed.stderr
+    subprocess.run(["git", "apply"], input=proposed.stdout, cwd=metadata_checkout, text=True, check=True)
+    assert cli.read_text().startswith(comment)
+    assert f'__version__ = "{target}"' in cli.read_text()
+
+
+def test_companion_requirements_must_be_an_array(metadata_checkout):
+    path = metadata_checkout / "packages/cli/pyproject.toml"
+    source = path.read_text()
+    start = source.index("dependencies = [")
+    stop = source.index("\n]", start) + len("\n]")
+    pin = f"cloudwright-ai>={cloudwright.__version__},<{_next_major(cloudwright.__version__)}"
+    path.write_text(source[:start] + f'dependencies = {{ "{pin}" = true }}' + source[stop:])
+    result = _check(metadata_checkout)
+    assert result.returncode == 1
+    assert "must be an array" in result.stderr
+
+
 def test_ci_checks_the_workflow_tag_version(metadata_checkout):
     workflow = yaml.safe_load((REPOSITORY / ".github/workflows/ci.yml").read_text())
     command = next(
@@ -228,14 +275,17 @@ def test_ci_checks_the_workflow_tag_version(metadata_checkout):
         if "check_version_sync.py" in step.get("run", "")
     )
     other = "v2.0.1" if cloudwright.__version__ == "2.0.0" else "v2.0.0"
-    run = subprocess.run(
-        ["bash", "-e", "-c", command],
-        cwd=metadata_checkout,
-        capture_output=True,
-        text=True,
-        env=os.environ | {"GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": other},
-    )
-    assert run.returncode == 1 and "Version mismatch" in run.stderr
+    for tag, code in ((f"v{cloudwright.__version__}", 0), (other, 1)):
+        run = subprocess.run(
+            ["bash", "-e", "-c", command],
+            cwd=metadata_checkout,
+            capture_output=True,
+            text=True,
+            env=os.environ | {"GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": tag},
+        )
+        assert run.returncode == code
+        if code:
+            assert "Version mismatch" in run.stderr
 
 
 def test_v2_rejects_stale_1x_ceilings(metadata_checkout):

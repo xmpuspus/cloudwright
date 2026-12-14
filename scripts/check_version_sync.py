@@ -16,6 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+HATCH_VERSION = re.compile(r"""^(__version__|VERSION) *= *(['"])v?(?P<version>.+?)\2""", re.IGNORECASE | re.MULTILINE)
 INIT_FILES = (
     "packages/core/cloudwright/__init__.py",
     "packages/cli/cloudwright_cli/__init__.py",
@@ -85,9 +86,10 @@ def split_requirement(requirement: str) -> tuple[str, list[str]]:
 
 
 def read_init_version(source: str, path: str) -> str:
+    parsed = ast.parse(source, filename=path)
     assignments = [
         node.value
-        for node in ast.parse(source, filename=path).body
+        for node in parsed.body
         if isinstance(node, ast.Assign)
         and any(isinstance(target, ast.Name) and target.id == "__version__" for target in node.targets)
     ]
@@ -100,10 +102,22 @@ def read_init_version(source: str, path: str) -> str:
     literal = ast.get_source_segment(source, assignments[0])
     if literal not in {f'"{assignments[0].value}"', f"'{assignments[0].value}'"}:
         raise SourceError(f"{path} must use one plain string for Hatch's version")
+    stores = [
+        node
+        for node in ast.walk(parsed)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id == "__version__"
+    ]
+    if len(stores) != 1:
+        raise SourceError(f"{path} cannot assign __version__ a second time")
+    hatch = HATCH_VERSION.search(source)
+    if hatch is None or hatch["version"] != assignments[0].value:
+        raise SourceError(f"{path} gives Hatchling a different version than the Python initializer")
     return assignments[0].value
 
 
 def read_requirement(requirements: list[str], distribution: str, label: str) -> str:
+    if not isinstance(requirements, list) or not all(isinstance(entry, str) for entry in requirements):
+        raise SourceError(f"{label} dependencies must be an array of requirement strings")
     matches = [entry for entry in requirements if split_requirement(entry)[0] == distribution]
     if len(matches) != 1:
         raise SourceError(f"{label} must declare exactly one {distribution} dependency (found {len(matches)})")
@@ -133,6 +147,8 @@ def collect_markers(sources: dict[str, str]) -> list[Marker]:
     for extra in sorted(extras.keys() | CORE_EXTRAS.keys()):
         expected = CORE_EXTRAS.get(extra, set())
         entries = extras.get(extra, [])
+        if not isinstance(entries, list) or not all(isinstance(entry, str) for entry in entries):
+            raise SourceError(f"{CORE_PROJECT} extra [{extra}] must be an array of requirement strings")
         names = {split_requirement(entry)[0] for entry in entries}
         label = f"extra [{extra}]"
         for distribution in sorted(expected | {name for name in names if name.startswith("cloudwright-ai-")}):
@@ -171,7 +187,9 @@ def bump_patch(sources: dict[str, str], markers: list[Marker], version: str) -> 
     if re.fullmatch(VERSION, version) is None:
         raise SourceError(f"Expected a stable X.Y.Z version, found {version!r}")
     updated = sources.copy()
-    replacements = Counter((item.path, item.value, item.expected(version)) for item in markers)
+    replacements = Counter(
+        (item.path, item.value, item.expected(version)) for item in markers if item.path != "server.json"
+    )
     for (path, old, new), expected_count in replacements.items():
         token = re.compile(r"""(["'])""" + re.escape(old) + r"\1")
         updated[path], count = token.subn(lambda match: f"{match[1]}{new}{match[1]}", updated[path])
@@ -179,17 +197,31 @@ def bump_patch(sources: dict[str, str], markers: list[Marker], version: str) -> 
             raise SourceError(
                 f"{path} does not have exactly {expected_count} unambiguous quoted occurrences of {old!r}"
             )
+    server_source = sources["server.json"]
+    server = json.loads(server_source)
+    package = next(record for record in server["packages"] if record["identifier"] == "cloudwright-ai-mcp")
+    if server["version"] != version or package["version"] != version:
+        server["version"] = package["version"] = version
+        newline = "\r\n" if "\r\n" in server_source else "\n"
+        updated["server.json"] = json.dumps(server, indent=2, ensure_ascii=False).replace("\n", newline)
+        if server_source.endswith("\n"):
+            updated["server.json"] += newline
     validate(collect_markers(updated), version)
     return "".join(
         line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
         for path, original in sources.items()
         for line in unified_diff(
-            original.splitlines(keepends=True),
-            updated[path].splitlines(keepends=True),
+            git_lines(original),
+            git_lines(updated[path]),
             fromfile=f"a/{path}",
             tofile=f"b/{path}",
         )
     )
+
+
+def git_lines(text: str) -> list[str]:
+    *lines, tail = text.split("\n")
+    return [line + "\n" for line in lines] + ([tail] if tail else [])
 
 
 def main() -> int:

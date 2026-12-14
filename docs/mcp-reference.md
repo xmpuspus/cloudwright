@@ -1,6 +1,6 @@
 # MCP Reference
 
-Cloudwright exposes 29 tools across 10 groups through a Model Context Protocol (MCP) server. Supported clients include Claude Code, Cursor, Cline, Windsurf, GitHub Copilot, Zed, Codex CLI, Junie, Kiro, and Antigravity. Run `cloudwright integrate --harness <name>` to generate the wiring for your client. See [integrations.md](integrations.md).
+Cloudwright exposes 31 tools across 12 groups through a Model Context Protocol (MCP) server. Supported clients include Claude Code, Cursor, Cline, Windsurf, GitHub Copilot, Zed, Codex CLI, Junie, Kiro, and Antigravity. Run `cloudwright integrate --harness <name>` to generate the wiring for your client. See [integrations.md](integrations.md).
 
 Related: [Getting Started](getting-started.md) | [CLI Reference](cli-reference.md) | [Troubleshooting](troubleshooting.md) | [README](../README.md)
 
@@ -47,7 +47,7 @@ Restart Claude Desktop after editing the file.
 ## Start the server manually
 
 ```bash
-# All 29 tools, stdio transport (default)
+# All 31 tools, stdio transport (default)
 cloudwright mcp
 
 # Subset of tool groups
@@ -181,6 +181,20 @@ Read-only migration planning and evidence checks. These tools do not need an LLM
 | `plan_migration` | Build dependency-ordered migration waves, supplied-cost economics, and acceptance gates from a `MigrationProject`. Read-only. |
 | `import_migration_inventory` | Build a draft `MigrationProject` from dated inventory, preserving discovery limits and review decisions. See [Inventory migration](inventory-migration.md). |
 | `verify_migration` | Rebuild the assessment from a `MigrationProject`, check `EvidenceInput`, and return the closure decision with every failed or missing gate. |
+
+---
+
+### history (1 tool)
+
+| Tool | Description |
+|---|---|
+| `get_history_record` | Look up a record by digest in the host-configured project. The receipt omits the stored design and reports whether review inputs still match. See [Project history](project-history.md). |
+
+### patterns (1 tool)
+
+| Tool | Description |
+|---|---|
+| `get_approved_pattern` | Read the host-configured project's active CALM version and digest. An explicit version must match the pin. An optional refresh verifies that same version and reports a remote match, local pin, or failed refresh. See [Pattern approvals](project-patterns.md). |
 
 ---
 

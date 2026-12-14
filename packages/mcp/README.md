@@ -49,6 +49,8 @@ Or add to your MCP client configuration:
 - **plan_migration**: builds dependency-ordered waves, supplied-cost economics, and acceptance gates
 - **import_migration_inventory**: builds a draft project and exposes dependencies, mapping gaps, and collection coverage
 - **verify_migration**: rebuilds migration gates and checks evidence for a visible closure decision
+- **get_history_record**: read a record by digest in the host-configured history project
+- **get_approved_pattern**: read the active CALM version and digest in the host-configured approval store
 - **chat_create_session**: Create a persistent multi-turn design session
 - **chat_send**: Send a message to an existing session
 - **chat_list_sessions**: List all saved sessions

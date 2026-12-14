@@ -35,14 +35,16 @@ def test_standalone_mcp_package_installs_the_cli_launcher():
     )
 
 
-def test_mcp_inventory_documents_the_migration_group():
+def test_mcp_inventory_documents_product_groups():
     repository_root = Path(__file__).parents[3]
     readme = (repository_root / "README.md").read_text()
     reference = (repository_root / "docs/mcp-reference.md").read_text()
 
-    assert "29 tools in 10 groups" in readme
-    assert "29 tools across 10 groups" in reference
+    assert "31 tools in 12 groups" in readme
+    assert "31 tools across 12 groups" in reference
     assert "### migration (3 tools)" in reference
+    assert "### history (1 tool)" in reference
+    assert "### patterns (1 tool)" in reference
 
 
 @pytest.fixture

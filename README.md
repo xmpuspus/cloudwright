@@ -118,8 +118,8 @@ Copilot, Zed, Codex CLI, Junie, Kiro and Antigravity. Aider gets a CLI-pipe reci
 no MCP. Every client wants a different shape: Zed wants `context_servers`, Copilot wants `servers`, and Codex
 wants a TOML table.
 
-The server exposes 29 tools in 10 groups: design, cost, validate, analyze, export, session, review, compliance,
-plan and migration. Full matrix in [docs/integrations.md](docs/integrations.md).
+The server exposes 31 tools in 12 groups: design, cost, validate, analyze, export, session, review, compliance,
+plan, migration, history, and patterns. Full matrix in [docs/integrations.md](docs/integrations.md).
 
 
 ## Compare forecasts with bills and inference rates

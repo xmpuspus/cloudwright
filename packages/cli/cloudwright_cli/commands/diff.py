@@ -35,7 +35,7 @@ def diff(
     if result.summary:
         console.print(f"[dim]{result.summary}[/dim]\n")
 
-    if not result.added and not result.removed and not result.changed:
+    if not (result.added or result.removed or result.changed or result.connection_changes or result.cost_delta):
         console.print("[green]No changes detected.[/green]")
         return
 
@@ -69,6 +69,14 @@ def diff(
                 delta_str,
             )
         console.print(table)
+
+    if result.connection_changes:
+        console.print("[bold]Connections[/bold]")
+        for change in result.connection_changes:
+            fields = f" [{change.field}] {change.old_value} → {change.new_value}" if change.field else ""
+            console.print(
+                "  " + change.change_type + " " + change.source + " → " + change.target + fields, markup=False
+            )
 
     if result.cost_delta != 0.0:
         delta_str = _fmt_delta(result.cost_delta)

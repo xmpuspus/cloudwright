@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+import asyncio
+import os
+from pathlib import Path
+
+import pytest
+from cloudwright import ArchSpec
+from cloudwright.change_review import ChangeReviewOptions
+from cloudwright_cli.main import app
+from cloudwright_cli.terminal_review import ConfirmDiscard, SaveAs, TerminalReview
+from textual.widgets import Input, OptionList, Static, TextArea
+from typer.testing import CliRunner
+
+EXAMPLES = Path(__file__).resolve().parents[3] / "examples" / "change-review"
+
+
+@pytest.fixture
+def designs():
+    base = ArchSpec.from_file(EXAMPLES / "base.yaml")
+    current = ArchSpec.from_file(EXAMPLES / "head-saved.yaml")
+    return base, current
+
+
+def _app(current, baseline, *, no_color=False):
+    return TerminalReview(
+        current,
+        baseline,
+        ChangeReviewOptions(compliance=["soc2"]),
+        current_path=EXAMPLES / "head-saved.yaml",
+        baseline_path=EXAMPLES / "base.yaml" if baseline is not None else None,
+        no_color=no_color,
+    )
+
+
+async def _wait_for_report(pilot, terminal, revision=0):
+    async with asyncio.timeout(12):
+        while terminal.report is None or terminal.report_revision != revision:
+            await pilot.pause(0.05)
+
+
+def _record(terminal, name):
+    output = os.environ.get("CLOUDWRIGHT_TUI_EVIDENCE")
+    if output:
+        path = Path(output)
+        path.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text(terminal.export_screenshot(title=name), encoding="utf-8")
+
+
+def test_tui_requires_a_terminal_and_preserves_json_stdout():
+    runner = CliRunner()
+    file = str(EXAMPLES / "head-saved.yaml")
+    result = runner.invoke(app, ["tui", file])
+    assert result.exit_code == 2
+    assert not result.stdout
+    assert "interactive terminal" in result.stderr
+    structured = runner.invoke(app, ["--json", "tui", file])
+    assert structured.exit_code == 2
+    assert '"code": "terminal_required"' in structured.stdout
+    assert "\x1b[" not in structured.stdout
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [80, 120])
+async def test_review_navigation_and_exact_row_return(designs, width):
+    base, current = designs
+    current.connections[-1].port = 5433
+    terminal = _app(current, base, no_color=width == 80)
+    async with terminal.run_test(size=(width, 28)) as pilot:
+        await _wait_for_report(pilot, terminal)
+        assert terminal.report.cost.delta_monthly == 140.16
+        assert terminal.report.introduced_blockers == 0
+        assert terminal.screen.has_class("-single" if width == 80 else "-dual")
+
+        await pilot.press("slash")
+        search = terminal.query_one("#review-search", Input)
+        assert terminal.focused is search
+        search.value = "web.config.count"
+        await pilot.press("enter", "enter")
+        assert terminal.inspected is not None
+        assert "Before: 2" in str(terminal.query_one("#review-detail", Static).render())
+        assert "After: 4" in str(terminal.query_one("#review-detail", Static).render())
+        item = terminal.inspected
+        assert (terminal.query_one("#review-rows").region.width > 0) is (width == 120)
+        _record(terminal, f"{width}-columns-resource.svg")
+        resized = 120 if width == 80 else 80
+        await pilot.resize_terminal(resized, 28)
+        await pilot.pause()
+        assert terminal.screen.has_class("-single" if resized == 80 else "-dual")
+        assert terminal.inspected == item
+        assert (terminal.query_one("#review-rows").region.width > 0) is (resized == 120)
+
+        await pilot.press("escape")
+        rows = terminal.query_one("#review-rows", OptionList)
+        assert terminal.focused is rows
+        assert rows.get_option_at_index(rows.highlighted).id == item
+
+        await pilot.press("slash")
+        search.value = "web→db.port"
+        await pilot.press("enter", "enter")
+        assert "Before: 5432" in str(terminal.query_one("#review-detail", Static).render())
+        edge = terminal.inspected
+        await pilot.press("escape")
+        assert rows.get_option_at_index(rows.highlighted).id == edge
+
+        await pilot.press("2", "slash")
+        search.value = "no logging service"
+        await pilot.press("enter", "enter")
+        assert "Architecture-wide finding" in str(terminal.query_one("#review-detail", Static).render())
+        global_finding = terminal.inspected
+        _record(terminal, f"{resized}-columns-global-finding.svg")
+        await pilot.press("escape")
+        assert rows.get_option_at_index(rows.highlighted).id == global_finding
+
+
+@pytest.mark.asyncio
+async def test_single_file_and_unchanged_baseline_are_distinct(designs, monkeypatch):
+    base, _ = designs
+    for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    for candidate in [None, base]:
+        terminal = _app(base, candidate)
+        async with terminal.run_test(size=(80, 26)) as pilot:
+            await _wait_for_report(pilot, terminal)
+            rows = terminal.query_one("#review-rows", OptionList)
+            label = rows.get_option_at_index(0).prompt
+            assert label == ("No comparison baseline was supplied." if candidate is None else "No rows to show.")
+            assert terminal.report.cost.delta_monthly == (None if candidate is None else 0)
+            await pilot.press("5")
+            assert "No preview evidence was supplied" in str(terminal.query_one("#plan-summary", Static).render())
+            await pilot.press("6")
+            assert terminal.query_one("#chat-prompt", Input).disabled
+            assert "Chat unavailable" in str(terminal.query_one("#chat-summary", Static).render())
+
+
+@pytest.mark.asyncio
+async def test_edit_recheck_save_copy_and_protect_unsaved(designs, tmp_path):
+    base, current = designs
+    path = tmp_path / "revised.json"
+    terminal = _app(current, base)
+    async with terminal.run_test(size=(120, 28)) as pilot:
+        await _wait_for_report(pilot, terminal)
+        await pilot.press("4")
+        editor = terminal.query_one("#spec-editor", TextArea)
+        editor.load_text(editor.text.replace("count: 4", "count: 3"))
+        await pilot.press("f2", "escape")
+        assert terminal.revision == 1
+        assert "Review stale" in str(terminal.query_one("#review-status", Static).render())
+        assert terminal.report.cost.delta_monthly == 140.16
+        await pilot.press("q")
+        assert isinstance(terminal.screen, ConfirmDiscard)
+        await pilot.press("escape", "r")
+        assert not isinstance(terminal.screen, ConfirmDiscard)
+        await _wait_for_report(pilot, terminal, 1)
+        assert terminal.report.cost.delta_monthly == 70.08
+
+        await pilot.press("s")
+        assert isinstance(terminal.screen, SaveAs)
+        terminal.screen.query_one(Input).value = str(path)
+        await pilot.press("enter")
+        assert ArchSpec.from_file(path).components[2].config["count"] == 3
+        assert ArchSpec.from_file(EXAMPLES / "head-saved.yaml").components[2].config["count"] == 4
+        assert "Saved revised.json" in str(terminal.query_one("#review-status", Static).render())
+
+        await pilot.press("4")
+        editor.load_text(editor.text.replace("count: 3", "count: 1"))
+        await pilot.press("f2", "escape", "s")
+        terminal.screen.query_one(Input).value = str(path)
+        await pilot.press("enter")
+        assert ArchSpec.from_file(path).components[2].config["count"] == 3
+        assert "already exists" in str(terminal.query_one("#review-status", Static).render())
+        await pilot.press("q")
+        assert isinstance(terminal.screen, ConfirmDiscard)
+        await pilot.press("tab", "enter")
+        assert ArchSpec.from_file(path).components[2].config["count"] == 3

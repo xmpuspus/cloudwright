@@ -29,6 +29,7 @@ from cloudwright_cli.commands.review_cmd import review
 from cloudwright_cli.commands.schema_cmd import schema
 from cloudwright_cli.commands.score_cmd import score
 from cloudwright_cli.commands.security_cmd import security_scan
+from cloudwright_cli.commands.tui_cmd import tui
 from cloudwright_cli.commands.validate import validate
 from cloudwright_cli.decorators import cloudwright_command
 
@@ -84,6 +85,7 @@ app.command()(cloudwright_command()(policy))
 app.command()(cloudwright_command()(score))
 app.command()(cloudwright_command()(review))
 app.command()(check)
+app.command()(tui)
 app.command()(cloudwright_command()(analyze))
 app.command()(cloudwright_command()(refresh))
 app.command()(cloudwright_command()(lint))

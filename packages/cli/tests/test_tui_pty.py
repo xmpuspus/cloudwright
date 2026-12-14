@@ -1,0 +1,167 @@
+"""Drive the shipped TUI entry point with real pseudo-terminal keystrokes."""
+
+from __future__ import annotations
+
+import errno
+import json
+import os
+import re
+import select
+import signal
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from cloudwright import ArchSpec
+
+fcntl = pytest.importorskip("fcntl")
+termios = pytest.importorskip("termios")
+
+EXAMPLES = Path(__file__).resolve().parents[3] / "examples" / "change-review"
+CONTROL_SEQUENCE = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+class TerminalRun:
+    def __init__(self, args: list[str], width: int):
+        entry = os.environ.get("CLOUDWRIGHT_TUI_BIN")
+        argv = [entry] if entry else [sys.executable, "-m", "cloudwright_cli"]
+        env = dict(os.environ)
+        for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "NO_COLOR", "FORCE_COLOR"):
+            env.pop(name, None)
+        env["TERM"] = "xterm-256color"
+        self.raw = bytearray()
+        self.events: list[dict] = []
+        self.master, slave = os.openpty()
+        self._set_width(width)
+        try:
+            self.process = subprocess.Popen(
+                [*argv, "tui", *args], stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True
+            )
+        except BaseException:
+            os.close(self.master)
+            raise
+        finally:
+            os.close(slave)
+
+    def _set_width(self, width: int) -> None:
+        fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", 28, width, 0, 0))
+        self.events.append({"width": width, "height": 28})
+
+    def resize(self, width: int) -> None:
+        self._set_width(width)
+        self.process.send_signal(signal.SIGWINCH)
+
+    def _read(self, seconds: float) -> bool:
+        ready, _, _ = select.select([self.master], [], [], seconds)
+        if not ready:
+            return False
+        try:
+            result = os.read(self.master, 65_536)
+        except OSError as error:
+            if error.errno != errno.EIO:
+                raise
+            return False
+        self.raw.extend(result)
+        return bool(result)
+
+    def expect(self, text: str, *, after: int = 0) -> None:
+        deadline = time.monotonic() + 18
+        while time.monotonic() < deadline:
+            plain = CONTROL_SEQUENCE.sub(b"", self.raw[after:]).decode(errors="replace")
+            if text in plain:
+                self.events.append({"screen_text": text})
+                return
+            if not self._read(0.15) and self.process.poll() is not None:
+                break
+        raise AssertionError(f"Missing {text!r} from PTY output:\n{plain[-2500:]}")
+
+    def send(self, keys: bytes) -> int:
+        after = len(self.raw)
+        os.write(self.master, keys)
+        self.events.append({"keys": keys.hex()})
+        return after
+
+    def wait_for_exit(self, seconds: float = 10) -> int:
+        deadline = time.monotonic() + seconds
+        while self.process.poll() is None and time.monotonic() < deadline:
+            self._read(0.1)
+        while self._read(0):
+            pass
+        assert self.process.poll() is not None, "The PTY process failed to exit."
+        return self.process.returncode
+
+    def record(self, name: str) -> None:
+        output = os.environ.get("CLOUDWRIGHT_TUI_EVIDENCE")
+        if output:
+            target = Path(output)
+            target.mkdir(parents=True, exist_ok=True)
+            (target / (name + ".ansi")).write_bytes(self.raw)
+            (target / (name + ".json")).write_text(json.dumps(self.events, indent=2) + "\n", encoding="utf-8")
+
+    def close(self) -> None:
+        try:
+            if self.process.poll() is None:
+                self.process.terminate()
+            self.process.wait(timeout=4)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+        finally:
+            os.close(self.master)
+
+
+@pytest.mark.parametrize("width", [80, 120])
+def test_tui_at_real_terminal_width(width, tmp_path):
+    saved = tmp_path / "saved-review.yaml"
+    terminal = TerminalRun(
+        [str(EXAMPLES / "head-saved.yaml"), "--base", str(EXAMPLES / "base.yaml"), "--no-color"], width
+    )
+    try:
+        terminal.expect("140.16 USD/month")
+        terminal.expect("Search rows", after=terminal.send(b"/"))
+        terminal.expect("Before: 2", after=terminal.send(b"web.config.count\r"))
+        terminal.expect("After: 4")
+        resize_to = 120 if width == 80 else 80
+        resize_start = len(terminal.raw)
+        terminal.resize(resize_to)
+        terminal.expect("Resource web", after=resize_start)
+        terminal.expect("Selected web.config.count", after=terminal.send(b"\x1b"))
+        last_keys = terminal.send(b"5")
+        terminal.expect("No preview evidence was supplied.", after=last_keys)
+        if width == 120:
+            terminal.expect("Save architecture as", after=terminal.send(b"s"))
+            terminal.expect("Saved saved-review.yaml", after=terminal.send(os.fsencode(saved) + b"\r"))
+            assert ArchSpec.from_file(saved) == ArchSpec.from_file(EXAMPLES / "head-saved.yaml")
+        terminal.expect("Chat unavailable.", after=terminal.send(b"6"))
+        terminal.send(b"q")
+        assert terminal.wait_for_exit() == 0
+        assert b"\x1b[38;" not in terminal.raw
+        assert b"\x1b[48;" not in terminal.raw
+    finally:
+        terminal.record(f"terminal-{width}-columns")
+        terminal.close()
+    if width == 120:
+        reopened = TerminalRun([str(saved)], width)
+        try:
+            reopened.expect("No comparison baseline was supplied.")
+            reopened.send(b"q")
+            assert reopened.wait_for_exit() == 0
+        finally:
+            reopened.record("terminal-open-saved-copy")
+            reopened.close()
+
+
+def test_missing_current_and_baseline_fail_at_entry_point(tmp_path):
+    for args, message in [
+        ([str(tmp_path / "missing.yaml")], "Current architecture file was not found."),
+        ([str(EXAMPLES / "head-saved.yaml"), "--base", str(tmp_path / "missing.yaml")], "Baseline file was not found."),
+    ]:
+        terminal = TerminalRun(args, 80)
+        try:
+            terminal.expect(message)
+            assert terminal.wait_for_exit() == 2
+        finally:
+            terminal.close()

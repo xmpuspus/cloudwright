@@ -6,8 +6,9 @@ from pathlib import Path
 import pytest
 from cloudwright.cost import CostEngine
 from cloudwright.critique import CritiqueFinding, CritiqueReport
-from cloudwright.designer import Architect
+from cloudwright.designer import Architect, _build_constraint_prompt
 from cloudwright.parsing import _parse_arch_spec
+from cloudwright.prompts import COMPARISON_SYSTEM, IMPORT_SYSTEM, MIGRATION_SYSTEM
 from cloudwright.spec import ArchSpec, Constraints
 
 FIXTURES = Path(__file__).resolve().parents[3] / "examples/change-review"
@@ -23,9 +24,11 @@ class ModelDouble:
         self.generated = generated
         self.repaired = repaired
         self.calls = []
+        self.system_prompts = []
 
     def generate(self, messages, system, max_tokens):
         self.calls.append("generate")
+        self.system_prompts.append(system)
         assert self.generated is not None
         return self.generated, {}
 
@@ -58,6 +61,57 @@ def test_template_and_generation_assess_same_requirements(template, monkeypatch)
         "policy": "violated",
     }
     assert results["budget"]["overrun"] == pytest.approx(75.59)
+
+
+def test_shipped_aws_template_runs_offline_and_reports_its_own_budget_overrun():
+    llm = ModelDouble()
+    limits = Constraints(budget_monthly=500, regions=["us-east-1"], availability=99.99, compliance=["soc2"])
+    spec = Architect(llm=llm).design(TEMPLATE_DESCRIPTION, limits, provider="AWS")
+    assert llm.calls == []
+    assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
+    assert spec.provider == "aws"
+    assert spec.cost_estimate.monthly_total == pytest.approx(541.59)
+    assert next(row.monthly for row in spec.cost_estimate.breakdown if row.component_id == "cdn") == pytest.approx(8.50)
+    budget = _requirements(spec)["budget"]
+    assert budget["status"] == "violated"
+    assert budget["overrun"] == pytest.approx(41.59)
+
+
+@pytest.mark.parametrize(
+    ("instruction", "prompt"),
+    [
+        (f"Compare this {TEMPLATE_DESCRIPTION} against GCP", COMPARISON_SYSTEM),
+        (f"Migrate this {TEMPLATE_DESCRIPTION} to GCP", MIGRATION_SYSTEM),
+        (f"Import this {TEMPLATE_DESCRIPTION} from Terraform state", IMPORT_SYSTEM),
+    ],
+)
+def test_explicit_intent_routes_even_for_a_strong_bundled_template_match(instruction, prompt):
+    payload = ArchSpec.from_file(FIXTURES / "base.yaml").model_copy(update={"name": "From routed model"}).to_json()
+    llm = ModelDouble(generated=payload)
+    spec = Architect(llm=llm, repair=False).design(instruction)
+    assert llm.calls == ["generate"]
+    assert llm.system_prompts == [prompt]
+    assert spec.name == "From routed model"
+    assert "template_name" not in spec.metadata
+
+
+def test_a_word_that_contains_import_does_not_override_design_intent():
+    llm = ModelDouble()
+    spec = Architect(llm=llm, repair=False).design(f"{TEMPLATE_DESCRIPTION} for an important application")
+    assert llm.calls == []
+    assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
+
+
+@pytest.mark.parametrize("value", ["aws\nteam annotation", "", "unknown-provider"])
+def test_invalid_provider_is_rejected_before_template_or_model_use(value):
+    llm = ModelDouble(generated=ArchSpec.from_file(FIXTURES / "base.yaml").to_json())
+    architect = Architect(llm=llm, repair=False)
+    with pytest.raises(ValueError, match="Supported providers") as error:
+        architect.design(TEMPLATE_DESCRIPTION, provider=value)
+    assert llm.calls == []
+    assert "team annotation" not in str(error.value)
+    with pytest.raises(ValueError, match="Supported providers"):
+        _build_constraint_prompt(Constraints(), provider=value)
 
 
 @pytest.mark.parametrize("monthly_gb", [None, 0, 1000])

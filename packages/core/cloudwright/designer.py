@@ -31,7 +31,7 @@ from cloudwright.prompts import (
     MODIFY_REASONING_SYSTEM,
     MODIFY_SYSTEM,
 )
-from cloudwright.providers import get_equivalent
+from cloudwright.providers import PROVIDERS, get_equivalent
 from cloudwright.spec import Alternative, ArchSpec, Component, Constraints
 
 log = get_logger(__name__)
@@ -101,8 +101,9 @@ class Architect:
             raise ValueError(f"Unsupported pricing tier: {pricing_tier}.")
         if workload_profile is not None and workload_profile not in VALID_WORKLOAD_PROFILES:
             raise ValueError(f"Unsupported workload profile: {workload_profile}.")
-        provider = provider.lower() if provider else None
-        template_result = _match_template_for_design(description, provider)
+        provider = _normalize_provider(provider)
+        system = self._select_system_prompt(description)
+        template_result = _match_template_for_design(description, provider) if system == DESIGN_SYSTEM else None
         use_template = template_result is not None and template_result[1] >= 0.7
         if use_template:
             template, confidence = template_result
@@ -121,9 +122,7 @@ class Architect:
                 spec = spec.model_copy(update={"region": constraints.regions[0]})
         else:
             generate = (
-                self._design_two_stage
-                if self.two_stage and self._select_system_prompt(description) is DESIGN_SYSTEM
-                else self._design_single_shot
+                self._design_two_stage if self.two_stage and system == DESIGN_SYSTEM else self._design_single_shot
             )
             spec = generate(description, constraints, provider=provider, workload_profile=workload_profile)
             if template_result is not None:
@@ -357,22 +356,23 @@ class Architect:
         desc_lower = description.lower()
         import_keywords = {
             "import",
+            "importing",
             "terraform state",
             "cloudformation template",
             "existing infrastructure",
             "current setup",
         }
-        migrate_keywords = {"migrate", "re-architect", "modernize", "move to", "transition to"}
-        compare_phrases = {"compare", "versus", "cost comparison"}
-        compare_word_patterns = {r"\bvs\b", r"\btco\b"}
+        migrate_keywords = {"migrate", "migrating", "re-architect", "modernize", "move to", "transition to"}
+        compare_phrases = {"compare", "comparing", "versus", "cost comparison", "vs", "tco"}
 
-        if any(kw in desc_lower for kw in import_keywords):
+        def has_intent(phrases: set[str]) -> bool:
+            return any(re.search(rf"\b{re.escape(phrase)}\b", desc_lower) for phrase in phrases)
+
+        if has_intent(import_keywords):
             return IMPORT_SYSTEM
-        if any(kw in desc_lower for kw in migrate_keywords):
+        if has_intent(migrate_keywords):
             return MIGRATION_SYSTEM
-        if any(kw in desc_lower for kw in compare_phrases):
-            return COMPARISON_SYSTEM
-        if any(re.search(pat, desc_lower) for pat in compare_word_patterns):
+        if has_intent(compare_phrases):
             return COMPARISON_SYSTEM
         return DESIGN_SYSTEM
 
@@ -559,9 +559,19 @@ def _match_template_for_design(description: str, provider: str | None) -> tuple[
     return best_match, best_score
 
 
+def _normalize_provider(provider: str | None) -> str | None:
+    if provider is None:
+        return None
+    normalized = provider.lower() if isinstance(provider, str) else None
+    if normalized not in PROVIDERS:
+        raise ValueError(f"Unsupported cloud provider. Supported providers are {', '.join(sorted(PROVIDERS))}.")
+    return normalized
+
+
 def _build_constraint_prompt(constraints: Constraints, *, provider: str | None = None) -> str:
     sections: list[str] = []
 
+    provider = _normalize_provider(provider)
     if provider:
         sections.append(f"Cloud provider: {provider}.")
 

@@ -653,31 +653,39 @@ def _check_well_architected(spec: ArchSpec) -> ValidationResult:
     # Security
     has_waf = bool(svcs & _WAF_SERVICES)
     has_auth = bool(svcs & _AUTH_SERVICES)
-    unencrypted = _stores_encrypted(spec)
-    security_ok = has_waf and has_auth and len(unencrypted) == 0
-    checks.append(
-        ValidationCheck(
-            name="security",
-            category="security",
-            passed=security_ok,
-            severity="high",
-            detail=(
-                "WAF, auth, and encryption all present"
-                if security_ok
-                else "Missing: "
-                + ", ".join(
-                    filter(
-                        None,
-                        [
-                            "WAF" if not has_waf else None,
-                            "auth/IAM" if not has_auth else None,
-                            f"encryption on {', '.join(unencrypted)}" if unencrypted else None,
-                        ],
-                    )
-                )
+    unencrypted = sorted(_stores_encrypted(spec))
+    checks.extend(
+        [
+            ValidationCheck(
+                name="waf",
+                category="security",
+                passed=has_waf,
+                severity="high",
+                detail="WAF component present" if has_waf else "No WAF service found",
+                recommendation="Add a web application firewall in front of public endpoints.",
             ),
-            recommendation="Add WAF, IAM/auth service, and enable encryption on all data stores.",
-        )
+            ValidationCheck(
+                name="authentication",
+                category="security",
+                passed=has_auth,
+                severity="high",
+                detail="Authentication service present" if has_auth else "No authentication service found",
+                recommendation="Add an authentication or IAM service.",
+            ),
+            ValidationCheck(
+                name="encryption_at_rest",
+                category="security",
+                passed=not unencrypted,
+                severity="high",
+                subjects=unencrypted,
+                detail=(
+                    f"Missing encryption on: {', '.join(unencrypted)}"
+                    if unencrypted
+                    else "All data stores have encryption enabled"
+                ),
+                recommendation="Enable encryption at rest on all data stores.",
+            ),
+        ]
     )
 
     passed = all(c.passed for c in checks if c.severity == "high")
@@ -690,10 +698,9 @@ def _check_well_architected(spec: ArchSpec) -> ValidationResult:
 
 
 def _get_regions(spec: ArchSpec) -> list[str]:
-    """Get the regions from constraints or fall back to spec.region."""
-    if spec.constraints and spec.constraints.regions:
-        return spec.constraints.regions
-    return [spec.region]
+    """Include the deployment region and every region declared in constraints."""
+    declared = spec.constraints.regions if spec.constraints else []
+    return sorted({spec.region, *declared})
 
 
 def _check_fedramp(spec: ArchSpec) -> ValidationResult:
@@ -841,6 +848,8 @@ def _check_gdpr(spec: ArchSpec) -> ValidationResult:
             name="data_residency",
             category="data_protection",
             passed=len(non_eu) == 0,
+            subjects=non_eu,
+            subject_kind="region",
             severity="critical",
             detail=("All regions are within the EU" if not non_eu else f"Non-EU regions detected: {', '.join(non_eu)}"),
             recommendation="Deploy all components in EU regions (eu-west-1, eu-central-1, etc.).",

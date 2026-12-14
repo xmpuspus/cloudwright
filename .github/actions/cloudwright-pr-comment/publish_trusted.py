@@ -234,11 +234,10 @@ def _digest(value):
     return value
 
 
-def _plan_lines(report, head):
+def _plan_lines(plan, changed_count, head):
     lines = []
-    if report.get("terraform_changes"):
-        lines.append(f"- Terraform-related paths changed: {count(report['terraform_changes'])}.")
-    plan = report.get("terraform_plan")
+    if changed_count:
+        lines.append(f"- Terraform-related paths changed: {count(changed_count)}.")
     if plan is None:
         if lines:
             lines.append("- Terraform plan evidence unavailable.")
@@ -329,7 +328,7 @@ def render(report, repository, run_id, pair):
             "Unexpected architecture spec path.",
         )
         lines.append(f"- Architecture spec: `{spec_path}`")
-    lines.extend(_plan_lines(report, head))
+    lines.extend(_plan_lines(report.get("terraform_plan"), report.get("terraform_changes"), head))
     lines.extend(_calm_lines(report))
     result = report.get("review")
     if result is None:
@@ -382,7 +381,7 @@ def render(report, repository, run_id, pair):
             check = dictionary(check)
             check_status = check.get("status")
             require(
-                check_status in CHECK_STATES,
+                check_status in ("passed", "failed", "partial", "unavailable", "skipped"),
                 "Unexpected review check status.",
             )
             lines.append(f"- `{identifier(check.get('name'))}`: `{check_status}`")

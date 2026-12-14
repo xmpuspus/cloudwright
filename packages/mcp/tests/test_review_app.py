@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from inspect import signature
 
 import pytest
 from cloudwright_mcp import review_app
@@ -28,16 +29,19 @@ async def test_resource_discovery_and_offline_review_are_read_only(tmp_path, mon
     tools = {tool.name: tool for tool in await server.list_tools()}
     assert set(tools) == {"review_architecture", "review_change"}
     linked = tools["review_change"]
-    assert linked.meta["ui"]["resourceUri"] == review_app.RESOURCE_URI
     assert linked.annotations.readOnlyHint is True
     assert linked.annotations.openWorldHint is False
     catalog = await server.list_resources()
-    assert len(catalog) == 1 and str(catalog[0].uri) == review_app.RESOURCE_URI
-    (asset,) = await server.read_resource(review_app.RESOURCE_URI)
-    assert asset.mime_type == review_app.RESOURCE_MIME_TYPE
-    assert asset.meta["ui"]["csp"]["connectDomains"] == []
-    assert "default-src 'none'" in asset.content and "<script>unsafe()" not in asset.content
-    assert ".innerHTML" not in asset.content and "fetch(" not in asset.content
+    if "meta" in signature(server.resource).parameters:
+        assert linked.meta["ui"]["resourceUri"] == review_app.RESOURCE_URI
+        assert len(catalog) == 1 and str(catalog[0].uri) == review_app.RESOURCE_URI
+        (asset,) = await server.read_resource(review_app.RESOURCE_URI)
+        assert asset.mime_type == review_app.RESOURCE_MIME_TYPE
+        assert asset.meta["ui"]["csp"]["connectDomains"] == []
+        assert "default-src 'none'" in asset.content and "<script>unsafe()" not in asset.content
+        assert ".innerHTML" not in asset.content and "fetch(" not in asset.content
+    else:
+        assert linked.meta is None and catalog == []
 
     head = deepcopy(BASE)
     head["components"][0]["config"] = {"count": 4}

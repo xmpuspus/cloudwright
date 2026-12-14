@@ -6,6 +6,7 @@ import logging
 from collections import Counter
 from hashlib import sha256
 from importlib.resources import files
+from inspect import signature
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -20,6 +21,9 @@ log = logging.getLogger(__name__)
 
 
 def register_resource(mcp: FastMCP) -> dict | None:
+    if "meta" not in signature(mcp.resource).parameters:
+        log.info("This MCP SDK does not support app resources. Using text and structured review output.")
+        return None
     try:
         html = files("cloudwright_mcp").joinpath("static", "review-change.html").read_text(encoding="utf-8")
     except (OSError, UnicodeError):

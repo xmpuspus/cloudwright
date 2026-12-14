@@ -18,3 +18,5 @@ cloudwright --json reconcile-cost examples/finops-reconciliation/aws-mapping.jso
 ```
 
 Omit `--json` for a terminal table. Repeat `--actual` only for disjoint extracts. The web endpoint is `POST /api/cost/reconcile` and the MCP tool is `reconcile_aws_focus` in the `cost` group. Both accept `mapping` with the parsed JSON manifest and `csv_sources` with the file contents. The web endpoint follows the app's API key and request-size settings.
+
+In the canvas, open the Cost tab and select the manifest and extracts under Billing reconciliation. Replacing an input clears the old result. Download reconciliation exports only the redacted report.

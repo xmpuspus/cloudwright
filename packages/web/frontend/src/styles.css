@@ -1983,3 +1983,14 @@ dialog.modal::backdrop {
     height: auto;
   }
 }
+
+
+.reconciliation { border-top: 1px solid var(--border); }
+.reconciliation__form, .reconciliation__result { display: grid; gap: var(--space-4); margin-top: var(--space-4); }
+.reconciliation__form input { display: block; max-width: 100%; margin-top: var(--space-1); }
+.reconciliation__form button, .reconciliation__result button { justify-self: start; }
+.reconciliation__totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); gap: var(--space-3); }
+.reconciliation__totals section { border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--space-3); background: var(--surface); }
+.reconciliation__totals h3 { text-transform: capitalize; }
+.reconciliation dl { display: grid; grid-template-columns: 1fr auto; gap: var(--space-2); margin: var(--space-2) 0 0; }
+.reconciliation dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }

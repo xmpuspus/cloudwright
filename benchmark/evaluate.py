@@ -131,88 +131,50 @@ def evaluate_structural_validity(result: dict) -> dict:
     return {"score": 0, "pass": False, "reason": "no parseable structured output"}
 
 
-# Metric 2 — Cost Accuracy
+# Metric 2: Forecast accuracy and the independent budget check
 
 
 def evaluate_cost_accuracy(result: dict) -> dict:
-    """Accuracy of cost estimates: budget compliance (50%) + plausibility (50%)."""
-    expected = result.get("expected", {})
-    budget = expected.get("max_monthly_cost", 0)
+    """Measure matched forecast error for explicitly supplied comparable periods."""
+    from cloudwright.forecast_accuracy import PeriodCosts, measure_forecast
 
-    if result["tool"] == "cloudwright":
-        cost_out = result.get("cost_output")
-        if isinstance(cost_out, dict):
-            # CLI --json wraps in {"estimate": {...}}
-            estimate = cost_out.get("estimate", cost_out)
-            total = estimate.get("monthly_total") or estimate.get("total_monthly") or 0
-        else:
-            total = 0
+    forecast_data, actual_data = result.get("forecast"), result.get("actuals")
+    forecast = PeriodCosts.model_validate(forecast_data) if forecast_data is not None else None
+    actual = PeriodCosts.model_validate(actual_data) if actual_data is not None else None
+    accuracy = measure_forecast(forecast, actual)
+    score = None
+    if accuracy.weighted_absolute_error is not None:
+        score = round(max(0.0, 100.0 * (1 - float(accuracy.weighted_absolute_error))), 1)
+    return {**accuracy.model_dump(mode="json"), "score": score}
 
-        if total == 0:
-            return {"score": 0, "estimated": 0, "reason": "no cost estimate produced"}
 
-        if budget == 0:
-            return {"score": 75, "estimated": total, "reason": "estimate produced, no budget to validate against"}
+def evaluate_budget_compliance(result: dict) -> dict:
+    """Assess the budget without inventing an observed cost reference."""
+    from decimal import Decimal
 
-        # budget_compliance (50%): 100 if under budget, proportional penalty for overage
-        if total <= budget:
-            budget_score = 100
-        else:
-            overage_ratio = (total - budget) / budget
-            budget_score = max(0, 100 - overage_ratio * 100)
+    amount = None
+    if result.get("forecast") is not None:
+        from cloudwright.forecast_accuracy import PeriodCosts
 
-        # estimate_plausibility (50%): >$0 and <3x budget = full credit
-        if 0 < total < budget * 3:
-            plausibility_score = 100
-        else:
-            plausibility_score = max(0.0, 100.0 - (total - 3 * budget) / (3 * budget) * 100.0)
-
-        overall = (budget_score + plausibility_score) / 2
-        return {
-            "score": round(overall, 1),
-            "estimated": total,
-            "budget": budget,
-            "budget_compliance": round(budget_score, 1),
-            "estimate_plausibility": round(plausibility_score, 1),
-        }
-
-    # Claude raw — extract cost mentions from prose
-    text = result.get("raw_text", "")
-    # Match "$X,XXX/month" or "$X,XXX/mo" patterns
-    matches = re.findall(r"\$([\d,]+(?:\.\d+)?)\s*(?:per month|/month|/mo)", text, re.IGNORECASE)
-    if not matches:
-        return {"score": 0, "reason": "no cost estimate found in response"}
-
-    try:
-        # Take the first total-sounding cost figure
-        estimated = float(matches[0].replace(",", ""))
-    except ValueError:
-        return {"score": 0, "reason": "could not parse cost figure"}
-
-    if budget == 0:
-        return {"score": 75, "estimated": estimated, "reason": "estimate found, no budget constraint"}
-
-    # Budget compliance
-    if estimated <= budget:
-        budget_score = 100
+        amount = PeriodCosts.model_validate(result["forecast"]).total
+    elif result["tool"] == "cloudwright":
+        cost_output = result.get("cost_output")
+        if isinstance(cost_output, dict):
+            cost_data = cost_output.get("data", cost_output)
+            estimate = cost_data.get("estimate", cost_data)
+            if not estimate.get("unpriced_components"):
+                amount = estimate.get("monthly_total", estimate.get("total_monthly"))
     else:
-        overage_ratio = (estimated - budget) / budget
-        budget_score = max(0, 100 - overage_ratio * 100)
-
-    # Plausibility
-    if estimated > 0 and estimated < budget * 3:
-        plausibility_score = 100
-    else:
-        plausibility_score = 0
-
-    overall = (budget_score + plausibility_score) / 2
-    return {
-        "score": round(overall, 1),
-        "estimated": estimated,
-        "budget": budget,
-        "budget_compliance": round(budget_score, 1),
-        "estimate_plausibility": round(plausibility_score, 1),
-    }
+        match = re.search(r"\$([\d,]+(?:\.\d+)?)\s*(?:per month|/month|/mo)", result.get("raw_text") or "", re.IGNORECASE)
+        if match:
+            amount = match[1].replace(",", "")
+    budget = result.get("expected", {}).get("max_monthly_cost")
+    if amount is None or budget is None:
+        return {"status": "unknown", "estimated": str(amount) if amount is not None else None, "budget": budget}
+    measured, limit = Decimal(str(amount)), Decimal(str(budget))
+    if not measured.is_finite() or not limit.is_finite() or limit < 0:
+        raise ValueError("Invalid modeled cost or budget.")
+    return {"status": "met" if measured <= limit else "violated", "estimated": str(measured), "budget": str(limit)}
 
 
 # Metric 3 — Service Correctness
@@ -767,41 +729,30 @@ def evaluate_result(result: dict) -> dict:
         try:
             scores[name] = fn(result)
         except (TypeError, KeyError, ValueError, ImportError) as e:
-            scores[name] = {"score": 0, "error": str(e)}
+            invalid = None if name == "cost_accuracy" else 0
+            scores[name] = {"score": invalid, "status": "invalid", "error": str(e)}
     return scores
 
 
 def print_summary(evaluated: list[dict]) -> None:
-    cw = [e for e in evaluated if e["tool"] == "cloudwright"]
-    raw = [e for e in evaluated if e["tool"] == "claude_raw"]
+    try:
+        from benchmark.report import METRICS, avg_score, format_delta, format_score, overall_avg
+    except ImportError:
+        from report import METRICS, avg_score, format_delta, format_score, overall_avg
+
+    cw = [entry for entry in evaluated if entry["tool"] == "cloudwright"]
+    raw = [entry for entry in evaluated if entry["tool"] == "claude_raw"]
 
     print(f"\nBENCHMARK EVALUATION  ({len(evaluated)} results, {len(cw)} cloudwright, {len(raw)} claude-raw)")
     print("=" * 72)
     print(f"{'Metric':<32} {'Cloudwright':>12} {'Claude-raw':>12} {'Delta':>10}")
     print("-" * 72)
-
-    for metric in EVALUATORS:
-        cw_avg = sum(e["scores"].get(metric, {}).get("score", 0) for e in cw) / len(cw) if cw else 0.0
-        raw_avg = sum(e["scores"].get(metric, {}).get("score", 0) for e in raw) / len(raw) if raw else 0.0
-        delta = cw_avg - raw_avg
-        delta_str = f"{delta:+.1f}%"
-        print(f"{metric:<32} {cw_avg:>10.1f}%  {raw_avg:>10.1f}%  {delta_str:>9}")
-
-    print("-" * 72)
-    # Overall average
-    if cw:
-        cw_overall = sum(
-            sum(e["scores"].get(m, {}).get("score", 0) for m in EVALUATORS) / len(EVALUATORS) for e in cw
-        ) / len(cw)
-    else:
-        cw_overall = 0.0
-    if raw:
-        raw_overall = sum(
-            sum(e["scores"].get(m, {}).get("score", 0) for m in EVALUATORS) / len(EVALUATORS) for e in raw
-        ) / len(raw)
-    else:
-        raw_overall = 0.0
-    print(f"{'OVERALL AVERAGE':<32} {cw_overall:>10.1f}%  {raw_overall:>10.1f}%  {cw_overall - raw_overall:>+9.1f}%")
+    for name, left, right in [
+        *((metric, avg_score(cw, metric), avg_score(raw, metric)) for metric in METRICS),
+        ("OVERALL AVERAGE", overall_avg(cw), overall_avg(raw)),
+    ]:
+        delta = left - right if left is not None and right is not None else None
+        print(f"{name:<32} {format_score(left):>12}  {format_score(right):>12}  {format_delta(delta):>9}")
 
 
 def main() -> None:
@@ -844,6 +795,7 @@ def main() -> None:
                 "run_index": result.get("run_index", 0),
                 "elapsed_seconds": result.get("elapsed_seconds"),
                 "scores": scores,
+                "budget_compliance": evaluate_budget_compliance(result),
             }
         )
 

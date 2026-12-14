@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 
 import yaml
@@ -14,6 +15,8 @@ from cloudwright.alternatives import CorrectionOptions, CorrectionReport, compar
 from cloudwright.calm_review import CalmReviewInputs
 from cloudwright.change_review import ChangedField, ChangeReview, ChangeReviewOptions, review_change
 from cloudwright.importer.calm import CalmImportResult
+from cloudwright.inference_cost import InferenceCosts, Latency
+from cloudwright.reconciliation import ReconciliationReport
 from rich.text import Text
 from textual import on, work
 from textual.app import App, ComposeResult
@@ -36,6 +39,130 @@ class ReviewRow:
     key: str
     label: str
     detail: str
+
+
+def _billing_amount(amount: Decimal | None) -> str:
+    if amount is None:
+        return "Unavailable"
+    raw = format(amount, "f")
+    return raw.rstrip("0").rstrip(".") if "." in raw else raw
+
+
+def _billing_rows(report: ReconciliationReport) -> list[ReviewRow]:
+    rows = []
+    for label, entry in (("total", report.total), ("matched", report.matched), ("unmatched", report.unmatched)):
+        billed = _billing_amount(entry.billed)
+        rows.append(
+            ReviewRow(
+                f"billing:{label}",
+                f"FOCUS {label} charges: {billed} {report.currency}",
+                f"Billing coverage: {report.coverage} · {report.period_start} to {report.period_end} (exclusive)\n"
+                f"Actual rows: {entry.actual_rows}\nBilled actual: {billed} {report.currency}\n"
+                f"Effective actual: {_billing_amount(entry.effective)} {report.currency}\n"
+                f"Forecast: {_billing_amount(entry.forecast)} {report.currency}\n"
+                f"Forecast components: {entry.forecast_components}",
+            )
+        )
+    variance = report.variance
+    amounts = [
+        ("Signed billed actual minus forecast", variance.actual_minus_forecast),
+        ("Matched billed actual minus forecast", variance.matched_actual_minus_forecast),
+        ("Usage", variance.usage),
+        ("Rate", variance.rate),
+        ("Discount", variance.discount),
+        ("Unmapped billed spend", variance.unmapped_spend),
+        ("Unmatched forecast", variance.unmatched_forecast),
+        ("Unexplained matched balance", variance.unexplained),
+    ]
+    rows.append(
+        ReviewRow(
+            "billing:variance",
+            "FOCUS variance drivers",
+            "\n".join(f"{label}: {_billing_amount(value)}" for label, value in amounts),
+        )
+    )
+    return rows
+
+
+def _inference_amount(value: Decimal | None, digits: int = 4) -> str:
+    if value is None:
+        return "Unavailable"
+    rendered = f"{value:,.{digits}f}"
+    return rendered.rstrip("0").rstrip(".") if digits else rendered
+
+
+def _inference_latencies(latency: Latency | None) -> str:
+    if latency is None:
+        return "Unavailable"
+    observed = [
+        f"{metric.removesuffix('_ms').upper().replace('_', ' ')} {_inference_amount(value, 2)} ms"
+        for metric, value in latency.model_dump().items()
+        if value is not None
+    ]
+    return ", ".join(observed) or "Unavailable"
+
+
+def _inference_rows(report: InferenceCosts) -> list[ReviewRow]:
+    inputs = report.inputs
+    workload, hosted, gpu = inputs.workload, inputs.hosted, inputs.gpu
+    currency = hosted.currency
+    hosted_status = report.hosted_feasibility.status.replace("_", " ")
+    gpu_status = report.gpu_feasibility.status.replace("_", " ")
+    crossing_status = report.crossing_feasibility.status.replace("_", " ")
+    crossing_unit = _inference_amount(report.theoretical_crossing_successes_per_second, 2)
+    amount = _inference_amount(report.feasible_crossing_successes, 0)
+    peak_in_flight = workload.peak_in_flight if workload.peak_in_flight is not None else "unspecified"
+    crossing_limit = ", ".join(report.crossing_feasibility.exceeded).replace("_", " ")
+    if report.feasible_crossing_successes is not None:
+        crossing_status = f"{amount} feasible successes"
+    if "gpu_successes" in report.crossing_feasibility.exceeded:
+        crossing_status = f"{crossing_unit}/s above GPU capacity"
+        crossing_limit = "Crossing above GPU capacity."
+    rows = [
+        ReviewRow(
+            "inference:hosted",
+            f"Inference hosted: {_inference_amount(report.hosted_total)} {currency}",
+            f"{hosted.source} · {hosted.as_of}\n"
+            f"Cost per 1,000 successes: {_inference_amount(report.hosted_cost_per_1000_successes)} {currency}\n"
+            f"Input / output rate per million: {hosted.input_per_million} / {hosted.output_per_million} {currency}\n"
+            f"Cached input rate: {_inference_amount(hosted.cached_input_per_million)}\n"
+            f"Hosted feasibility: {hosted_status}.\n"
+            f"Hosted latency: {_inference_latencies(hosted.latency)}",
+        ),
+        ReviewRow(
+            "inference:gpu",
+            f"Inference GPU: {_inference_amount(report.gpu_total)} {currency}",
+            f"{gpu.source} · {gpu.as_of}\n"
+            f"Cost per 1,000 successes: {_inference_amount(report.gpu_cost_per_1000_successes)} {currency}\n"
+            f"Rate: {gpu.hourly_rate_per_replica} {currency}/GPU-hour. Billing: {gpu.replicas} × {gpu.billed_hours} hours.\n"
+            f"Busy fraction: {gpu.busy_fraction}. GPU feasibility: {gpu_status}.\n"
+            f"Capacity: {_inference_amount(report.gpu_capacity_successes, 0)} successful requests",
+        ),
+        ReviewRow(
+            "inference:crossing",
+            f"Inference price crossing: {crossing_status}",
+            f"Theoretical crossing: {crossing_unit} successes/s\n"
+            f"Feasible crossing: {amount}{' successes' if report.feasible_crossing_successes is not None else ''}\n"
+            f"{crossing_limit}\n"
+            f"Workload: {workload.successes:,} successes in {workload.period_hours} hours.\n"
+            f"Tokens/attempt: {workload.input_tokens_per_attempt} input, {workload.output_tokens_per_attempt} output.\n"
+            f"Cache fraction: {workload.cached_input_fraction}. Attempts/success: {workload.attempts_per_success}.\n"
+            f"Peak multiplier: {workload.peak_multiplier}. In flight: {peak_in_flight}.",
+        ),
+    ]
+    point = gpu.operating_point
+    if point is not None:
+        rows.append(
+            ReviewRow(
+                "inference:operating-point",
+                "Inference GPU operating point",
+                f"{point.source} · {point.percentile_method.replace('_', ' ')}\n"
+                f"Measured requests/s: {_inference_amount(point.qps_per_replica, 2)}\n"
+                f"Operating-point latency: {_inference_latencies(point.latency)}\n"
+                f"Raw latency: {_inference_latencies(point.raw_latency)}",
+            )
+        )
+    return rows
 
 
 def _money(value: float | None) -> str:
@@ -307,6 +434,8 @@ class TerminalReview(App[None]):
         chat_enabled: bool = True,
         calm_inputs: CalmReviewInputs | None = None,
         calm_import: CalmImportResult | None = None,
+        billing: ReconciliationReport | None = None,
+        inference: InferenceCosts | None = None,
     ) -> None:
         enable_mono = no_color and "NO_COLOR" not in os.environ
         if enable_mono:
@@ -321,6 +450,8 @@ class TerminalReview(App[None]):
         self.options = options
         self.calm_inputs = calm_inputs
         self.calm_import = calm_import
+        self.billing = billing
+        self.inference = inference
         self.current_path = current_path
         self.baseline_path = baseline_path
         self.report: ChangeReview | None = None
@@ -441,8 +572,14 @@ class TerminalReview(App[None]):
                 ReviewRow("correction-options", "Choose correction assumptions with O.", "Press O or R to compare.")
             ]
         report = self.report
+        cost_evidence = []
+        if self.view == "Cost":
+            if self.billing is not None:
+                cost_evidence.extend(_billing_rows(self.billing))
+            if self.inference is not None:
+                cost_evidence.extend(_inference_rows(self.inference))
         if report is None:
-            return []
+            return cost_evidence
         if self.view == "Changes":
             return [_change_row(change, self.review_spec or self.current) for change in report.changes]
         if self.view == "Findings":
@@ -474,7 +611,7 @@ class TerminalReview(App[None]):
                     f"{item.notes}",
                 )
             )
-        return rows
+        return [*rows, *cost_evidence]
 
     def _render_rows(self) -> None:
         if self.view not in _LIST_VIEWS:

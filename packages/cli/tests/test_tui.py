@@ -9,6 +9,8 @@ import pytest
 from cloudwright import ArchSpec
 from cloudwright.calm_review import CalmReviewInputs
 from cloudwright.change_review import ChangeReviewOptions
+from cloudwright_cli.commands.inference_cmd import load_inference_files
+from cloudwright_cli.commands.reconcile_cost import reconcile_files
 from cloudwright_cli.main import app
 from cloudwright_cli.terminal_review import ConfirmDiscard, CorrectionInputs, SaveAs, TerminalReview
 from textual.widgets import Checkbox, Input, OptionList, Static, TextArea
@@ -254,3 +256,82 @@ async def test_edit_recheck_save_copy_and_protect_unsaved(designs, tmp_path):
         assert isinstance(terminal.screen, ConfirmDiscard)
         await pilot.press("tab", "enter")
         assert ArchSpec.from_file(path).components[2].config["count"] == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [80, 120])
+async def test_billing_frames_show_exact_focus_and_cost_context(designs, width):
+    base, current = designs
+    sample = EXAMPLES.parent / "finops-reconciliation"
+    report = reconcile_files(sample / "aws-mapping.json", [sample / "aws-four.csv"])
+    terminal = TerminalReview(
+        current,
+        base,
+        ChangeReviewOptions(compliance=["soc2"]),
+        current_path=EXAMPLES / "head-saved.yaml",
+        baseline_path=EXAMPLES / "base.yaml",
+        billing=report,
+    )
+    async with terminal.run_test(size=(width, 28)) as pilot:
+        await _wait_for_report(pilot, terminal)
+        await pilot.press("3", "slash")
+        search = terminal.query_one("#review-search", Input)
+        search.value = "focus unmatched charges"
+        await pilot.press("enter")
+        assert terminal.inspected == "billing:unmatched"
+        detail = str(terminal.query_one("#review-detail", Static).render())
+        assert "Billed actual: -0.9897 USD" in detail
+        assert "Effective actual: -1 USD" in detail
+        assert "Forecast: 1.25 USD" in detail
+        assert "1234567890123" not in detail
+        _record(terminal, f"{width}-columns-billing-reconciliation.svg")
+        await pilot.press("escape")
+        rows = terminal.query_one("#review-rows", OptionList)
+        assert terminal.focused is rows
+        assert rows.get_option_at_index(rows.highlighted).id == "billing:unmatched"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("width", "reference"), [(80, False), (120, True)])
+async def test_inference_terminal_artifacts_preserve_report_values(designs, width, reference):
+    base, current = designs
+    root = EXAMPLES.parents[1]
+    benchmark = root / "packages/core/tests/fixtures/inference/h200-server.json"
+    quote = root / "examples/inference" / ("h200-reference.json" if reference else "synthetic.json")
+    report = load_inference_files(quote, benchmark if reference else None, "MLPerf H200" if reference else None, None)
+    terminal = TerminalReview(
+        current,
+        base,
+        ChangeReviewOptions(compliance=["soc2"]),
+        current_path=EXAMPLES / "head-saved.yaml",
+        baseline_path=EXAMPLES / "base.yaml",
+        inference=report,
+    )
+    async with terminal.run_test(size=(width, 28)) as pilot:
+        await _wait_for_report(pilot, terminal)
+        await pilot.press("3", "slash")
+        search = terminal.query_one("#review-search", Input)
+        search.value = "inference price crossing"
+        await pilot.press("enter")
+        assert terminal.inspected == "inference:crossing"
+        rendered = str(terminal.query_one("#review-detail", Static).render())
+        if reference:
+            assert "95.67 successes/s" in rendered
+            assert "Crossing above GPU capacity." in rendered
+        else:
+            assert "Feasible crossing: 100,000 successes" in rendered
+        _record(terminal, f"{width}-columns-inference-crossing.svg")
+        await pilot.press("escape")
+        rows = terminal.query_one("#review-rows", OptionList)
+        assert terminal.focused is rows
+        assert rows.get_option_at_index(rows.highlighted).id == "inference:crossing"
+        if reference:
+            await pilot.press("slash")
+            search.value = "inference gpu operating point"
+            await pilot.press("enter")
+            detail = str(terminal.query_one("#review-detail", Static).render())
+            assert terminal.inspected == "inference:operating-point"
+            assert "Measured requests/s: 57.63" in detail
+            assert "TTFT P99 1,495.94 ms" in detail
+            assert "Raw latency: TTFT P99 1,463.2 ms" in detail
+            _record(terminal, "120-columns-inference-operating-point.svg")

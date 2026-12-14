@@ -1,0 +1,63 @@
+{
+  "arithmetic": {
+    "synthetic": true,
+    "input_tokens": 1000,
+    "output_tokens": 1000,
+    "input_usd_per_million": 1,
+    "output_usd_per_million": 3,
+    "free_input_cached_fraction": 0.5,
+    "attempts_per_success": 1.2,
+    "successes_per_month": [
+      50000,
+      100000,
+      200000
+    ],
+    "monthly_usd_hosted": [
+      210,
+      420,
+      840
+    ],
+    "monthly_usd_gpu": 420,
+    "assumed_capacity_per_month": 250000,
+    "latency_ms_limit": 1000,
+    "synthetic_p99_ms": [
+      300,
+      500,
+      900
+    ]
+  },
+  "public_scenario": {
+    "rate_snapshot": "2026-12-14",
+    "rate_currency": "USD",
+    "hosted_model": "DeepInfra Meta-Llama-3.1-8B-Instruct-Turbo",
+    "input_per_M": 0.02,
+    "output_per_M": 0.04,
+    "gpu_proxy": "Runpod H200",
+    "per_gpu_hour": 5.29,
+    "assumed_input_tokens": 512,
+    "assumed_output_tokens": 128,
+    "hours": 730,
+    "attempts_per_success": 1,
+    "cache_hit_rate": 0,
+    "steady_successes_per_second": [
+      5,
+      25,
+      50
+    ],
+    "monthly_usd_hosted": [
+      201.8304,
+      1009.152,
+      2018.304
+    ],
+    "monthly_usd_gpu": 3861.7,
+    "hosted_latency_ms": null,
+    "benchmark_file": "h200-server.json",
+    "benchmark_early_stop_p99_ms_limits": {
+      "ttft": 2000,
+      "tpot": 100
+    },
+    "assumed_peak_multiplier": 1,
+    "assumed_max_in_flight": 500,
+    "assumed_utilization_limit": 0.9
+  }
+}

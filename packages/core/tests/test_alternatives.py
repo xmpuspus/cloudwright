@@ -1,9 +1,11 @@
 """Costed corrections preserve constraints and report why proposals were rejected."""
 
+import sqlite3
 from pathlib import Path
 
 import pytest
 from cloudwright.alternatives import CorrectionOptions, DemandFloor, compare_corrections
+from cloudwright.catalog import Catalog
 from cloudwright.cost import CostEngine
 from cloudwright.critique import CritiqueFinding, CritiqueReport
 from cloudwright.spec import ArchSpec
@@ -67,6 +69,41 @@ def test_unknown_transfers_are_unrankable_without_an_assumption(pair):
     assert candidate.estimate.omitted_transfer_connections == [0, 1, 2]
     assert {item.code for item in candidate.rejected_because} >= {"price_unknown"}
     assert report.preferred_id is None
+
+
+def test_corrections_stay_on_the_same_catalog_snapshot_after_a_concurrent_write(pair, tmp_path, monkeypatch):
+    db = tmp_path / "catalog.db"
+    with sqlite3.connect(Catalog().db_path) as source, sqlite3.connect(db) as destination:
+        source.backup(destination)
+    engine = CostEngine(catalog=Catalog(db))
+    base, current = pair
+    with sqlite3.connect(db) as writer:
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        before = compare_corrections(current, _options(), baseline=base, engine=engine)
+        before_bytes = db.read_bytes()
+        estimate = engine.estimate
+        calls = 0
+
+        def write_after_pricing_current(*args, **kwargs):
+            nonlocal calls
+            price = estimate(*args, **kwargs)
+            calls += 1
+            if calls == 1:
+                writer.execute("UPDATE pricing SET price_per_hour = price_per_hour * 2")
+                writer.commit()
+                assert db.read_bytes() == before_bytes
+            return price
+
+        monkeypatch.setattr(engine, "estimate", write_after_pricing_current)
+        concurrent = compare_corrections(current, _options(), baseline=base, engine=engine)
+        assert calls == 2
+        assert concurrent.catalog_digest == before.catalog_digest
+        assert concurrent.current.monthly_total == before.current.monthly_total
+        assert concurrent.candidates[0].monthly_total == before.candidates[0].monthly_total
+        assert concurrent.preferred_id == before.preferred_id
+        updated = compare_corrections(current, _options(), baseline=base, engine=engine)
+        assert updated.catalog_digest != before.catalog_digest
+        assert updated.candidates[0].monthly_total > before.candidates[0].monthly_total
 
 
 def test_reject_unpriced_and_out_of_scope_candidates_without_hiding_their_reasons(pair):

@@ -13,6 +13,7 @@ import ConfirmDialog from "./components/ConfirmDialog";
 import EmptyState from "./components/EmptyState";
 import Icon, { type IconName } from "./components/Icon";
 import { parseApiError, formatApiError } from "./lib/apiError";
+import { pricingOptions } from "./lib/pricingOptions";
 import { useTheme } from "./lib/theme";
 import { useToast } from "./lib/toast";
 
@@ -158,10 +159,6 @@ function renderMarkdown(text: string): React.ReactNode[] {
 }
 
 async function analyzeSpec(spec: ArchSpec, signal: AbortSignal, refreshPrice = true): Promise<Analysis> {
-  const pricing = spec.metadata?.design_pricing as {
-    pricing_tier?: string;
-    workload_profile?: string | null;
-  } | undefined;
   const [costResult, valResult] = await Promise.all([
     refreshPrice ? fetch(`${API_BASE}/cost`, {
       method: "POST",
@@ -169,9 +166,8 @@ async function analyzeSpec(spec: ArchSpec, signal: AbortSignal, refreshPrice = t
       body: JSON.stringify({
         spec,
         require_known: true,
-        pricing_tier: pricing?.pricing_tier,
-        workload_profile: pricing ? pricing.workload_profile : spec.metadata?.workload_profile,
-        assess_requirements: Boolean(pricing) || Array.isArray(spec.metadata?.requirements),
+        ...pricingOptions(spec.metadata),
+        assess_requirements: Boolean(spec.metadata?.design_pricing) || Array.isArray(spec.metadata?.requirements),
       }),
       signal,
     }).then(r => r.ok ? r.json() : null).catch(() => null) : null,
@@ -202,6 +198,19 @@ function applyFreshAnalysis(spec: ArchSpec, analysis: Analysis): ArchSpec {
     cost_estimate: analysis.estimate,
     metadata: { ...metadata, requirements: analysis.requirements },
   };
+}
+
+function downloadFilename(disposition: string, format: string): string {
+  const unicode = disposition.match(/\bfilename\*=UTF-8''([^;]+)/i)?.[1];
+  if (unicode) {
+    try {
+      return decodeURIComponent(unicode);
+    } catch {
+      // An invalid UTF-8 value falls back to the ASCII filename.
+    }
+  }
+  return disposition.match(/\bfilename=([^\s;]+)/)?.[1] ||
+    `architecture.${format === "terraform" ? "tf" : "yaml"}`;
 }
 
 interface StreamCallbacks {
@@ -587,12 +596,10 @@ function App() {
         }
         const blob = await res.blob();
         const disposition = res.headers.get("Content-Disposition") || "";
-        const match = disposition.match(/filename=([^\s;]+)/);
-        const filename = match ? match[1] : `architecture.${format === "terraform" ? "tf" : "yaml"}`;
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = filename;
+        a.download = downloadFilename(disposition, format);
         a.click();
         URL.revokeObjectURL(url);
       } catch {
@@ -1020,7 +1027,7 @@ function App() {
 
           {visited.has("compliance") && (
             <section className="panel" id="panel-compliance" role="tabpanel" aria-labelledby="tab-compliance" hidden={activeTab !== "compliance"}>
-              {currentSpec ? <CompliancePanel spec={specRecord} apiBase={API_BASE} /> : panelPlaceholder("the control mapping")}
+              {currentSpec ? <CompliancePanel spec={specRecord} apiBase={API_BASE} revision={revision} /> : panelPlaceholder("the control mapping")}
             </section>
           )}
 

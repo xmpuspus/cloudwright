@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useEffect, useRef } from "react";
 import { parseApiError } from "../lib/apiError";
 import EmptyState from "./EmptyState";
 import FindingCard from "./FindingCard";
@@ -42,7 +42,14 @@ interface ComplianceReport {
 interface CompliancePanelProps {
   spec: Record<string, unknown>;
   apiBase: string;
+  revision: number;
 }
+
+type ScanState = { revision: number } & (
+  { status: "loading" } |
+  { status: "done"; report: ComplianceReport } |
+  { status: "failed"; message: string }
+);
 
 const FRAMEWORKS = [
   { key: "hipaa", label: "HIPAA" },
@@ -54,33 +61,44 @@ const FRAMEWORKS = [
   { key: "nist", label: "NIST 800-53" },
 ];
 
-export default function CompliancePanel({ spec, apiBase }: CompliancePanelProps) {
+export default function CompliancePanel({ spec, apiBase, revision }: CompliancePanelProps) {
   const [selected, setSelected] = useState<string[]>(["hipaa", "soc2", "fedramp"]);
   const [includeOscal, setIncludeOscal] = useState(false);
-  const [report, setReport] = useState<ComplianceReport | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [scan, setScan] = useState<ScanState | null>(null);
+  const request = useRef<{ revision: number; controller: AbortController } | null>(null);
+  const current = scan?.revision === revision ? scan : null;
+  const report = current?.status === "done" ? current.report : null;
+  const loading = current?.status === "loading";
+  const error = current?.status === "failed" ? current.message : null;
+
+  useEffect(() => () => {
+    if (request.current?.revision === revision) request.current.controller.abort();
+  }, [revision]);
 
   const toggle = (k: string) =>
     setSelected((s) => (s.includes(k) ? s.filter((x) => x !== k) : [...s, k]));
 
   const run = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+    request.current?.controller.abort();
+    const controller = new AbortController();
+    request.current = { revision, controller };
+    setScan({ revision, status: "loading" });
     try {
       const res = await fetch(`${apiBase}/compliance`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ spec, frameworks: selected, oscal: includeOscal }),
+        signal: controller.signal,
       });
       if (!res.ok) throw new Error(await parseApiError(res));
-      setReport((await res.json()) as ComplianceReport);
+      const report = await res.json() as ComplianceReport;
+      if (!controller.signal.aborted) setScan({ revision, status: "done", report });
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Compliance scan failed");
-    } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setScan({ revision, status: "failed", message: e instanceof Error ? e.message : "Compliance scan failed" });
+      }
     }
-  }, [spec, apiBase, selected, includeOscal]);
+  }, [spec, apiBase, selected, includeOscal, revision]);
 
   const downloadOscal = useCallback(() => {
     if (!report?.oscal) return;

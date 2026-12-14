@@ -21,11 +21,14 @@ _START_MONOTONIC = time.monotonic()
 
 def _llm_provider_and_model() -> tuple[str | None, str | None]:
     """Return (provider, model_name) based on env, without instantiating clients."""
-    if os.environ.get("ANTHROPIC_API_KEY"):
+    preferred = os.environ.get("CLOUDWRIGHT_LLM_PROVIDER", "").lower()
+    if preferred not in ("anthropic", "openai"):
+        preferred = "anthropic" if os.environ.get("ANTHROPIC_API_KEY") else "openai"
+    if preferred == "anthropic" and os.environ.get("ANTHROPIC_API_KEY"):
         from cloudwright.llm.anthropic import GENERATE_MODEL as ANTHROPIC_MODEL
 
         return "anthropic", ANTHROPIC_MODEL
-    if os.environ.get("OPENAI_API_KEY"):
+    if preferred == "openai" and os.environ.get("OPENAI_API_KEY"):
         from cloudwright.llm.openai import GENERATE_MODEL as OPENAI_MODEL
 
         return "openai", OPENAI_MODEL

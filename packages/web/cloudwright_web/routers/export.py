@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from urllib.parse import quote
 
 from cloudwright import ArchSpec
 from cloudwright.exporter import FORMATS, export_spec
@@ -15,6 +16,14 @@ from cloudwright_web.middleware import check_api_key, check_component_limit, che
 
 log = logging.getLogger(__name__)
 router = APIRouter()
+
+
+def _attachment(filename: str) -> str:
+    if filename.isascii():
+        return f"attachment; filename={filename}"
+    stem, extension = filename.rsplit(".", 1)
+    fallback = re.sub(r"[^\w.-]", "-", stem, flags=re.ASCII).strip("-.") or "architecture"
+    return f"attachment; filename={fallback}.{extension}; filename*=UTF-8''{quote(filename, safe='')}"
 
 
 class ExportRequest(BaseModel):
@@ -69,7 +78,7 @@ async def download(request: Request):
         return Response(
             content=content,
             media_type="text/plain",
-            headers={"Content-Disposition": f"attachment; filename={filename}"},
+            headers={"Content-Disposition": _attachment(filename)},
         )
     except HTTPException:
         raise

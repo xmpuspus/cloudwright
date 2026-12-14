@@ -1,0 +1,11 @@
+# Forecast and AWS billed-cost reconciliation
+
+A Cloudwright price estimate has `basis: forecast`, including estimates read from older files. The forecast CSV retains legacy FOCUS-style columns for existing consumers and marks every row `CostBasis=forecast`. The actuals reader rejects both the marked export and its older unmarked format.
+
+Reconciliation takes one or more local AWS FOCUS CSV extracts and a manifest. Every row must match the specified payer, sub-account, AWS region, currency and billing period. A null sub-account or region in the manifest selects rows with that attribute absent. The manifest maps each provider service and resource ID to a forecast component. Several resources can map to one component. Unmapped actual rows and forecasts with no matching actuals remain visible. Compare extracts independently when they overlap. A repeated source row is an error.
+
+The report keeps billed and effective totals separate and serializes money as decimal strings. It lists matched and unmatched forecast charges, matched and unmatched actual charges, anonymous references to forecast lines, and row counts. Raw account IDs, resource IDs, component labels and billing rows stay out of the report. A partial extract is partial even if all its rows match.
+
+The signed variance uses billed actuals minus forecast. Usage and rate attribution require a complete-period source and compatible quantities, pricing units and list prices on the related usage rows. A discount uses the supported difference between contracted and list cost when the contracted amount equals billed cost. A credit with no supported explanation stays in the unexplained matched variance or the unmatched charges. The report keeps unexplained variance and unmatched forecasts separate from both budget and published rates.
+
+[Prepared public excerpts and their mapping](../examples/finops-reconciliation/)

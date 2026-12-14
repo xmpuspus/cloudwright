@@ -103,6 +103,7 @@ class ComponentCost(BaseModel):
 
 class CostEstimate(BaseModel):
     monthly_total: float
+    basis: Literal["forecast"] = "forecast"
     breakdown: list[ComponentCost] = Field(default_factory=list)
     data_transfer_monthly: float = 0.0
     currency: str = "USD"
@@ -113,7 +114,7 @@ class CostEstimate(BaseModel):
     as_of: str = Field(default_factory=lambda: date.today().isoformat())
     prices_as_of: str | None = None  # catalog pricing-data vintage; None if unknown
     estimated_on: str = Field(default_factory=lambda: date.today().isoformat())  # when this estimate ran
-    pricing_confidence: str = "high"  # "high" only when every billed line item is catalog-backed
+    pricing_confidence: str = "high"  # "high" only when every forecast line item is catalog-backed
     pricing_confidence_detail: str = ""  # e.g. "17/20 line items catalog-backed"
     region: str = "us-east-1"
     region_multiplier: float = 1.0  # multiplier applied relative to us-east-1 baseline

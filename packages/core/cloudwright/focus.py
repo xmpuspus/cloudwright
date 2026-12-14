@@ -1,11 +1,12 @@
-"""FinOps FOCUS 1.0 CSV exporter for CostEstimate line items.
+"""Forecast CSV exporter with legacy FinOps FOCUS-style column names.
 
 FOCUS (FinOps Open Cost and Usage Specification) defines a standard schema for
 cloud billing data. Spec: https://focus.finops.org/
 
 Column mapping:
-    BilledCost          — actual monthly charge for this line item
-    EffectiveCost       — same as BilledCost (no amortisation applied here)
+    BilledCost          — projected monthly charge, using the legacy column name
+    EffectiveCost       — same forecast, without amortisation
+    CostBasis           — forecast on every row
     ServiceName         — cloud service name (e.g. "ec2", "rds")
     ServiceCategory     — FOCUS category inferred from service name
     ResourceId          — component_id from the ArchSpec
@@ -29,7 +30,7 @@ from datetime import date
 
 from cloudwright.spec import CostEstimate
 
-# FOCUS 1.0 required + recommended columns we emit
+# Keep the legacy columns so existing forecast consumers can continue reading them.
 _FOCUS_COLUMNS = [
     "BilledCost",
     "EffectiveCost",
@@ -45,6 +46,7 @@ _FOCUS_COLUMNS = [
     "ChargeType",
     "PricingCategory",
     "PricingConfidence",
+    "CostBasis",
 ]
 
 # Rough FOCUS ServiceCategory mapping by service keyword
@@ -147,7 +149,7 @@ def _charge_period() -> tuple[str, str]:
 
 
 def to_focus_csv(estimate: CostEstimate, pricing_tier: str = "on_demand") -> str:
-    """Serialise a CostEstimate to a FOCUS 1.0 compliant CSV string.
+    """Serialise a CostEstimate as an explicitly labeled forecast.
 
     Each line item in estimate.breakdown becomes one row. The data-transfer
     sub-total is added as a synthetic "DataTransfer" service row when non-zero.
@@ -158,7 +160,7 @@ def to_focus_csv(estimate: CostEstimate, pricing_tier: str = "on_demand") -> str
             PricingCategory ("Standard" for on_demand, "Committed" for reserved).
 
     Returns:
-        A UTF-8 CSV string with FOCUS 1.0 column headers.
+        A UTF-8 CSV string with legacy FOCUS-style headers and a forecast marker.
     """
     period_start, period_end = _charge_period()
     region = estimate.region or "us-east-1"
@@ -186,6 +188,7 @@ def to_focus_csv(estimate: CostEstimate, pricing_tier: str = "on_demand") -> str
                 "ChargeType": "Usage",
                 "PricingCategory": pricing_category,
                 "PricingConfidence": item.confidence,
+                "CostBasis": estimate.basis,
             }
         )
 
@@ -207,6 +210,7 @@ def to_focus_csv(estimate: CostEstimate, pricing_tier: str = "on_demand") -> str
                 "ChargeType": "Usage",
                 "PricingCategory": pricing_category,
                 "PricingConfidence": "low",  # always estimated from connection metadata
+                "CostBasis": estimate.basis,
             }
         )
 

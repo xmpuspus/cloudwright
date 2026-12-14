@@ -1,0 +1,39 @@
+{
+  "scope": {
+    "billing_account_id": "1234567890123",
+    "sub_account_id": "11353890204",
+    "region": "us-east-1",
+    "currency": "USD",
+    "period_start": "2024-09-01",
+    "period_end": "2024-10-01"
+  },
+  "mappings": [
+    {
+      "resource_id": "i-021f2ebl49063f9l1",
+      "service": "Amazon Elastic Compute Cloud",
+      "component_id": "app-a"
+    },
+    {
+      "resource_id": "i-006flle71l19b488a",
+      "service": "Amazon Elastic Compute Cloud",
+      "component_id": "app-b"
+    }
+  ],
+  "forecasts": {
+    "app-a": {
+      "monthly": "2.10",
+      "quantity": "1",
+      "unit": "Hours",
+      "unit_price": "2.10"
+    },
+    "app-b": {
+      "monthly": "1.50",
+      "quantity": "1",
+      "unit": "Hours",
+      "unit_price": "1.50"
+    },
+    "app-c": {
+      "monthly": "1.25"
+    }
+  }
+}

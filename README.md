@@ -105,6 +105,22 @@ wants a TOML table.
 The server exposes 29 tools in 10 groups: design, cost, validate, analyze, export, session, review, compliance,
 plan and migration. Full matrix in [docs/integrations.md](docs/integrations.md).
 
+
+## Compare forecasts with bills and inference rates
+
+Use local AWS FOCUS extracts to reconcile billed and effective charges against a scoped forecast.
+Run an inference comparison with dated hosted and GPU rates, then check the price crossing against
+the supplied capacity and latency limits.
+
+```bash
+cloudwright --json reconcile-cost examples/finops-reconciliation/aws-mapping.json \
+  --actual examples/finops-reconciliation/aws-four.csv
+cloudwright --json inference-cost examples/inference/synthetic.json
+```
+
+The same reports are available in the terminal, browser Cost tab, and MCP cost group.
+[Billing reconciliation](docs/finops-reconciliation.md) · [Forecast accuracy](docs/forecast-accuracy.md) · [Inference costs](docs/inference-costs.md)
+
 ## Commands to grade, scan, compare, and plan
 
 `lint` runs 10 anti-pattern checks. `score` grades 5 dimensions. `analyze` reports blast radius and single

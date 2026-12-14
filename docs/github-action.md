@@ -48,6 +48,15 @@ Add `require: no-introduced-blockers` to reject introduced blockers, or add `pre
 
 Both actions expose `comment-body` and `review-artifact` as runner file paths, `cost-delta-monthly` as an empty string for an unknown comparison or a number for a known difference, and `exit-code` as the recorded result.
 
+
+## Verify the public billing fixtures
+
+The Billing reconciliation workflow runs the two checked-in AWS FOCUS excerpts from
+`examples/finops-reconciliation`. It shows the billed and effective totals in the job summary and
+retains redacted JSON reports for seven days. Paths and billing inputs are fixed to the public
+fixtures. Use the local CLI or a privately operated API for your own billing data.
+[Billing reconciliation](finops-reconciliation.md)
+
 ## Run the action checks locally
 
 Install the candidate CLI and core packages in your project environment. The second command exercises the controlled pass and fail policies against the installed candidate and the tracked fixtures. The first exercises the other adapter and its legacy validation and policy inputs.

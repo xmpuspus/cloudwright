@@ -56,6 +56,9 @@ def test_reconstruct_then_invalidate_review_on_each_input_and_replay(tmp_path):
     assert store.current_inputs("payments") == INPUTS
     assert store.design(restored.digest).name == INITIAL_DESIGN.name
     assert store.get(review.digest).event.evidence == ("a" * 64,)
+    assert store.review_status(review.digest) == "historical"
+    replay = store.append(event("review", 0, review="6" * 64), now=NOW)
+    assert store.review_status(replay.digest) == "matching-inputs"
 
 
 def test_export_restore_out_of_order_and_duplicate_is_idempotent(tmp_path):
@@ -115,3 +118,18 @@ def test_future_observation_and_withheld_inputs_are_distinct(tmp_path):
     assert readback.event.observed_at.tzinfo is UTC
     assert store.review_status(readback.digest) == "incomplete"
     assert len(store.export().records) == 2
+
+
+def test_read_only_project_history_never_creates_or_changes_database(tmp_path):
+    database = tmp_path / "private-project" / "history.db"
+    with pytest.raises(FileNotFoundError):
+        ProjectHistory(database, "north", read_only=True)
+    assert not database.parent.exists()
+    store = ProjectHistory(database, "north")
+    record = store.append(event("approval", 8, design=INITIAL_DESIGN), now=NOW)
+    original_bytes = database.read_bytes()
+    observer = ProjectHistory(database, "north", read_only=True)
+    assert observer.get(record.digest).event.actor == "operator"
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+        observer.append(event("calm", 4), now=NOW)
+    assert database.read_bytes() == original_bytes

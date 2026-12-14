@@ -14,6 +14,7 @@ from cloudwright_cli.commands.design import design
 from cloudwright_cli.commands.diff import diff
 from cloudwright_cli.commands.drift_cmd import drift
 from cloudwright_cli.commands.export import export
+from cloudwright_cli.commands.history_cmd import history_app
 from cloudwright_cli.commands.import_cmd import import_infra
 from cloudwright_cli.commands.import_live_cmd import import_live
 from cloudwright_cli.commands.inference_cmd import inference_cost
@@ -101,4 +102,5 @@ app.command()(cloudwright_command()(schema))
 app.command(name="mcp")(cloudwright_command()(mcp_serve))
 app.command(name="integrate")(cloudwright_command()(integrate))
 app.add_typer(catalog_app, name="catalog")
+app.add_typer(history_app, name="history")
 app.add_typer(migrate_app, name="migrate")

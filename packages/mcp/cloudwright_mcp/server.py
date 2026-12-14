@@ -6,7 +6,19 @@ import logging
 
 from mcp.server.fastmcp import FastMCP
 
-from cloudwright_mcp.tools import analyze, compliance, cost, design, export, migration, plan, review, session, validate
+from cloudwright_mcp.tools import (
+    analyze,
+    compliance,
+    cost,
+    design,
+    export,
+    history,
+    migration,
+    plan,
+    review,
+    session,
+    validate,
+)
 from cloudwright_mcp.ttl import sweep_expired_sessions
 
 log = logging.getLogger(__name__)
@@ -22,6 +34,7 @@ _GROUPS = {
     "compliance": compliance,
     "plan": plan,
     "migration": migration,
+    "history": history,
 }
 
 

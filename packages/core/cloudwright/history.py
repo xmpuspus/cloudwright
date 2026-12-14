@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
@@ -140,16 +141,32 @@ CREATE TRIGGER IF NOT EXISTS project_history_immutable_delete BEFORE DELETE ON p
 class ProjectHistory:
     """Store independently verifiable records and restore backups atomically."""
 
-    def __init__(self, database: Path, project: str):
+    def __init__(self, database: Path, project: str, *, read_only: bool = False):
         self.database = database
         self.project = HistoryArchive(project=project, records=[]).project
+        self._target = f"{database.resolve().as_uri()}?mode=ro" if read_only else str(database)
+        self._read_only = read_only
+        if read_only:
+            if not database.is_file():
+                raise FileNotFoundError("Project history database does not exist")
+            return
         database.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.close(os.open(database, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        except FileExistsError:
+            pass
         with closing(sqlite3.connect(database)) as conn:
             conn.executescript(_SCHEMA)
 
+    @classmethod
+    def configured(cls, *, read_only: bool = False) -> ProjectHistory | None:
+        database = os.environ.get("CLOUDWRIGHT_HISTORY_DATABASE")
+        project = os.environ.get("CLOUDWRIGHT_HISTORY_PROJECT")
+        return cls(Path(database), project, read_only=read_only) if database and project else None
+
     @contextmanager
     def _connection(self):
-        with closing(sqlite3.connect(self.database)) as conn, conn:
+        with closing(sqlite3.connect(self._target, uri=self._read_only)) as conn, conn:
             yield conn
 
     def append(self, event: HistoryEvent, *, now: datetime | None = None) -> HistoryRecord:
@@ -229,22 +246,28 @@ class ProjectHistory:
                 return event.design
         raise ValueError("Design bytes were not recorded in this project scope")
 
-    def current_inputs(self, scope: str) -> HistoryInputs | None:
+    def _current_event(self, scope: str) -> HistoryEvent | None:
         active_kinds = {"approval", "inputs", "inventory", "restore"}
         return next(
             (
-                record.event.inputs
+                record.event
                 for record in reversed(self.export(scope=scope).records)
                 if record.event.kind in active_kinds
             ),
             None,
         )
 
+    def current_inputs(self, scope: str) -> HistoryInputs | None:
+        event = self._current_event(scope)
+        return event.inputs if event else None
+
     def review_status(self, digest: str) -> Literal["matching-inputs", "historical", "incomplete"]:
         event = self.get(digest).event
         if event.kind != "review":
             raise ValueError("Only a recorded review has a review status")
-        current = self.current_inputs(event.scope)
-        if current is None or event.inputs.withheld or current.withheld:
+        current = self._current_event(event.scope)
+        if current is None or event.inputs.withheld or current.inputs.withheld:
             return "incomplete"
-        return "matching-inputs" if event.inputs == current else "historical"
+        if event.observed_at < current.observed_at or event.inputs != current.inputs:
+            return "historical"
+        return "matching-inputs"

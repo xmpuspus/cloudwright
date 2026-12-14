@@ -68,7 +68,11 @@ def assess_design(spec: ArchSpec, options: DesignOptions) -> ArchSpec:
     metadata = {
         **priced.metadata,
         "requirements": [result.model_dump(exclude_none=True) for result in results],
-        "design_pricing": {"pricing_tier": options.pricing_tier, "workload_profile": options.workload_profile},
+        "design_pricing": {
+            "pricing_tier": options.pricing_tier,
+            "workload_profile": options.workload_profile,
+            "provider": options.provider,
+        },
     }
     if options.workload_profile is not None:
         metadata["workload_profile"] = options.workload_profile
@@ -184,18 +188,15 @@ def _policy(spec: ArchSpec, constraints: Constraints) -> RequirementResult:
     frameworks = [item.strip().lower() for item in constraints.compliance]
     requested = {aliases.get(item, item) for item in frameworks}
     results = Validator().validate(spec, compliance=sorted(requested))
-    if any(
-        not result.passed or any(not check.passed and check.severity in {"critical", "high"} for check in result.checks)
-        for result in results
-    ):
+    if any(not result.passed or any(not check.passed for check in result.checks) for result in results):
         return RequirementResult(
             name=name, status="violated", reason="One or more selected design-control checks failed."
         )
-    if len(results) != len(requested):
+    if len(results) != len(requested) or any(not result.checks for result in results):
         return RequirementResult(
             name=name, status="unknown", reason="One or more selected framework checks are unavailable."
         )
-    return RequirementResult(name=name, status="met", reason="All required design-control checks passed.")
+    return RequirementResult(name=name, status="met", reason="All selected design-control checks passed.")
 
 
 def requirements_regressed(previous: ArchSpec, proposed: ArchSpec) -> bool:

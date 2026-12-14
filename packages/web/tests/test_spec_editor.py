@@ -167,6 +167,7 @@ def test_cost_reuses_the_saved_profile_and_compares_on_one_tier(client):
     assert assessed.status_code == 200
     assert assessed.json()["estimate"]["monthly_total"] == estimate["monthly_total"]
     assert assessed.json()["estimate"]["defaulted_transfer_connections"]
+    assert assessed.json()["alternatives"] == cached.json()["alternatives"]
 
 
 def test_strict_alternative_exposes_its_own_partial_quote(client):
@@ -181,6 +182,13 @@ def test_strict_alternative_exposes_its_own_partial_quote(client):
     assert alternative["priced_subtotal"] == alternative["monthly_total"] == quote["monthly_total"]
     assert quote["monthly_total"] != spec["cost_estimate"]["monthly_total"]
     assert spec["components"][0]["id"] in quote["unpriced_components"]
+
+
+def test_invalid_quantity_is_a_client_error_for_both_pricing_routes(client):
+    spec = client.get("/api/spec/example").json()["spec"]
+    spec["components"][0]["config"]["count"] = -1
+    assert client.post("/api/cost", json={"spec": spec, "require_known": True}).status_code == 422
+    assert client.post("/api/review/change", json={"head": spec}).status_code == 422
 
 
 def test_canvas_recheck_keeps_the_requested_provider_constraint(client):

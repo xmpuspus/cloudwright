@@ -12,7 +12,7 @@ from cloudwright import ArchSpec
 from cloudwright.cost import VALID_WORKLOAD_PROFILES, has_invalid_pricing_quantities
 from cloudwright.design_constraints import PRICING_TIERS, assess_design, design_options
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 import cloudwright_web.singletons as _singletons
 from cloudwright_web.middleware import check_api_key, check_component_limit, check_rate_limit
@@ -86,7 +86,7 @@ cache = _SpecCache()
 
 class CostRequest(BaseModel):
     spec: dict
-    compare_providers: list[str] = Field(default_factory=list)
+    compare_providers: list[str] = Field(default_factory=list, max_length=16)
     require_known: bool = False
     pricing_tier: str = "on_demand"
     workload_profile: str | None = None
@@ -134,25 +134,29 @@ async def cost(req: CostRequest, request: Request):
         }
         if req.assess_requirements:
             assessed = await asyncio.to_thread(assess_design, spec, options)
-            return {
+            result = {
                 "estimate": assessed.cost_estimate,
                 "requirements": assessed.metadata["requirements"],
             }
-        cached = cache.get_cost(spec_dict, **pricing)
-        if cached is None:
-            estimate = await asyncio.to_thread(_singletons.get_cost_engine().estimate, spec, **pricing)
-            cached = estimate.model_dump()
-            cache.set_cost(spec_dict, cached, **pricing)
-        result = {"estimate": cached}
-        if req.compare_providers:
+        else:
+            cached = cache.get_cost(spec_dict, **pricing)
+            if cached is None:
+                estimate = await asyncio.to_thread(_singletons.get_cost_engine().estimate, spec, **pricing)
+                cached = estimate.model_dump()
+                cache.set_cost(spec_dict, cached, **pricing)
+            result = {"estimate": cached}
+        if req.compare_providers and result["estimate"] is not None:
+            providers = list(dict.fromkeys(req.compare_providers))
             alternatives = await asyncio.to_thread(
-                _singletons.get_cost_engine().compare_providers, spec, req.compare_providers, **pricing
+                _singletons.get_cost_engine().compare_providers, spec, providers, **pricing
             )
             result["alternatives"] = [a.model_dump(exclude_none=True) for a in alternatives]
 
         return result
     except HTTPException:
         raise
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail="Invalid ArchSpec for pricing.") from exc
     except Exception as e:
         log.exception("Cost endpoint failed")
         raise HTTPException(status_code=500, detail="Internal server error") from e

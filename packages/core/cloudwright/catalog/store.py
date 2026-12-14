@@ -599,7 +599,8 @@ class Catalog:
         with self._connect() as conn:
             # Database services
             if service in ("rds", "aurora", "cloud_sql", "azure_sql"):
-                instance_class = config.get("instance_class", config.get("tier", ""))
+                configured_class = config.get("instance_class", config.get("tier", ""))
+                instance_class = config.get("tier", configured_class) if service == "cloud_sql" else configured_class
                 if instance_class:
                     row = conn.execute(
                         "SELECT price_per_hour, notes FROM managed_services WHERE provider_id = ? AND service = ? AND tier_name = ?",

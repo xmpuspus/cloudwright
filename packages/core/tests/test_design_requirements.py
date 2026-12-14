@@ -84,6 +84,8 @@ def test_shipped_aws_template_runs_offline_and_reports_its_own_budget_overrun():
     ("instruction", "prompt"),
     [
         (f"Compare this {TEMPLATE_DESCRIPTION} against GCP", COMPARISON_SYSTEM),
+        (f"Please compare this {TEMPLATE_DESCRIPTION} to a second design", COMPARISON_SYSTEM),
+        (f"Estimate the TCO of this {TEMPLATE_DESCRIPTION}", COMPARISON_SYSTEM),
         (f"Migrate this {TEMPLATE_DESCRIPTION} to GCP", MIGRATION_SYSTEM),
         (f"Plan a migration of this {TEMPLATE_DESCRIPTION} to GCP", MIGRATION_SYSTEM),
         (f"Import this {TEMPLATE_DESCRIPTION} from Terraform state", IMPORT_SYSTEM),
@@ -260,6 +262,42 @@ def test_region_scope_does_not_accept_a_region_from_another_provider():
         constraints=Constraints(regions=["us-east-1"]),
     )
     assert _requirements(assess_design(spec, DesignOptions(provider="gcp")))["region"]["status"] == "violated"
+
+
+def test_gcp_compute_zone_is_part_of_the_effective_deployment_region():
+    spec = ArchSpec(
+        name="Google deployment",
+        provider="gcp",
+        region="us-central1",
+        constraints=Constraints(regions=["us-central1"]),
+        components=[
+            Component(
+                id="compute",
+                service="compute_engine",
+                provider="gcp",
+                label="Compute",
+                config={"zone": "europe-west1-b"},
+            ),
+        ],
+    )
+    assert _requirements(assess_design(spec, DesignOptions(provider="gcp")))["region"]["status"] == "violated"
+
+
+def test_cloud_sql_keeps_the_explicit_terraform_tier():
+    from cloudwright.exporter.terraform.gcp import render_resource
+
+    raw = {
+        "name": "Google deployment",
+        "provider": "gcp",
+        "region": "us-central1",
+        "components": [
+            {"id": "db", "service": "cloud_sql", "provider": "gcp", "label": "DB", "config": {"tier": "db-f1-micro"}}
+        ],
+    }
+    spec = _parse_arch_spec(raw, None)
+    database = spec.components[0]
+    assert "instance_class" not in database.config
+    assert 'tier = "db-f1-micro"' in render_resource(database, spec)
 
 
 def test_explicit_zero_allows_a_known_budget_pass_independently_of_policy():

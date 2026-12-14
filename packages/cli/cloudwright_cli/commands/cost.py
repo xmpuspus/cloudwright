@@ -66,7 +66,16 @@ def cost(
             raise typer.BadParameter(
                 "Saved quotes cannot be repriced or compared across providers.", param_hint="--saved"
             )
+        from cloudwright.design_constraints import PRICING_TIERS
+
+        saved_pricing = spec.metadata.get("design_pricing")
+        saved_tier = saved_pricing.get("pricing_tier") if isinstance(saved_pricing, dict) else None
+        if saved_tier in PRICING_TIERS:
+            tier = saved_tier
     else:
+        from cloudwright.design_constraints import design_options
+
+        workload_profile = design_options(spec, workload_profile=workload_profile).workload_profile
         spec = CostEngine().price(spec, pricing_tier=tier, workload_profile=workload_profile, require_known=True)
 
     # --focus: emit FOCUS CSV and exit

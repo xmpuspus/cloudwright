@@ -56,6 +56,8 @@ class ChangeReviewRequest(ChangeReviewOptions):
 
 @router.post("/review/change")
 async def compare_revisions(req: ChangeReviewRequest, request: Request):
+    from cloudwright.cost import has_invalid_pricing_quantities
+
     check_api_key(request)
     if error := check_rate_limit(request):
         return error
@@ -63,8 +65,12 @@ async def compare_revisions(req: ChangeReviewRequest, request: Request):
         base = ArchSpec.model_validate(req.base) if req.base is not None else None
         head = ArchSpec.model_validate(req.head)
         for spec in (base, head):
-            if spec is not None and (error := check_component_limit(spec)):
+            if spec is None:
+                continue
+            if error := check_component_limit(spec):
                 return error
+            if has_invalid_pricing_quantities(spec):
+                raise HTTPException(status_code=422, detail="Pricing quantities must be finite and non-negative.")
         options = ChangeReviewOptions.model_validate(req.model_dump(exclude={"base", "head", "base_sha", "head_sha"}))
         report = await asyncio.to_thread(
             review_change, base, head, options, base_git_sha=req.base_sha, head_git_sha=req.head_sha
@@ -73,6 +79,8 @@ async def compare_revisions(req: ChangeReviewRequest, request: Request):
         if report.cost.pricing_failed:
             return JSONResponse(status_code=503, content=payload)
         return payload
+    except HTTPException:
+        raise
     except (ValueError, TypeError, ArithmeticError) as exc:
         raise HTTPException(status_code=400, detail="Invalid architecture revision or review options.") from exc
     except Exception:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from cloudwright.deployment_regions import GCP_COMPUTE_DEFAULT_ZONE
 from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote
 
 if TYPE_CHECKING:
@@ -46,7 +47,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             f'resource "google_compute_instance" "{c.id}" {{',
             f"  name         = {_hcl_quote(safe_id)}",
             f"  machine_type = {_hcl_quote(machine_type)}",
-            f"  zone         = {_hcl_quote(cfg.get('zone', 'us-central1-a'))}",
+            f"  zone         = {_hcl_quote(cfg.get('zone', GCP_COMPUTE_DEFAULT_ZONE))}",
             "  boot_disk {",
             "    initialize_params {",
             '      image = "debian-cloud/debian-11"',
@@ -63,12 +64,13 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
     elif svc == "cloud_sql":
         db_version = cfg.get("database_version", "POSTGRES_15")
+        tier = cfg.get("tier", cfg.get("instance_class", "db-f1-micro"))
         lines += [
             f'resource "google_sql_database_instance" "{c.id}" {{',
             f"  name             = {_hcl_quote(safe_id)}",
             f"  database_version = {_hcl_quote(db_version)}",
             "  settings {",
-            f"    tier = {_hcl_quote(cfg.get('tier', 'db-f1-micro'))}",
+            f"    tier = {_hcl_quote(tier)}",
             "  }",
             "  deletion_protection = false",
             "}",

@@ -6,7 +6,7 @@ import pytest
 from cloudwright.critique import CritiqueFinding
 from cloudwright.spec import ArchSpec, Component, Connection
 
-FIXTURES = Path(__file__).parent / "fixtures" / "change_review"
+FIXTURES = Path(__file__).parents[3] / "examples" / "change-review"
 
 
 def spec(name):

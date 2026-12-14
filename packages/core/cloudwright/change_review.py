@@ -60,7 +60,7 @@ class ChangeReviewOptions(BaseModel):
 
 class Revision(BaseModel):
     spec_hash: str
-    git_sha: str | None = None
+    git_sha: str | None = Field(default=None, pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
     region: str
 
 

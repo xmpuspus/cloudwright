@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 from unittest import mock
 
 from cloudwright.spec import ArchSpec, Component
@@ -41,10 +42,39 @@ class TestPlanInfrastructure:
         import cloudwright_mcp.tools.plan as mod
 
         fns = register_tools(mod)
-        with mock.patch("cloudwright.planner.shutil.which", return_value=None):
+
+        def runner(cmd, cwd, timeout, env):
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with (
+            mock.patch("cloudwright.planner._terraform_binary", return_value=("/fake/terraform", "terraform")),
+            mock.patch("cloudwright.planner._run", side_effect=runner) as run,
+        ):
             result = fns["plan_infrastructure"](spec_json=_spec_dict())
 
-        assert result["plan_ran"] is False
+        assert result["ok"] and result["validated"] and not result["plan_ran"]
+        assert result["preview"]["reason"] == "validate_only"
+        assert [call.args[0][1] for call in run.call_args_list] == ["init", "validate"]
+
+    def test_failed_requested_preview_returns_both_states(self, register_tools):
+        import cloudwright_mcp.tools.plan as mod
+
+        def runner(cmd, cwd, timeout, env):
+            if cmd[1] == "plan":
+                return subprocess.CompletedProcess(cmd, 1, "", "Error: No value for required variable")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        fns = register_tools(mod)
+        with (
+            mock.patch("cloudwright.planner._terraform_binary", return_value=("/fake/terraform", "terraform")),
+            mock.patch("cloudwright.planner._run", side_effect=runner),
+        ):
+            result = fns["plan_infrastructure"](spec_json=_spec_dict(), run_plan=True)
+
+        assert not result["ok"] and result["validated"] and not result["plan_ran"]
+        assert result["validation"]["status"] == "passed"
+        assert result["preview"]["status"] == "blocked"
+        assert result["preview"]["reason"] == "missing_variables"
 
     def test_invalid_spec_returns_error_dict_not_exception(self, register_tools):
         import cloudwright_mcp.tools.plan as mod

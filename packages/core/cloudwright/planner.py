@@ -1,30 +1,37 @@
-"""Plan / preview the exported infrastructure.
-
-Proves an exported architecture is *deployable*, not just syntactically
-emitted, by running `terraform validate` / `terraform plan` or
-`pulumi preview` against the generated artifact. Read-only: nothing is
-applied. Degrades gracefully when a binary or cloud credentials are absent —
-`terraform validate` alone (no credentials required) is the offline proof of
-deployability; `terraform plan` adds a real resource diff when credentials
-are present.
-"""
+"""Validate exported Terraform configuration or preview exported infrastructure."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from time import perf_counter
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec
 
-_PLAN_RE = re.compile(r"Plan:\s+(\d+) to add,\s+(\d+) to change,\s+(\d+) to destroy")
-_NO_CHANGES_RE = re.compile(r"No changes\.|0 to add, 0 to change, 0 to destroy")
+_PLAN_RE = re.compile(r"^Plan:\s+(\d+) to add,\s+(\d+) to change,\s+(\d+) to destroy\.?$", re.MULTILINE)
+_NO_RESOURCE_CHANGES_RE = re.compile(r"^(No changes\.|Changes to Outputs:)", re.MULTILINE)
+_INVALID_CONFIG_RE = re.compile(
+    r"Argument definition required|Unsupported argument|Invalid block definition|"
+    r"Missing required argument|Unsupported block type|configuration is invalid",
+    re.I,
+)
+_VARIABLES_RE = re.compile(r"No value for required variable|not set, and has no\s*default", re.I)
+_CREDENTIALS_RE = re.compile(r"\bcredential\w*\b|authenticat\w*|access key|accessdenied|unauthorized|forbidden", re.I)
+_NETWORK_RE = re.compile(
+    r"dial tcp|network is unreachable|connection (?:refused|reset)|no such host|"
+    r"tls handshake timeout|context deadline exceeded|i/o timeout|request timed out",
+    re.I,
+)
+_PROVIDER_RE = re.compile(r"\b(?:registry\.terraform\.io|registry\.opentofu\.org)/[\w.-]+/[\w.-]+\b")
 
 # LLM/app secrets that terraform and pulumi never need. Kept out of the
 # subprocess environment so they cannot surface in provider error output.
@@ -64,16 +71,27 @@ def _scrub(text: str) -> str:
     return text
 
 
+@dataclass(frozen=True)
+class PlanStep:
+    status: Literal["passed", "failed", "skipped", "blocked", "unavailable", "unsupported"]
+    message: str
+    reason: str | None = None
+    seconds: float | None = None
+
+
 @dataclass
 class PlanResult:
     tool: str  # "terraform" | "pulumi-python" | "pulumi-ts"
     available: bool  # the required binary is installed
     validated: bool  # config is syntactically/semantically valid
     plan_ran: bool  # a real plan/preview executed (needs credentials)
-    ok: bool  # overall: artifact is deployable as far as we could prove
+    ok: bool  # all operations requested by the caller succeeded
     summary: dict[str, int] | None = None  # {"add": x, "change": y, "destroy": z}
     messages: list[str] = field(default_factory=list)
     output_tail: str = ""
+    initialization: PlanStep | None = None
+    validation: PlanStep | None = None
+    preview: PlanStep | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -85,6 +103,9 @@ class PlanResult:
             "summary": self.summary,
             "messages": self.messages,
             "output_tail": self.output_tail,
+            "initialization": asdict(self.initialization) if self.initialization else None,
+            "validation": asdict(self.validation) if self.validation else None,
+            "preview": asdict(self.preview) if self.preview else None,
         }
 
 
@@ -147,26 +168,140 @@ def _terraform_binary() -> tuple[str | None, str]:
     return shutil.which("terraform"), "terraform"
 
 
+def _result(
+    tool: str,
+    validation: PlanStep,
+    preview: PlanStep,
+    *,
+    run_plan: bool,
+    available: bool = True,
+    initialization: PlanStep | None = None,
+    summary: dict[str, int] | None = None,
+    output: str = "",
+) -> PlanResult:
+    return PlanResult(
+        tool=tool,
+        available=available,
+        validated=validation.status == "passed",
+        plan_ran=preview.status == "passed",
+        ok=(preview if run_plan else validation).status == "passed",
+        summary=summary,
+        messages=[step.message for step in (initialization, validation, preview) if step],
+        output_tail=_tail(output),
+        initialization=initialization,
+        validation=validation,
+        preview=preview,
+    )
+
+
+def _validate_only() -> PlanStep:
+    return PlanStep("skipped", "Preview skipped in validate-only mode.", "validate_only")
+
+
+def _preview_after_failure(run_plan: bool, reason: str, message: str) -> PlanStep:
+    return PlanStep("blocked", message, reason) if run_plan else _validate_only()
+
+
+def _diagnostic(name: str, output: str, seconds: float, *, provider_mirror: bool) -> PlanStep:
+    if _VARIABLES_RE.search(output):
+        return PlanStep(
+            "blocked", f"{name} requires input variables. See the tool output.", "missing_variables", seconds
+        )
+    if _CREDENTIALS_RE.search(output):
+        return PlanStep("blocked", f"{name} needs valid provider credentials or permissions.", "credentials", seconds)
+    if _NETWORK_RE.search(output):
+        return PlanStep("unavailable", f"{name} could not reach a network dependency.", "network", seconds)
+    if _INVALID_CONFIG_RE.search(output) or name == "terraform validate":
+        return PlanStep(
+            "failed", f"{name} failed: generated configuration is invalid.", "invalid_configuration", seconds
+        )
+    if provider_mirror:
+        providers = ", ".join(sorted(set(_PROVIDER_RE.findall(output))))
+        if providers:
+            return PlanStep(
+                "unavailable",
+                f"{name} could not install the pinned provider from the configured mirror: {providers}.",
+                "provider_unavailable",
+                seconds,
+            )
+    return PlanStep("failed", f"{name} did not complete. See the tool output.", "tool_failure", seconds)
+
+
+def _process_text(output: str | bytes | None) -> str:
+    return output.decode(errors="replace") if isinstance(output, bytes) else output or ""
+
+
+def _run_step(
+    name: str,
+    command: list[str],
+    tmp: str,
+    timeout: int,
+    env: dict[str, str],
+    *,
+    provider_mirror: bool = False,
+) -> tuple[PlanStep, str]:
+    started = perf_counter()
+    try:
+        completed = _run(command, tmp, timeout, env)
+    except subprocess.TimeoutExpired as exc:
+        output = "\n".join((_process_text(exc.stdout), _process_text(exc.stderr)))
+        return PlanStep("failed", f"{name} timed out.", "timeout", perf_counter() - started), output
+    except FileNotFoundError as exc:
+        return PlanStep(
+            "unavailable", f"{name} executable was not found.", "missing_binary", perf_counter() - started
+        ), str(exc)
+    except Exception as exc:
+        return PlanStep("failed", f"{name} could not run.", "execution_error", perf_counter() - started), str(exc)
+
+    seconds = perf_counter() - started
+    output = "\n".join((_process_text(completed.stdout), _process_text(completed.stderr)))
+    if completed.returncode:
+        return _diagnostic(name, output, seconds, provider_mirror=provider_mirror), output
+    return PlanStep("passed", f"{name} succeeded.", seconds=seconds), output
+
+
+def _terraform_init_args(tmp: str, env: dict[str, str]) -> list[str]:
+    args = ["init", "-backend=false", "-input=false", "-no-color"]
+    mirror = env.get("CLOUDWRIGHT_TF_MIRROR")
+    lock = env.get("CLOUDWRIGHT_TF_LOCK_FILE")
+    if mirror and not lock:
+        raise ValueError("Set CLOUDWRIGHT_TF_LOCK_FILE to the provider lock file for the configured mirror.")
+    if lock:
+        lock_path = Path(lock).expanduser()
+        if not lock_path.is_file():
+            raise ValueError("The provider lock file at CLOUDWRIGHT_TF_LOCK_FILE is unavailable.")
+        shutil.copyfile(lock_path, Path(tmp) / ".terraform.lock.hcl")
+        args.append("-lockfile=readonly")
+    if mirror:
+        mirror_path = Path(mirror).expanduser().resolve()
+        if not mirror_path.is_dir():
+            raise ValueError("The provider mirror at CLOUDWRIGHT_TF_MIRROR is unavailable.")
+        config = Path(tmp) / "cloudwright.tfrc"
+        # Terraform quoted strings treat these as template openings.
+        path = json.dumps(str(mirror_path).replace("${", "$${").replace("%{", "%%{"), ensure_ascii=False)
+        config.write_text(f"provider_installation {{\n  filesystem_mirror {{\n    path = {path}\n  }}\n}}\n")
+        env["TF_CLI_CONFIG_FILE"] = str(config)
+        env.pop("TF_PLUGIN_CACHE_DIR", None)
+    return args
+
+
 def plan_terraform(
     spec: ArchSpec,
     *,
     run_plan: bool = True,
     timeout: int = 180,
 ) -> PlanResult:
-    """`terraform`/`tofu` init -backend=false + validate (+ optional plan)."""
+    """Initialize and validate exported Terraform, then optionally request a plan."""
     from cloudwright.exporter import export_spec
 
     tf, tool = _terraform_binary()
     if not tf:
-        return PlanResult(
-            tool=tool,
+        return _result(
+            tool,
+            PlanStep("unavailable", "Install OpenTofu or Terraform to validate the export.", "missing_binary"),
+            _preview_after_failure(run_plan, "missing_binary", "Preview requires OpenTofu or Terraform."),
             available=False,
-            validated=False,
-            plan_ran=False,
-            ok=False,
-            messages=[
-                "Neither tofu nor terraform found on PATH. Install OpenTofu or Terraform to enable plan/preview."
-            ],
+            run_plan=run_plan,
         )
 
     env = _subprocess_env()
@@ -174,123 +309,70 @@ def plan_terraform(
         try:
             export_spec(spec, "terraform", output_dir=tmp)
         except Exception as exc:
-            return PlanResult(
-                tool=tool,
-                available=True,
-                validated=False,
-                plan_ran=False,
-                ok=False,
-                messages=[f"Export failed: {exc}"],
+            return _result(
+                tool,
+                PlanStep("failed", "Terraform export failed.", "export_failed"),
+                _preview_after_failure(run_plan, "export_failed", "Preview requires a Terraform export."),
+                run_plan=run_plan,
+                output=str(exc),
             )
 
-        messages: list[str] = []
-        init = _run([tf, "init", "-backend=false", "-input=false", "-no-color"], tmp, timeout, env)
-        if init.returncode != 0:
-            init_out = init.stderr + "\n" + init.stdout
-            if re.search(
-                r"Argument definition required|Unsupported argument|Invalid block definition|"
-                r"Missing required argument|Unsupported block type|configuration is invalid",
-                init_out,
-                re.I,
-            ):
-                # init parses the config; invalid generated HCL fails here, not validate.
-                init_msg = "terraform init failed: generated configuration is invalid (see output)."
-            else:
-                init_msg = "terraform init failed (provider download / network?)."
-            return PlanResult(
-                tool=tool,
-                available=True,
-                validated=False,
-                plan_ran=False,
-                ok=False,
-                messages=[init_msg],
-                output_tail=_tail(init_out),
-            )
-
-        val = _run([tf, "validate", "-no-color"], tmp, timeout, env)
-        validated = val.returncode == 0
-        if validated:
-            messages.append("terraform validate: configuration is valid.")
+        try:
+            init_args = _terraform_init_args(tmp, env)
+        except (ValueError, OSError) as exc:
+            initialization = PlanStep("unavailable", str(exc), "provider_unavailable")
+            init_output = ""
         else:
-            messages.append("terraform validate: configuration is INVALID.")
-            return PlanResult(
-                tool=tool,
-                available=True,
-                validated=False,
-                plan_ran=False,
-                ok=False,
-                messages=messages,
-                output_tail=_tail(val.stderr or val.stdout),
+            initialization, init_output = _run_step(
+                "terraform init",
+                [tf, *init_args],
+                tmp,
+                timeout,
+                env,
+                provider_mirror=bool(env.get("CLOUDWRIGHT_TF_MIRROR")),
+            )
+        if initialization.status != "passed":
+            return _result(
+                tool,
+                PlanStep("blocked", "Validation requires successful initialization.", "initialization_failed"),
+                _preview_after_failure(
+                    run_plan, "initialization_failed", "Preview requires successful initialization."
+                ),
+                run_plan=run_plan,
+                initialization=initialization,
+                output=init_output,
             )
 
-        if not run_plan:
-            return PlanResult(
-                tool=tool,
-                available=True,
-                validated=True,
-                plan_ran=False,
-                ok=True,
-                messages=messages,
-                output_tail=_tail(val.stdout),
+        validation, output = _run_step("terraform validate", [tf, "validate", "-no-color"], tmp, timeout, env)
+        if not run_plan or validation.status != "passed":
+            return _result(
+                tool,
+                validation,
+                _preview_after_failure(run_plan, "validation_failed", "Preview requires successful validation."),
+                run_plan=run_plan,
+                initialization=initialization,
+                output=output,
             )
 
-        plan = _run(
+        preview, output = _run_step(
+            "terraform plan",
             [tf, "plan", "-no-color", "-input=false", "-lock=false", "-refresh=false"],
             tmp,
             timeout,
             env,
         )
-        combined = plan.stdout + "\n" + plan.stderr
-        if plan.returncode == 0:
-            m = _PLAN_RE.search(combined)
-            if m:
-                summary = {"add": int(m.group(1)), "change": int(m.group(2)), "destroy": int(m.group(3))}
-                messages.append(
-                    f"terraform plan: {summary['add']} to add, {summary['change']} to change, "
-                    f"{summary['destroy']} to destroy."
-                )
-            elif _NO_CHANGES_RE.search(combined):
+        summary = None
+        if preview.status == "passed":
+            if match := _PLAN_RE.search(output):
+                summary = dict(zip(("add", "change", "destroy"), map(int, match.groups()), strict=True))
+            elif _NO_RESOURCE_CHANGES_RE.search(output):
                 summary = {"add": 0, "change": 0, "destroy": 0}
-                messages.append("terraform plan: no changes.")
             else:
-                summary = None
-                messages.append("terraform plan: completed.")
-            return PlanResult(
-                tool=tool,
-                available=True,
-                validated=True,
-                plan_ran=True,
-                ok=True,
-                summary=summary,
-                messages=messages,
-                output_tail=_tail(combined),
-            )
-
-        # Plan failed — almost always missing cloud credentials. The config is
-        # still proven valid; surface that honestly rather than failing.
-        cred_hint = re.search(r"(credential|authenticat|No valid|access key|could not be found)", combined, re.I)
-        var_hint = re.search(r"No value for required variable|not set, and has no\s*default", combined, re.I)
-        if cred_hint:
-            reason = (
-                "terraform plan needs cloud credentials (none found). Configuration is valid; "
-                "set provider credentials to see a full resource diff."
-            )
-        elif var_hint:
-            reason = (
-                "terraform plan needs input variables (e.g. role ARNs). Configuration is valid; "
-                "supply a tfvars file to see a full resource diff."
-            )
-        else:
-            reason = "terraform plan did not complete (see output)."
-        messages.append(reason)
-        return PlanResult(
-            tool=tool,
-            available=True,
-            validated=True,
-            plan_ran=False,
-            ok=True,  # validate passed → artifact is deployable
-            messages=messages,
-            output_tail=_tail(combined),
+                preview = PlanStep(
+                    "failed", "Terraform plan returned no recognizable result.", "invalid_output", preview.seconds
+                )
+        return _result(
+            tool, validation, preview, run_plan=run_plan, initialization=initialization, summary=summary, output=output
         )
 
 
@@ -298,93 +380,89 @@ def plan_pulumi(
     spec: ArchSpec,
     *,
     language: str = "python",
+    run_plan: bool = True,
     timeout: int = 240,
 ) -> PlanResult:
-    """`pulumi preview` against a local-backend stack. Read-only."""
+    """Preview the exported Pulumi program against a temporary local backend."""
     from cloudwright.exporter import export_spec
 
     tool = "pulumi-ts" if language in ("ts", "typescript") else "pulumi-python"
     pulumi = shutil.which("pulumi")
+    validation = PlanStep("unsupported", "Pulumi targets do not support standalone validation.", "unsupported_target")
+    if not run_plan:
+        return _result(tool, validation, _validate_only(), available=bool(pulumi), run_plan=False)
     if not pulumi:
-        return PlanResult(
-            tool=tool,
+        return _result(
+            tool,
+            validation,
+            PlanStep("unavailable", "Install Pulumi to preview this target.", "missing_binary"),
             available=False,
-            validated=False,
-            plan_ran=False,
-            ok=False,
-            messages=["pulumi binary not found on PATH. Install Pulumi to preview this target."],
+            run_plan=True,
         )
 
-    fmt = "pulumi-ts" if tool == "pulumi-ts" else "pulumi-python"
     env = _subprocess_env()
     with tempfile.TemporaryDirectory() as tmp:
         try:
-            export_spec(spec, fmt, output_dir=tmp)
+            export_spec(spec, tool, output_dir=tmp)
         except Exception as exc:
-            return PlanResult(
-                tool=tool,
-                available=True,
-                validated=False,
-                plan_ran=False,
-                ok=False,
-                messages=[f"Export failed: {exc}"],
+            return _result(
+                tool,
+                validation,
+                PlanStep("blocked", "Pulumi export failed.", "export_failed"),
+                run_plan=True,
+                output=str(exc),
             )
 
         backend = Path(tmp) / ".pulumi-state"
-        env["PULUMI_CONFIG_PASSPHRASE"] = env.get("PULUMI_CONFIG_PASSPHRASE", "")
-        env["PULUMI_SKIP_UPDATE_CHECK"] = "true"
-        messages: list[str] = []
-
-        login = _run([pulumi, "login", f"file://{backend}"], tmp, timeout, env)
-        if login.returncode != 0:
-            return PlanResult(
-                tool=tool,
-                available=True,
-                validated=False,
-                plan_ran=False,
-                ok=False,
-                messages=["pulumi login (local backend) failed."],
-                output_tail=_tail(login.stderr or login.stdout),
-            )
-
+        backend.mkdir()
+        env.update(
+            {
+                "PULUMI_HOME": str(Path(tmp) / ".pulumi-home"),
+                "PULUMI_BACKEND_URL": backend.as_uri(),
+                "PULUMI_CONFIG_PASSPHRASE": env.get("PULUMI_CONFIG_PASSPHRASE", ""),
+                "PULUMI_PYTHON_CMD": str(
+                    Path(tmp) / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+                ),
+                "PULUMI_SKIP_UPDATE_CHECK": "true",
+            }
+        )
+        env.pop("PULUMI_OPTION_REMOTE", None)
+        setup = [("pulumi login", [pulumi, "login", backend.as_uri(), "--non-interactive"])]
         if tool == "pulumi-python":
-            _run(["python", "-m", "venv", ".venv"], tmp, timeout, env)
-            pip = str(Path(tmp) / ".venv" / "bin" / "pip")
-            if Path(pip).exists():
-                _run([pip, "install", "-q", "-r", "requirements.txt"], tmp, timeout, env)
-        else:
-            _run([shutil.which("npm") or "npm", "install", "--silent"], tmp, timeout, env)
-
-        _run([pulumi, "stack", "init", "dev", "--non-interactive"], tmp, timeout, env)
-        preview = _run([pulumi, "preview", "--non-interactive", "--diff"], tmp, timeout, env)
-        combined = preview.stdout + "\n" + preview.stderr
-        if preview.returncode == 0:
-            messages.append("pulumi preview: succeeded.")
-            return PlanResult(
-                tool=tool,
-                available=True,
-                validated=True,
-                plan_ran=True,
-                ok=True,
-                messages=messages,
-                output_tail=_tail(combined),
+            setup.extend(
+                [
+                    ("Python environment setup", [sys.executable, "-m", "venv", ".venv"]),
+                    (
+                        "Pulumi dependency install",
+                        [env["PULUMI_PYTHON_CMD"], "-m", "pip", "install", "-q", "-r", "requirements.txt"],
+                    ),
+                ]
             )
-        cred_hint = re.search(r"(credential|authenticat|No valid|access key)", combined, re.I)
-        messages.append(
-            "pulumi preview needs cloud credentials (none found). Project compiled; "
-            "set credentials to see a full preview."
-            if cred_hint
-            else "pulumi preview did not complete (see output)."
+        else:
+            setup.append(("Pulumi dependency install", [shutil.which("npm") or "npm", "install", "--silent"]))
+        setup.append(("pulumi stack init", [pulumi, "stack", "init", "dev", "--non-interactive"]))
+
+        started = perf_counter()
+        for name, command in setup:
+            step, output = _run_step(name, command, tmp, timeout, env)
+            if step.status != "passed":
+                return _result(
+                    tool,
+                    validation,
+                    PlanStep("blocked", "Preview requires successful setup.", "initialization_failed"),
+                    run_plan=True,
+                    initialization=step,
+                    output=output,
+                )
+        initialization = PlanStep("passed", "Pulumi local setup succeeded.", seconds=perf_counter() - started)
+        preview, output = _run_step(
+            "pulumi preview",
+            [pulumi, "preview", "--non-interactive", "--diff", "--refresh=false"],
+            tmp,
+            timeout,
+            env,
         )
-        return PlanResult(
-            tool=tool,
-            available=True,
-            validated=bool(cred_hint),
-            plan_ran=False,
-            ok=bool(cred_hint),
-            messages=messages,
-            output_tail=_tail(combined),
-        )
+        return _result(tool, validation, preview, run_plan=True, initialization=initialization, output=output)
 
 
 def plan(spec: ArchSpec, target: str = "terraform", *, run_plan: bool = True, timeout: int = 180) -> PlanResult:
@@ -393,7 +471,7 @@ def plan(spec: ArchSpec, target: str = "terraform", *, run_plan: bool = True, ti
     if target in ("terraform", "tf"):
         return plan_terraform(spec, run_plan=run_plan, timeout=timeout)
     if target in ("pulumi-python", "pulumi-py", "pulumi"):
-        return plan_pulumi(spec, language="python", timeout=timeout)
+        return plan_pulumi(spec, language="python", run_plan=run_plan, timeout=timeout)
     if target in ("pulumi-ts", "pulumi-typescript"):
-        return plan_pulumi(spec, language="typescript", timeout=timeout)
+        return plan_pulumi(spec, language="typescript", run_plan=run_plan, timeout=timeout)
     raise ValueError(f"Unknown plan target {target!r}. Use terraform, pulumi-python, or pulumi-ts.")

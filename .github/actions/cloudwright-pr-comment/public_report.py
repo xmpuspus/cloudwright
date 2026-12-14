@@ -64,6 +64,7 @@ def _expense(cost):
     unpriced = list_or_empty(estimate.get("unpriced_components"))
     omitted_transfers = list_or_empty(estimate.get("omitted_transfer_connections"))
     return {
+        "status": safe_id(estimate.get("status")),
         "monthly_total": money(estimate.get("monthly_total")),
         "priced_rows": priced if isinstance(estimate.get("breakdown"), list) else None,
         "reported_rows": len(rows) + len(unpriced) if isinstance(estimate.get("breakdown"), list) else None,
@@ -182,7 +183,7 @@ def render(report: dict, marker: str) -> str:
         "## Cloudwright architecture review",
         "",
         f"- Base commit `{report['base_sha'] or 'unavailable'}`",
-        f"- Head commit `{report['head_sha'] or 'unavailable'}`",
+        f"- {'Workspace commit' if report.get('head_from_workspace') else 'Head commit'} `{report['head_sha'] or 'unavailable'}`",
         f"- Assessment scope: {report['scope']}",
     ]
     if report["head_spec"]:
@@ -206,6 +207,8 @@ def render(report: dict, marker: str) -> str:
             lines.append(f"Catalog date `{review['catalog_date']}`.")
         for label in ("base", "head"):
             coverage = cost[label]
+            if coverage["status"] == "failed":
+                lines.append(f"- {label.title()} pricing failed.")
             if coverage["reported_rows"] is not None:
                 lines.append(f"- {label.title()} priced rows: {coverage['priced_rows']}/{coverage['reported_rows']}.")
             if coverage["confidence"]:

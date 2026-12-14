@@ -9,11 +9,11 @@ Cloudwright’s PR Preview compares the configured ArchSpec at the pull request�
 3. Use `install-source: release` and a published `release-version` in a repository that consumes the action. Cloudwright’s own workflows set `install-source: candidate` to build and install both core and CLI from the checkout. For a local action, check out the PR head with base history available. Use `persist-credentials: false` for that checkout.
 4. Give the review job `contents: read`. For comment delivery from trusted same-repository branches, add `pull-requests: write`. Use `comment: 'false'` with a read-only job. Fork and Dependabot runs use the summary and artifact.
 
-The paired check runs locally in the job using the installed Cloudwright packages, catalog, and compliance framework. It requires no model-provider credentials.
+The paired check runs locally in the job using the installed Cloudwright packages, catalog, and compliance framework. It requires no model-provider credentials. Put all jobs that write the same comment marker in the same repository-wide concurrency group, keyed by PR number. The action verifies both PR revisions before and after each write. If either revision advances during the write, delivery fails and the summary and artifact remain available.
 
 ## What the job assessed
 
-The comment identifies the base and head commits, the configured spec, current cost estimates and their monthly difference, structured architecture changes, and the finding lifecycle and policy result. The artifact keeps the redacted data for the same assessment. A missing baseline or head keeps the paired cost delta unknown. If Git identifies a rename, the workflow follows the old path at base and the new path at head.
+The comment identifies the base and head commits, the configured spec, current cost estimates and their monthly difference, structured architecture changes, and the finding lifecycle and policy result. The artifact keeps the redacted data for the same assessment. A missing baseline or head keeps the paired cost delta unknown. If Git identifies a rename, the workflow follows the old path at base and the new path at head. ArchSpecs may be YAML or JSON. On runs outside pull requests, a previous step can generate the architecture file inside the workspace. The report labels the checkout commit as the workspace commit when assessing those files.
 
 The supplied workflows trigger for changes to YAML, Terraform or Terraform-state paths and action files. Configure the spec path for the architecture you want assessed. An assessment of that architecture applies only to the named spec. The report identifies Terraform-related changes and marks preview evidence unavailable. A required preview fails if its evidence is missing. The workflow operates on the ArchSpec and reports coverage for Terraform changes based on their paths.
 
@@ -23,7 +23,7 @@ When Architecture Check uses a custom policy, it evaluates the policy file from 
 
 By default PR Preview is advisory. It reports findings and unavailable checks and completes when the paired review runs successfully. Invalid input and execution failures still fail the job.
 
-Add `require: no-introduced-blockers` to reject introduced blockers, or add `preview` when your policy requires preview evidence. Separate multiple requirements with commas. Required violations or missing evidence exit 1. Invalid input or execution failures exit 2. Use an empty `require` to return to advisory mode. If the Architecture Check adapter also enforces an auxiliary head-only check, use `fail-on: none` to return that check to advisory mode. These settings apply to the workflow job.
+Add `require: no-introduced-blockers` to reject introduced blockers, or add `preview` when your policy requires preview evidence. Separate multiple requirements with commas. Required violations or missing evidence exit 1. Invalid input or execution failures exit 2. When pricing fails, the report retains the available architecture changes and findings alongside the failed pricing check. Use an empty `require` to return to advisory mode. If the Architecture Check adapter enforces a selected head-only check and the head spec is missing, the job exits 1. Use `fail-on: none` to return that check to advisory mode. These settings apply to the workflow job.
 
 ## Action inputs
 

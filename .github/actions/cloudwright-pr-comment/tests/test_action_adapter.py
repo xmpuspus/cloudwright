@@ -125,6 +125,46 @@ def test_racing_create_removes_only_this_invocations_duplicate(tmp_path, action)
 
 
 @pytest.mark.parametrize("action", ADAPTERS)
+def test_stale_concurrent_create_cannot_remove_current_comment(tmp_path, action):
+    flow = ActionHarness(tmp_path)
+    flow.pair()
+    flow.seed_service()
+    flow.service_path.write_text(json.dumps({**flow.service(), "racing_stale_create": True}))
+    outputs, _, markdown = flow.collect(action)
+    result = flow.guarded_post(action, outputs)
+    assert result.returncode == 0 and "Created Cloudwright comment 12" in result.stdout
+    assert flow.service()["writes"] == ["POST"]
+    assert flow.service()["comments"][-1]["body"] == markdown
+
+
+@pytest.mark.parametrize(("revision", "existing"), [("sha", False), ("base_sha", True)])
+def test_comment_delivery_detects_advancement_during_write(tmp_path, revision, existing):
+    flow = ActionHarness(tmp_path)
+    flow.pair()
+    flow.seed_service()
+    action = "cloudwright-pr-comment"
+    outputs, _, _ = flow.collect(action)
+    if existing:
+        assert flow.guarded_post(action, outputs).returncode == 0
+    flow.service_path.write_text(json.dumps({**flow.service(), "advance_during_write": revision}))
+    result = flow.guarded_post(action, outputs)
+    assert result.returncode == 2 and "advanced during delivery" in result.stderr
+    assert "current comment could not be verified" in flow.summary.read_text()
+    assert flow.service()["writes"] == (["POST", "PATCH"] if existing else ["POST", "DELETE"])
+
+
+def test_comment_write_requires_matching_acknowledgment(tmp_path):
+    flow = ActionHarness(tmp_path)
+    flow.pair()
+    flow.seed_service()
+    flow.service_path.write_text(json.dumps({**flow.service(), "wrong_write_body": True}))
+    outputs, _, _ = flow.collect("cloudwright-pr-comment")
+    result = flow.guarded_post("cloudwright-pr-comment", outputs)
+    assert result.returncode == 2 and "did not acknowledge" in result.stderr
+    assert "Created PR comment" not in flow.summary.read_text()
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
 def test_comment_search_stops_at_first_match_in_large_discussion(tmp_path, action):
     flow = ActionHarness(tmp_path)
     flow.pair()
@@ -194,6 +234,19 @@ def test_rename_and_missing_head_have_distinct_results(tmp_path, action):
     assert report["review"] is None and "head architecture spec is absent" in markdown
     assert outputs["cost_delta_monthly"] == ""
     assert flow.gate(action, outputs).returncode == 1
+
+
+@pytest.mark.parametrize("checks", ["validate,cost,score,lint", "policy"])
+@pytest.mark.parametrize(("fail_on", "exit_status"), [("error", 1), ("none", 0)])
+def test_missing_head_cannot_pass_selected_enforcement(tmp_path, checks, fail_on, exit_status):
+    flow = ActionHarness(tmp_path)
+    flow.pair()
+    (flow.workspace / "spec.yaml").unlink()
+    head = flow.commit("Remove required architecture input")
+    flow.put("spec.yaml", "fixture: with-controls\n")
+    outputs, report, markdown = flow.collect("cloudwright", CW_HEAD_SHA=head, CW_CHECKS=checks, CW_FAIL_ON=fail_on)
+    assert report["review"] is None and "head architecture spec is absent" in markdown
+    assert flow.gate("cloudwright", outputs).returncode == exit_status
 
 
 @pytest.mark.parametrize("action", ADAPTERS)

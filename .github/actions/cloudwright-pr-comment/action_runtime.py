@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -98,6 +99,33 @@ def _changed_paths(base, head):
     return renames, set(paths)
 
 
+def _read_local_spec(path, *, missing_ok=False):
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        if missing_ok:
+            return None
+        raise ReviewError("The local architecture input is missing.") from None
+    except OSError:
+        raise ReviewError("The local architecture input could not be opened safely.") from None
+    with os.fdopen(descriptor, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ReviewError("The local architecture input must be a regular file.")
+        content = stream.read(LIMIT + 1)
+    if len(content) > LIMIT:
+        raise ReviewError("The local architecture input exceeds the 2 MB limit.")
+    return content
+
+
+def _materialize_spec(scratch, label, source_path, content):
+    if content is None:
+        return None
+    suffix = ".json" if Path(source_path).suffix.lower() == ".json" else ".yaml"
+    output = scratch / (label + suffix)
+    output.write_bytes(content)
+    return output
+
+
 def _decode_json(raw):
     if len(raw) > LIMIT:
         raise ReviewError("The CLI returned more than 2 MB of JSON output.")
@@ -178,6 +206,9 @@ def _supplemental(report, checks, files, frameworks, workload, fail_on):
     """Run legacy single-spec checks that supplement or replace a paired review."""
     head, policy = files
     if not head:
+        if checks and fail_on != "none":
+            report["diagnostics"].append("Selected architecture checks require the head specification.")
+            return 1
         return 0
     diagnostics, worst = report["diagnostics"], 0
     if "validate" in checks and not report["review"]:
@@ -259,20 +290,23 @@ def _inputs(report, scratch, opts):
     old_path = next((old for old, new in renames.items() if new == path), path)
     new_path = renames.get(path, path)
     report["head_spec"] = safe_id(new_path)
-    head_blob, base_blob = _blob(head, new_path), _blob(base, old_path) if base else None
+    report["head_from_workspace"] = not pr
+    if pr:
+        head_blob = _blob(head, new_path)
+    else:
+        workspace = Path(opts.get("GITHUB_WORKSPACE") or Path.cwd()).resolve()
+        current = workspace / new_path
+        if not current.resolve().is_relative_to(workspace):
+            raise ReviewError("The generated architecture input must stay inside the workspace.")
+        head_blob = _read_local_spec(current, missing_ok=True)
+    base_blob = _blob(base, old_path) if base else None
     if not pr and opts.get("CW_OLD_SPEC"):
-        previous = Path(opts["CW_OLD_SPEC"])
-        if not previous.is_file() or previous.stat().st_size > LIMIT:
-            raise ReviewError("The manual baseline spec is absent or exceeds 2 MB.")
-        base_blob = previous.read_bytes()
+        old_path = opts["CW_OLD_SPEC"]
+        base_blob = _read_local_spec(Path(old_path))
         report["manual_baseline"] = True
-    before = scratch / "before.yaml"
-    after = scratch / "after.yaml"
-    if base_blob is not None:
-        before.write_bytes(base_blob)
-    if head_blob is not None:
-        after.write_bytes(head_blob)
-    if old_path != new_path:
+    before = _materialize_spec(scratch, "before", old_path, base_blob)
+    after = _materialize_spec(scratch, "after", new_path, head_blob)
+    if old_path != new_path and not report.get("manual_baseline"):
         report["diagnostics"].append("The architecture spec was renamed between the comparison revisions.")
     if opts.get("CW_POLICY_FILE"):
         policy_path = _path(opts["CW_POLICY_FILE"])
@@ -284,7 +318,7 @@ def _inputs(report, scratch, opts):
         selected = scratch / "policy.yaml"
         if base_policy is not None:
             selected.write_bytes(base_policy)
-    return before if before.is_file() else None, after if after.is_file() else None, (scratch / "policy.yaml")
+    return before, after, scratch / "policy.yaml"
 
 
 def assess(scratch: Path, opts: dict[str, str]) -> tuple[dict, int]:
@@ -322,16 +356,19 @@ def assess(scratch: Path, opts: dict[str, str]) -> tuple[dict, int]:
         else:
             flags = [arg for framework in frameworks for arg in ("--compliance", framework)]
             flags.extend(arg for requirement in requirements for arg in ("--require", requirement))
-            flags.extend(("--head-sha", report["head_sha"]))
+            if not report["head_from_workspace"]:
+                flags.extend(("--head-sha", report["head_sha"]))
             if report["base_sha"] and not report.get("manual_baseline"):
                 flags.extend(("--base-sha", report["base_sha"]))
             if workload:
                 flags.extend(("--workload-profile", workload))
-            data, decision = _invoke("check", base, head, *flags, allowed=(0, 1))
+            data, decision = _invoke("check", base, head, *flags, allowed=(0, 1, 2))
             review = object_or_empty(data.get("review"))
             for revision in ("head", "base"):
                 sha = report[f"{revision}_sha"]
                 if revision == "base" and report.get("manual_baseline"):
+                    sha = None
+                if revision == "head" and report["head_from_workspace"]:
                     sha = None
                 if object_or_empty(review.get(revision)).get("git_sha") != sha:
                     raise ReviewError(f"The candidate review did not attest to the requested {revision} revision.")
@@ -408,10 +445,18 @@ def _gh_result(response):
     return _decode_json(response.stdout)
 
 
-def _find_comment(endpoint, marker, author):
+def _contains_pair(body, base, head):
+    return isinstance(body, str) and f"- Base commit `{base}`\n" in body and f"- Head commit `{head}`\n" in body
+
+
+def _find_comment(endpoint, marker, author, *, pair=None):
     # Filter each bounded page before returning its bodies to the local process.
     prefix = json.dumps(marker + "\n")
     match = f'(.user.login == {json.dumps(author)}) and ((.body // "") | startswith({prefix}))'
+    if pair is not None:
+        for label, revision in zip(("Base", "Head"), pair, strict=True):
+            header = json.dumps(f"- {label} commit `{revision}`\n")
+            match += f' and ((.body // "") | contains({header}))'
     query = "{count: length, ids: [.[] | select(" + match + ") | .id]}"
     for page in range(1, 101):
         response = _gh_result(_gh(f"{endpoint}?per_page=50&page={page}&sort=created&direction=asc", "--jq", query))
@@ -428,20 +473,29 @@ def _find_comment(endpoint, marker, author):
     raise ReviewError("The bounded comment search did not finish. No new comment was created.")
 
 
-def _report_advanced_revision(repo, number, base, head):
+def _live_pair(repo, number):
     latest = object_or_empty(
         _gh_result(_gh(f"repos/{repo}/pulls/{number}", "--jq", "{base: .base.sha, head: .head.sha}"))
     )
-    for label, expected in (("base", base), ("head", head)):
-        observed = latest.get(label)
-        if not isinstance(observed, str) or not SHA.fullmatch(observed):
-            raise ReviewError("GitHub did not provide the current PR revision.")
-        if observed != expected:
-            message = f"The PR {label} advanced. The summary and redacted artifact record the earlier comparison."
-            print(message)
-            _append(os.environ.get("GITHUB_STEP_SUMMARY"), f"\n{message}\n")
-            return True
-    return False
+    base, head = latest.get("base"), latest.get("head")
+    if any(not isinstance(sha, str) or not SHA.fullmatch(sha) for sha in (base, head)):
+        raise ReviewError("GitHub did not provide the current PR revisions.")
+    return base, head
+
+
+def _discard_owned_create(repo, comment_id, author, body):
+    """Remove our own create only while it still contains the response we wrote."""
+    endpoint = f"repos/{repo}/issues/comments/{comment_id}"
+    response = _gh(endpoint, "--jq", "{id, user: {login: .user.login}, body}")
+    if response.returncode and b"HTTP 404" in response.stderr:
+        return
+    current = object_or_empty(_gh_result(response))
+    if current.get("id") != comment_id or object_or_empty(current.get("user")).get("login") != author:
+        raise ReviewError("GitHub did not confirm ownership of the newly created comment.")
+    if current.get("body") == body:
+        removed = _gh(endpoint, "--method", "DELETE")
+        if removed.returncode and b"HTTP 404" not in removed.stderr:
+            _gh_result(removed)
 
 
 def post():
@@ -460,11 +514,16 @@ def post():
     body = Path(os.environ["CW_COMMENT_PATH"]).read_text(encoding="utf-8")
     if not MARKER_RE.fullmatch(marker) or not body.startswith(marker + "\n") or len(body) > 60000:
         raise ReviewError("The redacted comment was missing its marker or exceeded its size limit.")
-    if f"- Base commit `{base}`\n" not in body or f"- Head commit `{head}`\n" not in body:
+    if not _contains_pair(body, base, head):
         raise ReviewError("The redacted comment describes a different pair of revisions.")
     comments = f"repos/{repo}/issues/{number}/comments"
     existing = _find_comment(comments, marker, author)
-    if _report_advanced_revision(repo, number, base, head):
+    live = _live_pair(repo, number)
+    if live != (base, head):
+        label = "base" if live[0] != base else "head"
+        message = f"The PR {label} advanced. The summary and redacted artifact record the earlier comparison."
+        print(message)
+        _append(os.environ.get("GITHUB_STEP_SUMMARY"), f"\n{message}\n")
         return
     endpoint, method = (f"repos/{repo}/issues/comments/{existing}", "PATCH") if existing else (comments, "POST")
     response = _gh(endpoint, "--method", method, "--input", "-", stdin=json.dumps({"body": body}).encode())
@@ -475,17 +534,25 @@ def post():
         return
     comment = object_or_empty(_gh_result(response))
     comment_id = comment.get("id")
-    if type(comment_id) is not int or comment_id <= 0:
-        raise ReviewError("The GitHub write did not return a comment ID.")
+    if (
+        type(comment_id) is not int
+        or comment_id <= 0
+        or (existing is not None and existing != comment_id)
+        or comment.get("body") != body
+        or object_or_empty(comment.get("user")).get("login") != author
+    ):
+        raise ReviewError("GitHub did not acknowledge the expected comment, author and body.")
+    if _live_pair(repo, number) != (base, head):
+        if not existing:
+            _discard_owned_create(repo, comment_id, author, body)
+        message = "The PR base or head advanced during delivery. A current comment could not be verified."
+        _append(os.environ.get("GITHUB_STEP_SUMMARY"), f"\n{message}\n")
+        raise ReviewError(message)
     action = "Updated" if existing else "Created"
-    if not existing and object_or_empty(comment.get("user")).get("login") == author:
-        canonical = _find_comment(comments, marker, author)
+    if not existing:
+        canonical = _find_comment(comments, marker, author, pair=(base, head))
         if canonical is not None and canonical < comment_id:
-            # Simultaneous creates converge on the oldest comment. Only remove
-            # the comment created by this invocation, whose ID GitHub returned.
-            removed = _gh(f"repos/{repo}/issues/comments/{comment_id}", "--method", "DELETE")
-            if removed.returncode:
-                _gh_result(removed)
+            _discard_owned_create(repo, comment_id, author, body)
             action, comment_id = "Kept", canonical
     print(f"{action} Cloudwright comment {comment_id} for {head}.")
     _append(os.environ.get("GITHUB_STEP_SUMMARY"), f"\n{action} PR comment {comment_id}.\n")

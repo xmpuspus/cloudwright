@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.13.0] - 2026-12-14
+
+### Added
+
+- Edit migration projects and evidence in the browser using YAML or JSON. Download
+  edited inputs and assessments, and recheck closure against the current revision.
+- Import timestamped inventory into a draft migration project. Review dependency
+  decisions and scope, then explicitly adopt the draft for migration planning.
+- Import FINOS CALM architectures across CLI, browser, terminal, and MCP. Recover
+  the exact source, inspect the mapping report, and use an explicit mapped-only
+  projection for supported cloud resources.
+- Inspect paired architecture revisions in a packaged MCP App with read-only graph
+  navigation and recheck. Clients can read the text and structured tool result.
+
 ## [1.11.0] - 2026-12-14
 
 ### Added

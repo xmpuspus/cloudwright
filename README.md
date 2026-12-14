@@ -55,8 +55,17 @@ assessment ID, so observations from an older target or cutover plan cannot close
 
 MCP clients use `plan_migration`, `verify_migration`, and `import_migration_inventory` in the `migration` tool group. See [Inventory migration](docs/inventory-migration.md) to draft a project from dated observations.
 
+Use the Migration tab to open or edit local YAML or JSON, inspect an inventory draft, and download the
+current project, evidence, and assessment. See the [inventory import](docs/inventory-migration.md) for review decisions.
+
 See [Migration planning and evidence](docs/migrations.md) for the file contract, Python API, HTTP routes,
 domain-pack format, limits, and recording commands.
+
+## Inspect an existing FINOS CALM architecture
+
+Open **Spec → Import CALM architecture** to see mapped and unresolved nodes, inspect authored relationships,
+and download the original document and mapping report. Use a deployment mapping to produce a portable ArchSpec
+for pricing and supported exports. [CALM import guide](docs/calm-import.md)
 
 ## Every finding carries the control ID it violates
 

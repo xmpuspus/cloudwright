@@ -117,7 +117,7 @@ IaC generation and catalog lookup. All tools are offline.
 
 | Tool | Description |
 |---|---|
-| `import_calm_architecture` | Import selected FINOS CALM nodes and relationships from base64 input. Returns the ArchSpec, explicit mapped projection, mapping report, and exact recoverable input. |
+| `import_calm_architecture` | Import selected FINOS CALM nodes and relationships from base64 input. Returns the ArchSpec, explicit mapped projection, mapping report, and exact recoverable input in structured and JSON text content. |
 | `export_architecture` | Export an ArchSpec to Terraform HCL, CloudFormation YAML, Mermaid, D2, SBOM, AIBOM, or compliance markdown. Returns `{format, content}`. |
 | `list_services` | List all cloud services in the registry for a given provider (aws, gcp, azure, databricks). Returns slug, name, category, and supported tiers per service. |
 | `catalog_search` | Search the cloud instance catalog by provider, text query, vCPU count, memory size, or maximum hourly price. Returns matching instances with specs and pricing. |
@@ -181,6 +181,14 @@ Read-only migration planning and evidence checks. These tools do not need an LLM
 | `verify_migration` | Rebuild the assessment from a `MigrationProject`, check `EvidenceInput`, and return the closure decision with every failed or missing gate. |
 
 ---
+
+### Inspect a paired review in an MCP App host
+
+Choose `review_change` in a client that supports the MCP Apps extension. Supply a head and optional baseline,
+then inspect a node or connection in the read-only diagram. Use **Back to diagram** to return to that item.
+**Recheck** runs the same review arguments again and shows the current review result and head revision.
+
+![Architecture review in a narrow MCP Apps host](screenshots/cloudwright-mcp-review.png)
 
 ## Example: design and export from Claude
 

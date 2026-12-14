@@ -1,6 +1,6 @@
 """Cloudwright Web — FastAPI backend for architecture intelligence."""
 
-__version__ = "1.11.0"
+__version__ = "1.13.0"
 
 
 def __getattr__(name: str):

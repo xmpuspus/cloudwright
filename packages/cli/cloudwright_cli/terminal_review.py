@@ -10,6 +10,7 @@ from pathlib import Path
 
 import yaml
 from cloudwright import ArchSpec
+from cloudwright.calm_review import CalmReviewInputs
 from cloudwright.change_review import ChangedField, ChangeReview, ChangeReviewOptions, review_change
 from rich.text import Text
 from textual import on, work
@@ -23,7 +24,8 @@ from textual.worker import get_current_worker
 
 from cloudwright_cli.output import validate_output_path
 
-_VIEWS = ("Changes", "Findings", "Cost", "Spec", "Plan", "Chat")
+_VIEWS = ("Changes", "Findings", "Cost", "Spec", "Plan", "Chat", "CALM")
+_LIST_VIEWS = {"Changes", "Findings", "Cost", "CALM"}
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,40 @@ def _finding_rows(report: ChangeReview) -> list[ReviewRow]:
                 f"{finding.message}\n\n{finding.recommendation}",
             )
         )
+    return rows
+
+
+def _calm_rows(report: ChangeReview, spec: ArchSpec) -> list[ReviewRow]:
+    validation = report.calm
+    if validation is None:
+        return [
+            ReviewRow("calm-disabled", "CALM checks were not requested", "Start the TUI with --calm to review CALM.")
+        ]
+    schema_label = f"CALM schema · {validation.schema.state}"
+    pattern_label = f"Approved pattern · {validation.pattern.state}"
+    rows = [
+        ReviewRow(
+            "calm-schema",
+            schema_label,
+            f"{schema_label}\n{validation.schema.reason}\n\n"
+            f"Schema SHA-256: {validation.schema_digest}\nValidator: {validation.validator_version or 'Unavailable'}",
+        ),
+        ReviewRow(
+            "calm-pattern",
+            pattern_label,
+            f"{pattern_label}\n{validation.pattern.reason}\n\n"
+            f"Pattern SHA-256: {validation.pattern_digest or 'Unavailable'}\nPolicy: {report.decision}",
+        ),
+    ]
+    for diagnostic in validation.pattern.diagnostics:
+        label = f"Relationship {diagnostic.subject}"
+        detail = f"{label}\n\nExpected: {' → '.join(diagnostic.expected)}\nObserved: {' → '.join(diagnostic.actual)}"
+        index = diagnostic.connection_index
+        if index is not None and 0 <= index < len(spec.connections):
+            edge = spec.connections[index]
+            detail += f"\n\nEdge: {edge.label or 'Unnamed connection'}\nProtocol: {edge.protocol or 'Unknown'}"
+            detail += f"\nPort: {edge.port if edge.port is not None else 'Unknown'}"
+        rows.append(ReviewRow(f"calm-edge:{diagnostic.subject}", label, detail))
     return rows
 
 
@@ -179,6 +215,7 @@ class TerminalReview(App[None]):
         baseline_path: Path | None,
         no_color: bool = False,
         chat_enabled: bool = True,
+        calm_inputs: CalmReviewInputs | None = None,
     ) -> None:
         enable_mono = no_color and "NO_COLOR" not in os.environ
         if enable_mono:
@@ -191,6 +228,7 @@ class TerminalReview(App[None]):
         self.current = current
         self.baseline = baseline
         self.options = options
+        self.calm_inputs = calm_inputs
         self.current_path = current_path
         self.baseline_path = baseline_path
         self.report: ChangeReview | None = None
@@ -277,6 +315,8 @@ class TerminalReview(App[None]):
             return [_change_row(change, self.review_spec or self.current) for change in report.changes]
         if self.view == "Findings":
             return _finding_rows(report)
+        if self.view == "CALM":
+            return _calm_rows(report, self.review_spec or self.current)
         base = report.cost.base
         head = report.cost.head
         rows = [
@@ -305,7 +345,7 @@ class TerminalReview(App[None]):
         return rows
 
     def _render_rows(self) -> None:
-        if self.view not in ("Changes", "Findings", "Cost"):
+        if self.view not in _LIST_VIEWS:
             return
         rows = self.query_one("#review-rows", OptionList)
         query = self.query_one("#review-search", Input).value.casefold().strip()
@@ -323,7 +363,7 @@ class TerminalReview(App[None]):
 
     def _render_plan(self) -> None:
         if self.report:
-            checks = [check for check in self.report.checks if check.name in {"preview", "pattern", "calm-schema"}]
+            checks = [check for check in self.report.checks if check.name == "preview"]
             self.query_one("#plan-summary", Static).update(
                 "Plan evidence\n\n"
                 + "\n".join(f"{check.name.capitalize()} · {check.status}\n{check.reason}" for check in checks)
@@ -356,7 +396,7 @@ class TerminalReview(App[None]):
         self._chrome()
 
     def action_search(self) -> None:
-        if self.view in ("Changes", "Findings", "Cost"):
+        if self.view in _LIST_VIEWS:
             if self.inspected is not None:
                 self.action_back()
             search = self.query_one("#review-search", Input)
@@ -438,7 +478,7 @@ class TerminalReview(App[None]):
     @work(thread=True, exclusive=True, group="review")
     def _check(self, current: ArchSpec, revision: int, request: int) -> None:
         try:
-            report = review_change(self.baseline, current, self.options)
+            report = review_change(self.baseline, current, self.options, calm_inputs=self.calm_inputs)
         except Exception:
             report = None
         if not get_current_worker().is_cancelled:
@@ -455,7 +495,7 @@ class TerminalReview(App[None]):
         self.report = report
         self.review_spec = self.current
         self.report_revision = revision
-        self._set_status(report.summary_line())
+        self._set_status(report.summary_line(include_calm_diagnostics=False))
         self._render_rows()
         self._render_plan()
 

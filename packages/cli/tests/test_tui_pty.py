@@ -7,6 +7,7 @@ import json
 import os
 import re
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -21,6 +22,8 @@ fcntl = pytest.importorskip("fcntl")
 termios = pytest.importorskip("termios")
 
 EXAMPLES = Path(__file__).resolve().parents[3] / "examples" / "change-review"
+CALM = EXAMPLES.parent / "calm"
+PATTERN_DIGEST = "3cc53ea59b01efa48d93471c3e6d19dcc416259fb0b390bd911daffe3c2c5113"
 CONTROL_SEQUENCE = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
@@ -111,6 +114,65 @@ class TerminalRun:
             self.process.wait()
         finally:
             os.close(self.master)
+
+
+def test_required_calm_without_validator_preserves_offline_review_and_exits_unsatisfied(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLOUDWRIGHT_CALM_BIN", str(tmp_path / "missing-calm"))
+    terminal = TerminalRun([str(EXAMPLES / "base.yaml"), "--require", "calm-pattern", "--no-color"], 80)
+    try:
+        terminal.expect("Policy missing-evidence")
+        cost = terminal.send(b"3")
+        terminal.expect("Monthly total: $575.59", after=cost)
+        policy = terminal.send(b"7")
+        terminal.expect("Approved pattern", after=policy)
+        terminal.expect("unavailable", after=policy)
+        terminal.send(b"q")
+        assert terminal.wait_for_exit() == 1
+        terminal.record("calm-validator-unavailable")
+    finally:
+        terminal.close()
+
+
+def test_calm_relationship_round_trip_from_keyboard(tmp_path):
+    if not shutil.which(os.environ.get("CLOUDWRIGHT_CALM_BIN", "calm")):
+        pytest.skip("The pinned FINOS CALM validator is required for the edge inspection")
+    proposal = ArchSpec.from_file(EXAMPLES / "base.yaml")
+    proposal.connections[-1].source = "alb"
+    path = tmp_path / "redirected.yaml"
+    path.write_text(proposal.to_yaml(), encoding="utf-8")
+    terminal = TerminalRun(
+        [
+            str(path),
+            "--base",
+            str(EXAMPLES / "base.yaml"),
+            "--require",
+            "calm-pattern",
+            "--calm-pattern",
+            str(CALM / "by-id.pattern.json"),
+            "--calm-sha256",
+            PATTERN_DIGEST,
+            "--calm-map",
+            str(CALM / "by-id.relationships.json"),
+            "--no-color",
+        ],
+        120,
+    )
+    try:
+        terminal.expect("Policy violated")
+        terminal.send(b"7")
+        terminal.expect("Relationship database-access")
+        search = terminal.send(b"/")
+        terminal.expect("Search rows", after=search)
+        terminal.send(b"database-access\r")
+        terminal.expect("Expected: web → db")
+        terminal.expect("Observed: alb → db")
+        back = terminal.send(b"\x1b")
+        terminal.expect("Selected Relationship database-access", after=back)
+        terminal.send(b"q")
+        assert terminal.wait_for_exit() == 1
+        terminal.record("calm-redirected-edge-review")
+    finally:
+        terminal.close()
 
 
 @pytest.mark.parametrize("width", [80, 120])

@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 from pathlib import Path
 
 import pytest
 from cloudwright import ArchSpec
+from cloudwright.calm_review import CalmReviewInputs
 from cloudwright.change_review import ChangeReviewOptions
 from cloudwright_cli.main import app
 from cloudwright_cli.terminal_review import ConfirmDiscard, SaveAs, TerminalReview
@@ -13,6 +15,8 @@ from textual.widgets import Input, OptionList, Static, TextArea
 from typer.testing import CliRunner
 
 EXAMPLES = Path(__file__).resolve().parents[3] / "examples" / "change-review"
+CALM = EXAMPLES.parent / "calm"
+PATTERN_DIGEST = "3cc53ea59b01efa48d93471c3e6d19dcc416259fb0b390bd911daffe3c2c5113"
 
 
 @pytest.fixture
@@ -62,13 +66,54 @@ def test_tui_requires_a_terminal_and_preserves_json_stdout():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [80, 120])
+async def test_calm_edge_inspection_returns_to_the_exact_relationship(designs, width):
+    if not shutil.which(os.environ.get("CLOUDWRIGHT_CALM_BIN", "calm")):
+        pytest.skip("The pinned FINOS CALM validator is required for the edge inspection")
+    base, proposal = designs
+    proposal.connections[-1].source = "alb"
+    terminal = TerminalReview(
+        proposal,
+        base,
+        ChangeReviewOptions(requirements=["calm-pattern"]),
+        current_path=EXAMPLES / "head-saved.yaml",
+        baseline_path=EXAMPLES / "base.yaml",
+        calm_inputs=CalmReviewInputs.from_files(
+            CALM / "by-id.pattern.json", PATTERN_DIGEST, CALM / "by-id.relationships.json"
+        ),
+    )
+    async with terminal.run_test(size=(width, 28)) as pilot:
+        await _wait_for_report(pilot, terminal)
+        assert terminal.report.calm.schema.state == "passed"
+        assert terminal.report.calm.pattern.state == "failed"
+        assert terminal.report.decision == "violated"
+        await pilot.press("7", "slash")
+        search = terminal.query_one("#review-search", Input)
+        search.value = "database-access"
+        await pilot.press("enter")
+        detail = str(terminal.query_one("#review-detail", Static).render())
+        assert detail.count("Expected: web → db") == 1
+        assert detail.count("Observed: alb → db") == 1
+        assert "Port: 5432" in detail
+        assert terminal.inspected == "calm-edge:database-access"
+        assert "Observed" not in str(terminal.query_one("#review-status", Static).render())
+        _record(terminal, f"{width}-columns-calm-edge.svg")
+        await pilot.press("escape")
+        rows = terminal.query_one("#review-rows", OptionList)
+        assert terminal.focused is rows
+        assert rows.get_option_at_index(rows.highlighted).id == "calm-edge:database-access"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [80, 120])
 async def test_review_navigation_and_exact_row_return(designs, width):
     base, current = designs
     current.connections[-1].port = 5433
     terminal = _app(current, base, no_color=width == 80)
     async with terminal.run_test(size=(width, 28)) as pilot:
         await _wait_for_report(pilot, terminal)
-        assert terminal.report.cost.delta_monthly == 140.16
+        assert terminal.report.cost.base.monthly_total == 575.59
+        assert terminal.report.cost.head.monthly_total == 715.75
+        assert terminal.report.cost.delta_monthly is None
         assert terminal.report.introduced_blockers == 0
         assert terminal.screen.has_class("-single" if width == 80 else "-dual")
 

@@ -137,7 +137,7 @@ class ChangeReview(BaseModel):
     decision: Decision
     calm: CalmValidation | None = None
 
-    def summary_line(self) -> str:
+    def summary_line(self, *, include_calm_diagnostics: bool = True) -> str:
         if self.base is None:
             summary = "Baseline unavailable. Current analysis only."
         else:
@@ -148,11 +148,12 @@ class ChangeReview(BaseModel):
             summary += f" CALM schema {self.calm.schema.state}. Approved pattern {self.calm.pattern.state}."
             if self.decision != "advisory":
                 summary += f" Policy {self.decision}."
-            for diagnostic in self.calm.pattern.diagnostics:
-                summary += (
-                    f" {diagnostic.subject}: expected {' → '.join(diagnostic.expected)}, "
-                    f"observed {' → '.join(diagnostic.actual)}."
-                )
+            if include_calm_diagnostics:
+                for diagnostic in self.calm.pattern.diagnostics:
+                    summary += (
+                        f" {diagnostic.subject}: expected {' → '.join(diagnostic.expected)}, "
+                        f"observed {' → '.join(diagnostic.actual)}."
+                    )
         return summary
 
 

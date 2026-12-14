@@ -7,7 +7,7 @@ python3 -m pip install 'cloudwright-ai-cli[tui]'
 cloudwright tui examples/change-review/head-saved.yaml --base examples/change-review/base.yaml
 ```
 
-Use `1` through `6` for Changes, Findings, Cost, Spec, Plan and Chat. Type
+Use `1` through `7` for Changes, Findings, Cost, Spec, Plan, Chat and CALM. Type
 `/` to search comparison rows, then use the arrow keys and Enter to inspect
 a field, edge or finding. Esc returns to the selected row. Terminals at
 least 100 columns wide show the list and inspector together. Resize while
@@ -18,6 +18,25 @@ framework or `--compliance ''` to omit framework checks. Opening a single
 file still shows its current findings and prices. The Changes view shows
 that a baseline is absent, and the monthly comparison remains unknown.
 Plan shows the status and reason for the preview evidence in the review.
+
+Open the CALM view with `7` to inspect the schema result, approved pattern
+and any relationship diagnostics. Start the TUI with `--calm` for advisory
+checks or `--require calm-pattern` to require a passing pattern. Open a
+relationship diagnostic with Enter to see its expected and observed
+endpoints, protocol and port. Esc returns to its row.
+
+```sh
+cloudwright tui examples/change-review/head-fresh.yaml \
+  --base examples/change-review/base.yaml --require calm-pattern \
+  --calm-pattern examples/calm/by-id.pattern.json \
+  --calm-sha256 3cc53ea59b01efa48d93471c3e6d19dcc416259fb0b390bd911daffe3c2c5113 \
+  --calm-map examples/calm/by-id.relationships.json
+```
+
+You can also set the trusted project paths and validator in the environment.
+A required pattern that fails or cannot be evaluated leaves the rest of
+the review usable and returns exit code 1 when the TUI closes. See the
+[CALM profile and validator instructions](calm.md).
 
 Use the Spec view to edit YAML. F2 applies a valid draft to the in-memory
 architecture, and R recomputes the review from Changes, Findings or Cost.

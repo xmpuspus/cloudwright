@@ -1,0 +1,141 @@
+{
+  "$schema": "https://calm.finos.org/release/1.3/meta/calm.json",
+  "metadata": {
+    "cloudwright": {
+      "region": "us-east-1",
+      "name": "3-Tier Web Application"
+    }
+  },
+  "nodes": [
+    {
+      "unique-id": "cdn",
+      "name": "CloudFront CDN",
+      "node-type": "network",
+      "description": "Content delivery network for static assets",
+      "metadata": {
+        "cloudwright": {
+          "provider": "aws",
+          "service": "cloudfront",
+          "tier": 0,
+          "config": {
+            "estimated_gb": 500
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "alb",
+      "name": "Application Load Balancer",
+      "node-type": "network",
+      "description": "Layer 7 load balancer distributing traffic to web tier",
+      "metadata": {
+        "cloudwright": {
+          "provider": "aws",
+          "service": "alb",
+          "tier": 1,
+          "config": {}
+        }
+      }
+    },
+    {
+      "unique-id": "web",
+      "name": "Web Servers",
+      "node-type": "service",
+      "description": "Auto-scaled EC2 instances running the application",
+      "metadata": {
+        "cloudwright": {
+          "provider": "aws",
+          "service": "ec2",
+          "tier": 2,
+          "config": {
+            "instance_type": "m5.large",
+            "count": 4,
+            "auto_scaling": true
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "db",
+      "name": "PostgreSQL Database",
+      "node-type": "database",
+      "description": "Multi-AZ RDS PostgreSQL for persistent storage",
+      "metadata": {
+        "cloudwright": {
+          "provider": "aws",
+          "service": "rds",
+          "tier": 3,
+          "config": {
+            "engine": "postgres",
+            "instance_class": "db.r5.large",
+            "multi_az": true,
+            "storage_gb": 100,
+            "encryption": true
+          }
+        }
+      }
+    }
+  ],
+  "relationships": [
+    {
+      "unique-id": "public-ingress",
+      "description": "HTTPS",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "cdn"
+          },
+          "destination": {
+            "node": "alb"
+          }
+        }
+      },
+      "protocol": "HTTPS",
+      "metadata": {
+        "cloudwright": {
+          "port": 443
+        }
+      }
+    },
+    {
+      "unique-id": "web-request",
+      "description": "HTTP",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "alb"
+          },
+          "destination": {
+            "node": "web"
+          }
+        }
+      },
+      "protocol": "HTTP",
+      "metadata": {
+        "cloudwright": {
+          "port": 80
+        }
+      }
+    },
+    {
+      "unique-id": "database-access",
+      "description": "PostgreSQL",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "alb"
+          },
+          "destination": {
+            "node": "db"
+          }
+        }
+      },
+      "protocol": "TCP",
+      "metadata": {
+        "cloudwright": {
+          "port": 5432
+        }
+      }
+    }
+  ]
+}

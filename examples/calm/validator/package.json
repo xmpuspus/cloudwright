@@ -1,0 +1,5 @@
+{
+  "dependencies": {
+    "@finos/calm-cli": "^1.75.0"
+  }
+}

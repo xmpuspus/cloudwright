@@ -1,0 +1,29 @@
+{
+  "version": "1.0",
+  "relationships": [
+    {
+      "id": "public-ingress",
+      "source": "cdn",
+      "target": "alb",
+      "label": "HTTPS",
+      "protocol": "HTTPS",
+      "port": 443
+    },
+    {
+      "id": "web-request",
+      "source": "alb",
+      "target": "web",
+      "label": "HTTP",
+      "protocol": "HTTP",
+      "port": 80
+    },
+    {
+      "id": "database-access",
+      "source": "web",
+      "target": "db",
+      "label": "PostgreSQL",
+      "protocol": "TCP",
+      "port": 5432
+    }
+  ]
+}

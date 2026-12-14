@@ -319,7 +319,8 @@ def still_owned(repository, comment_id, body=None):
 
 def deliver(repository, number, pair, body):
     comments = matching_comments(repository, number)
-    if pull_identity(live_pull(repository, number)) != pair:
+    pull = live_pull(repository, number)
+    if pull.get("state") != "open" or pull_identity(pull) != pair:
         return False
     endpoint = f"repos/{repository}/issues/{number}/comments"
     if comments:
@@ -332,7 +333,12 @@ def deliver(repository, number, pair, body):
         and dictionary(response.get("user")).get("login") == AUTHOR,
         "GitHub did not confirm the expected comment write.",
     )
-    if pull_identity(live_pull(repository, number)) != pair:
+    try:
+        pull = live_pull(repository, number)
+        still_current = pull.get("state") == "open" and pull_identity(pull) == pair
+    except (PublishError, OSError, ValueError, subprocess.SubprocessError):
+        still_current = False
+    if not still_current:
         if still_owned(repository, comment_id, body):
             api(
                 f"repos/{repository}/issues/comments/{comment_id}",

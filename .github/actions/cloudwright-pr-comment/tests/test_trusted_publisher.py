@@ -166,7 +166,7 @@ def test_writer_rejects_an_artifact_from_a_prior_attempt(tmp_path, monkeypatch):
         "id": RUN,
         "run_attempt": 2,
         "head_sha": PAIR[1],
-        "path": publisher.WORKFLOW,
+        "path": ".github/workflows/cloudwright-pr-preview.yml",
         "event": "pull_request",
         "status": "completed",
         "conclusion": "failure",
@@ -229,3 +229,45 @@ def test_delivery_updates_one_marker_and_removes_owned_duplicate(monkeypatch):
     monkeypatch.setattr(publisher, "gh", comment)
     assert publisher.deliver(REPO, 42, PAIR, body)
     assert commands == [(11, "--method", "PATCH"), (12, "--method", "DELETE")]
+
+
+def test_delivery_creates_a_first_comment_only_for_an_open_pr(monkeypatch):
+    monkeypatch.setattr(publisher, "matching_comments", lambda *args: [])
+    monkeypatch.setattr(publisher, "live_pull", lambda *args: pull())
+    body = publisher.render(REPORT, REPO, RUN, PAIR)
+    writes = []
+
+    def create(endpoint, *options, payload=None):
+        writes.append((endpoint, options))
+        return {"id": 11, "body": payload["body"], "user": {"login": publisher.AUTHOR}}
+
+    monkeypatch.setattr(publisher, "api", create)
+    assert publisher.deliver(REPO, 42, PAIR, body)
+    assert writes == [(f"repos/{REPO}/issues/42/comments", ("--method", "POST"))]
+    monkeypatch.setattr(publisher, "live_pull", lambda *args: {**pull(), "state": "closed"})
+    assert not publisher.deliver(REPO, 42, PAIR, body)
+    assert len(writes) == 1
+
+
+def test_delivery_marks_a_comment_pending_when_the_second_read_fails(monkeypatch):
+    attempts = iter((True, False))
+
+    def read(*args):
+        if not next(attempts):
+            raise publisher.PublishError("temporary API failure")
+        return pull()
+
+    monkeypatch.setattr(publisher, "live_pull", read)
+    monkeypatch.setattr(publisher, "matching_comments", lambda *args: [11])
+    body = publisher.render(REPORT, REPO, RUN, PAIR)
+    writes = []
+
+    def api(endpoint, *options, payload=None):
+        if options:
+            writes.append(payload["body"])
+        return {"id": 11, "body": body, "user": {"login": publisher.AUTHOR}}
+
+    monkeypatch.setattr(publisher, "api", api)
+    assert not publisher.deliver(REPO, 42, PAIR, body)
+    assert writes[0] == body
+    assert "A new review is pending." in writes[1]

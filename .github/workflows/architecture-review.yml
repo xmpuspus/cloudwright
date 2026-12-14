@@ -11,11 +11,13 @@ jobs:
   review:
     runs-on: ubuntu-latest
     permissions:
-      pull-requests: write
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
+          persist-credentials: false
 
       - name: Find changed specs
         id: specs
@@ -27,8 +29,9 @@ jobs:
       - name: Get previous spec for diff
         id: prev
         if: steps.specs.outputs.found == 'true'
+        env:
+          SPEC: ${{ steps.specs.outputs.file }}
         run: |
-          SPEC="${{ steps.specs.outputs.file }}"
           if git show HEAD~1:"$SPEC" > /tmp/prev-spec.yaml 2>/dev/null; then
             echo "path=/tmp/prev-spec.yaml" >> "$GITHUB_OUTPUT"
           else
@@ -44,4 +47,4 @@ jobs:
           checks: validate,cost,score,lint,diff
           compliance: hipaa,soc2
           fail-on: error
-          comment: 'true'
+          comment: 'false'

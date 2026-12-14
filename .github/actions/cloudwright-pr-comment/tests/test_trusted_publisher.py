@@ -116,7 +116,7 @@ def test_artifact_digest_and_run_association_are_verified_before_download(monkey
     owner = {"id": RUN, "repository_id": REPO_ID, "head_repository_id": REPO_ID, "head_sha": PAIR[1]}
     artifact = {
         "id": 19,
-        "name": publisher.ARTIFACT,
+        "name": f"{publisher.ARTIFACT}-2",
         "expired": False,
         "size_in_bytes": len(blob),
         "digest": digest,
@@ -130,20 +130,20 @@ def test_artifact_digest_and_run_association_are_verified_before_download(monkey
         return blob
 
     monkeypatch.setattr(publisher, "gh", download)
-    assert publisher.get_review(REPO, RUN, REPO_ID, PAIR[1]) == REPORT
+    assert publisher.get_review(REPO, RUN, REPO_ID, PAIR[1], 2) == REPORT
     assert downloads == [f"repos/{REPO}/actions/artifacts/19/zip"]
     owner["id"] = RUN + 1
     with pytest.raises(publisher.PublishError, match="source run"):
-        publisher.get_review(REPO, RUN, REPO_ID, PAIR[1])
+        publisher.get_review(REPO, RUN, REPO_ID, PAIR[1], 2)
     owner["id"] = RUN
     owner["head_sha"] = PAIR[0]
     with pytest.raises(publisher.PublishError, match="source run"):
-        publisher.get_review(REPO, RUN, REPO_ID, PAIR[1])
+        publisher.get_review(REPO, RUN, REPO_ID, PAIR[1], 2)
     assert len(downloads) == 1
     owner["head_sha"] = PAIR[1]
     artifact["digest"] = f"sha256:{'0' * 64}"
     with pytest.raises(publisher.PublishError, match="checksum"):
-        publisher.get_review(REPO, RUN, REPO_ID, PAIR[1])
+        publisher.get_review(REPO, RUN, REPO_ID, PAIR[1], 2)
 
 
 @pytest.mark.parametrize(
@@ -175,7 +175,7 @@ def test_writer_rejects_an_artifact_from_a_prior_attempt(tmp_path, monkeypatch):
         "id": RUN,
         "run_attempt": 2,
         "head_sha": PAIR[1],
-        "path": ".github/workflows/cloudwright-pr-preview.yml",
+        "path": ".github/workflows/cloudwright-pr-preview.yml@refs/heads/main",
         "event": "pull_request",
         "status": "completed",
         "conclusion": "failure",
@@ -194,6 +194,20 @@ def test_writer_rejects_an_artifact_from_a_prior_attempt(tmp_path, monkeypatch):
     )
     with pytest.raises(publisher.PublishError, match="different run or attempt"):
         publisher.main()
+
+
+def test_matching_comments_paginates_with_the_expected_author_and_marker(monkeypatch):
+    requests = []
+
+    def page(endpoint, flag, program):
+        requests.append(endpoint)
+        assert flag == "--jq" and "github-actions[bot]" in program and publisher.MARKER in program
+        return {"count": 50, "ids": []} if len(requests) == 1 else {"count": 12, "ids": [53]}
+
+    monkeypatch.setattr(publisher, "api", page)
+    assert publisher.matching_comments(REPO, 42) == [53]
+    assert "page=1&" in requests[0]
+    assert "page=2&" in requests[1]
 
 
 def test_delivery_rechecks_revision_and_neutralizes_stale_patch(monkeypatch):
@@ -256,6 +270,24 @@ def test_delivery_creates_a_first_comment_only_for_an_open_pr(monkeypatch):
     monkeypatch.setattr(publisher, "live_pull", lambda *args: {**pull(), "state": "closed"})
     assert not publisher.deliver(REPO, 42, PAIR, body)
     assert len(writes) == 1
+
+
+def test_delivery_confirms_a_timed_out_write_without_posting_again(monkeypatch):
+    comments = iter(([], [11]))
+    monkeypatch.setattr(publisher, "matching_comments", lambda *args: next(comments))
+    monkeypatch.setattr(publisher, "live_pull", lambda *args: pull())
+    body = publisher.render(REPORT, REPO, RUN, PAIR)
+    writes = []
+
+    def api(endpoint, *options, payload=None):
+        if options == ("--method", "POST"):
+            writes.append(endpoint)
+            raise publisher.PublishError("Write timed out")
+        return {"id": 11, "body": body, "user": {"login": publisher.AUTHOR}}
+
+    monkeypatch.setattr(publisher, "api", api)
+    assert publisher.deliver(REPO, 42, PAIR, body)
+    assert writes == [f"repos/{REPO}/issues/42/comments"]
 
 
 @pytest.mark.parametrize("recovers", [True, False])

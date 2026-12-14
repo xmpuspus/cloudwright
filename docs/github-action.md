@@ -6,7 +6,7 @@ The `cloudwright-pr-preview` workflow writes an architecture summary on pull req
 - Architecture diff (added, removed, and changed components)
 - Compliance change set (e.g. SOC 2: pass/fail and which checks flipped)
 
-Automatic comments use the separate `cloudwright-pr-comment-publish` workflow. Keep it on the default branch. It posts only when the preview workflow uploads a matching `cloudwright-pr-review-v1` report. The legacy preview produces a job summary and works without the comment workflow.
+Automatic comments use the separate `cloudwright-pr-comment-publish` workflow. Keep it on the default branch. It posts when the preview workflow uploads an attempt-specific report named `cloudwright-pr-review-v1-<attempt>`. The legacy preview produces a job summary and works without the comment workflow.
 
 ## Install the preview
 

@@ -92,6 +92,25 @@ class PatternRefresh:
         return {**self.pin.receipt(), "refresh_status": self.status, "refresh_reason": self.reason}
 
 
+@dataclass(frozen=True)
+class ProjectPatternConfig:
+    path: Path
+    project: str
+    actor: str
+    name: str
+
+    @classmethod
+    def from_environment(cls) -> ProjectPatternConfig | None:
+        db, namespace, actor, name = (
+            os.environ.get(f"CLOUDWRIGHT_PATTERN_{key}") for key in ("DB", "PROJECT", "ACTOR", "NAME")
+        )
+        if not any((db, namespace, actor, name)):
+            return None
+        if not db or not namespace or not actor or not name:
+            raise ValueError("Use one complete trusted CALM pattern configuration")
+        return cls(Path(db), identifier(namespace), identifier(actor), identifier(name))
+
+
 class PatternStore:
     """A local database. The caller supplies an authenticated or local operator actor."""
 
@@ -142,6 +161,10 @@ class PatternStore:
             if db.execute("SELECT 1 FROM members WHERE project=? LIMIT 1", (identifier(project),)).fetchone():
                 raise PatternAccessDenied("The pattern project has already been initialized")
             db.execute("INSERT INTO members VALUES (?, ?, 'maintainer')", (project, identifier(maintainer)))
+
+    def require_maintainer(self, project: str, actor: str) -> None:
+        with self._connection() as db:
+            self._authorize(db, project, actor, write=True)
 
     def grant(self, project: str, actor: str, subject: str, role: Role) -> None:
         if role not in ("maintainer", "reviewer"):

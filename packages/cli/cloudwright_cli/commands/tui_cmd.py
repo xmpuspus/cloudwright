@@ -94,7 +94,7 @@ def tui(
     calm_inputs = None
     if calm_pattern is not None or calm_sha256 is not None or calm_map is not None:
         try:
-            calm_inputs = CalmReviewInputs.from_files(calm_pattern, calm_sha256, calm_map)
+            calm_inputs = CalmReviewInputs.from_local_options(calm_pattern, calm_sha256, calm_map)
         except (OSError, ValueError) as exc:
             emit_error(ctx, exc, code="invalid_calm_input", exit_code=2)
             return

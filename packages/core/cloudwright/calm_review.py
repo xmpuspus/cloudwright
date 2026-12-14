@@ -13,7 +13,7 @@ from pathlib import Path
 from cloudwright.calm import ApprovedPattern, CalmCheck, CalmValidation, validate
 from cloudwright.exporter.calm import CalmRelationshipKey, CalmRelationshipMap, project
 from cloudwright.pattern_hub import PatternNotFound
-from cloudwright.pattern_store import PatternStore, PinnedPattern
+from cloudwright.pattern_store import PatternStore, PinnedPattern, ProjectPatternConfig
 from cloudwright.spec import ArchSpec
 
 
@@ -40,15 +40,12 @@ class CalmReviewInputs:
         pattern = os.environ.get("CLOUDWRIGHT_CALM_PATTERN_FILE")
         digest = os.environ.get("CLOUDWRIGHT_CALM_PATTERN_SHA256")
         mapping = os.environ.get("CLOUDWRIGHT_CALM_RELATIONSHIPS_FILE")
-        store_config = tuple(
-            os.environ.get(f"CLOUDWRIGHT_PATTERN_{name}") for name in ("DB", "PROJECT", "ACTOR", "NAME")
-        )
-        if any(store_config):
-            if not all(store_config) or pattern or digest:
+        config = ProjectPatternConfig.from_environment()
+        if config is not None:
+            if pattern or digest:
                 raise ValueError("Use one complete trusted CALM pattern configuration")
-            db, namespace, actor, name = store_config
             try:
-                pin = PatternStore(Path(db), read_only=True).resolve(namespace, actor, name)
+                pin = PatternStore(config.path, read_only=True).resolve(config.project, config.actor, config.name)
             except PatternNotFound as exc:
                 raise ValueError("The configured project has no approved CALM pattern") from exc
             except sqlite3.Error as exc:
@@ -60,6 +57,16 @@ class CalmReviewInputs:
             digest,
             Path(mapping) if mapping else None,
         )
+
+    @classmethod
+    def from_local_options(cls, pattern: Path | None, digest: str | None, mapping: Path | None) -> CalmReviewInputs:
+        """Allow local relationship mapping while preserving any host-configured project pin."""
+        if ProjectPatternConfig.from_environment() is None:
+            return cls.from_files(pattern, digest, mapping)
+        if pattern is not None or digest is not None:
+            raise ValueError("Change the project approval before selecting a different CALM pattern")
+        current = cls.from_environment()
+        return replace(current, mapping=CalmRelationshipMap.from_file(mapping)) if mapping else current
 
     def fingerprint_inputs(self) -> dict:
         mapping_digest = None

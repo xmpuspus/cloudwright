@@ -14,6 +14,7 @@ from cloudwright_mcp.tools import (
     export,
     history,
     migration,
+    patterns,
     plan,
     review,
     session,
@@ -35,6 +36,7 @@ _GROUPS = {
     "plan": plan,
     "migration": migration,
     "history": history,
+    "patterns": patterns,
 }
 
 
@@ -44,7 +46,7 @@ def create_server(tools: set[str] | None = None) -> FastMCP:
     Args:
         tools: Set of group names to register. None = all groups.
                Valid groups: design, cost, validate, analyze, export, session,
-               review, compliance, plan, migration, history.
+               review, compliance, plan, migration, history, patterns.
     """
     mcp = FastMCP("cloudwright", instructions="Architecture and migration intelligence for cloud engineers")
 

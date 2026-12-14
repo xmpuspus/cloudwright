@@ -24,6 +24,7 @@ from cloudwright_cli.commands.lint_cmd import lint
 from cloudwright_cli.commands.mcp_cmd import mcp_serve
 from cloudwright_cli.commands.migrate_cmd import migrate_app
 from cloudwright_cli.commands.modify_cmd import modify
+from cloudwright_cli.commands.patterns import patterns_app
 from cloudwright_cli.commands.plan_cmd import plan
 from cloudwright_cli.commands.policy import policy
 from cloudwright_cli.commands.reconcile_cost import reconcile_cost
@@ -104,3 +105,4 @@ app.command(name="integrate")(cloudwright_command()(integrate))
 app.add_typer(catalog_app, name="catalog")
 app.add_typer(history_app, name="history")
 app.add_typer(migrate_app, name="migrate")
+app.add_typer(patterns_app, name="patterns")

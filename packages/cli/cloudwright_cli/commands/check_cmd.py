@@ -72,7 +72,7 @@ def check(
         )
         calm_inputs = None
         if calm_pattern is not None or calm_sha256 is not None or calm_map is not None:
-            calm_inputs = CalmReviewInputs.from_files(calm_pattern, calm_sha256, calm_map)
+            calm_inputs = CalmReviewInputs.from_local_options(calm_pattern, calm_sha256, calm_map)
         plan = None
         if plan_only or terraform_plan or terraform_plan_metadata:
             plan = review_saved_plan(

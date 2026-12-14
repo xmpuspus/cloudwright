@@ -16,3 +16,16 @@ export CLOUDWRIGHT_PATTERN_NAME=conference-signup
 ```
 
 Existing installations can continue to use their approved pattern file and raw-byte digest. Configure one source at a time. The store uses canonical JSON digests for new approvals. A local operator can initialize an isolated namespace through `PatternStore.initialize_project`. The actor identity belongs to the host or session that calls the store.
+
+With `CLOUDWRIGHT_PATTERN_ACTOR` set to the local maintainer, use the operator CLI to initialize, grant, and pin the bundled pattern.
+
+```sh
+cloudwright patterns init
+cloudwright patterns grant retail-reviewer reviewer
+cloudwright patterns discover 'Conference Signup Pattern'
+cloudwright patterns approve 1.0.0 bd788088d50bbb9c6d2c5fb7163553636405f629beeef2749f1907bbfde58331 --bundled
+cloudwright --json patterns lookup --version 1.0.0 --refresh
+cloudwright --json patterns history
+```
+
+Run `cloudwright mcp --tools patterns` to expose `get_approved_pattern`. It returns a redacted receipt and accepts an optional exact `version` and `refresh` flag. The server configuration supplies the project and identity. Set `CLOUDWRIGHT_PATTERN_HUB_ORIGIN` only when the provider differs from the public FINOS Hub. Existing review tools continue to assess policies under the shared project configuration.

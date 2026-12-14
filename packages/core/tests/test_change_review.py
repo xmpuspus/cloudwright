@@ -118,3 +118,13 @@ def test_review_fingerprint_changes_with_revisions_and_policy():
     assert first.fingerprint != changed_policy.fingerprint
     assert first.fingerprint != changed_sha.fingerprint
     assert first.head.spec_hash != review_change(base, spec("head-fresh")).head.spec_hash
+
+
+def test_round_trip_implicit_defaults_match_expanded_api_documents():
+    from cloudwright.change_review import review_change
+
+    base = spec("base")
+    head = spec("head-saved")
+    expanded_base = ArchSpec.model_validate(base.model_dump(mode="json"))
+    expanded_head = ArchSpec.model_validate(head.model_dump(mode="json"))
+    assert review_change(base, head).fingerprint == review_change(expanded_base, expanded_head).fingerprint

@@ -144,12 +144,21 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
 
 
-def _revision(spec: ArchSpec, git_sha: str | None) -> Revision:
+def _normalized_spec(spec: ArchSpec) -> dict:
     payload = spec.model_dump(mode="json", exclude={"cost_estimate", "alternatives"})
     if spec.cost_estimate is not None:
-        payload["cost_estimate"] = spec.cost_estimate.model_dump(mode="json", exclude_unset=True)
-    payload["alternatives"] = [a.model_dump(mode="json", exclude_unset=True) for a in spec.alternatives]
-    return Revision(spec_hash=_digest(payload), git_sha=git_sha, region=spec.region or "us-east-1")
+        payload["cost_estimate"] = spec.cost_estimate.model_dump(mode="json", exclude={"as_of", "estimated_on"})
+    alternatives = []
+    for alternative in spec.alternatives:
+        item = alternative.model_dump(mode="json", exclude={"spec"})
+        item["spec"] = _normalized_spec(alternative.spec) if alternative.spec else None
+        alternatives.append(item)
+    payload["alternatives"] = alternatives
+    return payload
+
+
+def _revision(spec: ArchSpec, git_sha: str | None) -> Revision:
+    return Revision(spec_hash=_digest(_normalized_spec(spec)), git_sha=git_sha, region=spec.region or "us-east-1")
 
 
 def _field_changes(scope: Scope, subject: str, path: list[str], before: Any, after: Any) -> list[ChangedField]:

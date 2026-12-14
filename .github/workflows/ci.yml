@@ -184,6 +184,18 @@ jobs:
         # editable packages are skipped as "not found on PyPI", which is expected.
         run: pip-audit
 
+  comment-workflows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pytest pyyaml
+      - run: pytest .github/actions/cloudwright-pr-comment/tests/test_trusted_publisher.py -x -q
+
   version-sync:
     runs-on: ubuntu-latest
     steps:
@@ -192,7 +204,12 @@ jobs:
         with:
           python-version: "3.12"
       - name: Check version markers agree
-        run: python3 scripts/check_version_sync.py
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            python3 scripts/check_version_sync.py "$GITHUB_REF_NAME"
+          else
+            python3 scripts/check_version_sync.py
+          fi
 
   build:
     runs-on: ubuntu-latest

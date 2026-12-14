@@ -9,6 +9,7 @@ from collections import Counter
 DEFAULT_MARKER = "<!-- cloudwright-pr-comment -->"
 MARKER_RE = re.compile(r"<!-- [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,80} -->")
 SAFE_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_./-]{0,100}")
+SAFE_PATH = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*")
 SAFE_RULE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9 :_./-]{0,105}")
 SAFE_HASH = re.compile(r"[a-f0-9]{64}")
 SAFE_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -42,6 +43,12 @@ def safe_id(value):
     return value if isinstance(value, str) and SAFE_ID.fullmatch(value) else None
 
 
+def public_path(value: str) -> str | None:
+    if len(value) <= 160 and SAFE_PATH.fullmatch(value) and not {".", ".."}.intersection(value.split("/")):
+        return value
+    return None
+
+
 def money(value):
     if type(value) is int and abs(value) <= 10**20:
         return value
@@ -64,6 +71,7 @@ def _expense(cost):
     unpriced = list_or_empty(estimate.get("unpriced_components"))
     omitted_transfers = list_or_empty(estimate.get("omitted_transfer_connections"))
     return {
+        "status": safe_id(estimate.get("status")),
         "monthly_total": money(estimate.get("monthly_total")),
         "priced_rows": priced if isinstance(estimate.get("breakdown"), list) else None,
         "reported_rows": len(rows) + len(unpriced) if isinstance(estimate.get("breakdown"), list) else None,
@@ -144,7 +152,7 @@ def project_review(review: dict) -> dict:
         decision = decision.get("verdict", decision.get("status"))
     base = _expense(cost.get("base"))
     head = _expense(cost.get("head"))
-    currency = object_or_empty(cost.get("head")).get("currency")
+    currency = object_or_empty(cost.get("head")).get("currency") or object_or_empty(cost.get("base")).get("currency")
     return {
         "fingerprint": _hash(review.get("fingerprint")),
         "catalog_digest": _hash(review.get("catalog_digest")),
@@ -182,7 +190,7 @@ def render(report: dict, marker: str) -> str:
         "## Cloudwright architecture review",
         "",
         f"- Base commit `{report['base_sha'] or 'unavailable'}`",
-        f"- Head commit `{report['head_sha'] or 'unavailable'}`",
+        f"- {'Workspace commit' if report.get('head_from_workspace') else 'Head commit'} `{report['head_sha'] or 'unavailable'}`",
         f"- Assessment scope: {report['scope']}",
     ]
     if report["head_spec"]:
@@ -206,6 +214,8 @@ def render(report: dict, marker: str) -> str:
             lines.append(f"Catalog date `{review['catalog_date']}`.")
         for label in ("base", "head"):
             coverage = cost[label]
+            if coverage["status"] == "failed":
+                lines.append(f"- {label.title()} pricing failed.")
             if coverage["reported_rows"] is not None:
                 lines.append(f"- {label.title()} priced rows: {coverage['priced_rows']}/{coverage['reported_rows']}.")
             if coverage["confidence"]:

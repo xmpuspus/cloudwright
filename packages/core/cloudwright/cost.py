@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from datetime import date
 from typing import Any
 
@@ -296,6 +297,42 @@ _PROFILE_TRANSFER_DEFAULTS: dict[str, float] = {
 
 VALID_WORKLOAD_PROFILES = set(_PROFILE_DEFAULTS.keys())
 
+_PRICING_QUANTITIES = {
+    "avg_duration_ms",
+    "count",
+    "dbu_per_hour",
+    "desired_count",
+    "estimated_gb",
+    "hosted_zones",
+    "hours_per_month",
+    "memory_gb",
+    "memory_mb",
+    "monthly_active_users",
+    "monthly_queries",
+    "monthly_query_tb",
+    "monthly_requests",
+    "node_count",
+    "num_nodes",
+    "policies",
+    "price_per_hour",
+    "read_capacity",
+    "rules",
+    "shards",
+    "storage_gb",
+    "throughput_units",
+    "write_capacity",
+}
+
+
+def has_invalid_pricing_quantities(spec: ArchSpec) -> bool:
+    """Detect invalid quantities before they can appear as a negative or nonfinite charge."""
+    return any(
+        isinstance(value, (int, float)) and (value < 0 or (isinstance(value, float) and not math.isfinite(value)))
+        for component in spec.components
+        for key, value in component.config.items()
+        if key in _PRICING_QUANTITIES
+    )
+
 
 def _apply_profile(comp: Component, profile: str) -> Component:
     """Return a copy of the component with profile defaults merged into its config.
@@ -332,6 +369,8 @@ class CostEngine:
                 When set, applies realistic defaults for request volumes, storage sizes,
                 node counts, and data transfer that match production workloads.
         """
+        if require_known and has_invalid_pricing_quantities(spec):
+            raise ValueError("Pricing quantities must be finite and non-negative.")
         breakdown: list[ComponentCost] = []
         unpriced_components: list[str] = []
         region = spec.region or "us-east-1"

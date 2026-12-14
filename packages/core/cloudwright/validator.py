@@ -729,6 +729,8 @@ def _check_fedramp(spec: ArchSpec) -> ValidationResult:
             name="authorized_regions",
             category="compliance",
             passed=len(unauthorized) == 0,
+            subjects=sorted(set(unauthorized)),
+            subject_kind="region",
             severity="critical",
             detail=(
                 "All regions are FedRAMP-authorized for this provider"

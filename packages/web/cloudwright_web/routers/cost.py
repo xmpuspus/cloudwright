@@ -123,10 +123,14 @@ async def cost(req: CostRequest, request: Request):
             spec = ArchSpec.model_validate(spec_dict)
             if err := check_component_limit(spec):
                 return err
+            pricing_assumptions = spec.metadata.get("design_pricing")
+            provider = pricing_assumptions.get("provider") if isinstance(pricing_assumptions, dict) else None
+            if not isinstance(provider, str) or not provider:
+                provider = None
             assessed = await asyncio.to_thread(
                 assess_design,
                 spec,
-                DesignOptions(pricing_tier=req.pricing_tier, workload_profile=req.workload_profile),
+                DesignOptions(provider=provider, pricing_tier=req.pricing_tier, workload_profile=req.workload_profile),
             )
             return {
                 "estimate": assessed.cost_estimate,

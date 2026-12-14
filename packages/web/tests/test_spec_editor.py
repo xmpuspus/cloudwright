@@ -81,6 +81,17 @@ def test_open_spec_rejects_nonfinite_values_with_field_errors(client, format, co
     assert field in rejected.json()["detail"]
 
 
+@pytest.mark.parametrize(
+    ("metadata", "field"),
+    [("{logo: !!binary /w==}", "metadata.logo"), ("{labels: {!!binary /w==: value}}", "metadata.labels")],
+)
+def test_open_yaml_rejects_binary_architecture_fields(client, metadata, field):
+    opened = client.post("/api/spec/open", json={"document": f"name: Demo\nmetadata: {metadata}", "format": "yaml"})
+    assert opened.status_code == 422
+    assert field in opened.json()["detail"]
+    assert "/w==" not in opened.text
+
+
 def test_canvas_prices_known_items_and_keeps_partial_cache_separate(client):
     spec = client.get("/api/spec/example").json()["spec"]
     web = next(component for component in spec["components"] if component["id"] == "web")
@@ -125,6 +136,17 @@ def test_canvas_cost_refresh_preserves_workload_assumptions_and_reassesses_budge
     assert client.post("/api/cost", json=request).json() == default.json()
 
 
+def test_canvas_recheck_keeps_the_requested_provider_constraint(client):
+    spec = client.get("/api/spec/example").json()["spec"]
+    spec["constraints"] = {"regions": ["us-east-1"]}
+    spec["metadata"]["design_pricing"] = {"provider": "gcp", "pricing_tier": "on_demand", "workload_profile": None}
+    response = client.post("/api/cost", json={"spec": spec, "require_known": True, "assess_requirements": True})
+    assert response.status_code == 200, response.text
+    region = next(row for row in response.json()["requirements"] if row["name"] == "region")
+    assert region["status"] == "violated"
+    assert "provider" in region["reason"]
+
+
 def test_open_spec_requires_existing_api_auth(client, monkeypatch):
     from cloudwright_web import middleware
 
@@ -144,3 +166,14 @@ def test_c4_export_and_download_use_d2(client):
     assert download.headers["Content-Disposition"] == "attachment; filename=3-tier-web-application.d2"
     assert download.text == preview.json()["content"]
     assert "# C4 Level 2" in download.text
+
+
+def test_architecture_download_uses_a_utf8_filename_parameter(client):
+    spec = client.get("/api/spec/example").json()["spec"]
+    spec["name"] = "東京"
+    response = client.post("/api/download", json={"spec": spec, "format": "yaml"})
+    assert response.status_code == 200
+    assert response.headers["Content-Disposition"] == (
+        "attachment; filename=architecture.yaml; filename*=UTF-8''%E6%9D%B1%E4%BA%AC.yaml"
+    )
+    assert ArchSpec.from_yaml(response.text).name == "東京"

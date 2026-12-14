@@ -4,7 +4,7 @@
 
 [![PyPI](https://img.shields.io/pypi/v/cloudwright-ai.svg)](https://pypi.org/project/cloudwright-ai/) [![CI](https://github.com/xmpuspus/cloudwright/actions/workflows/ci.yml/badge.svg)](https://github.com/xmpuspus/cloudwright/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Python 3.12+](https://img.shields.io/pypi/pyversions/cloudwright-ai)](https://pypi.org/project/cloudwright-ai/) [![xmpuspus/cloudwright MCP server](https://glama.ai/mcp/servers/xmpuspus/cloudwright/badges/score.svg)](https://glama.ai/mcp/servers/xmpuspus/cloudwright)
 
-<p align="center"><img src="docs/screenshots/cloudwright-change-review.webp" alt="The browser shows the complete architecture beside base and current prices, the monthly cost change, and the SOC 2 verdict." width="820"></p>
+<p align="center"><img src="docs/screenshots/cloudwright-change-review.webp" alt="The change review shows base and current prices, the monthly cost change, and the SOC 2 verdict beside the architecture diagram." width="820"></p>
 
 ```bash
 pip install 'cloudwright-ai[cli]'

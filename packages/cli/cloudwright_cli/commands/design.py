@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Annotated
 
@@ -19,13 +20,35 @@ from cloudwright_cli.completions import complete_provider as _complete_provider
 from cloudwright_cli.output import emit_dry_run, emit_error, emit_success, is_json_mode
 
 console = Console()
+_PROVIDER_NAMES = {
+    "aws": r"aws|amazon web services",
+    "gcp": r"gcp|google cloud(?: platform)?",
+    "azure": r"(?:microsoft )?azure",
+    "databricks": r"databricks",
+}
+
+
+def _designer_default_provider(description: str) -> str | None:
+    named = [
+        provider
+        for provider, names in _PROVIDER_NAMES.items()
+        if re.search(rf"\b(?:{names})\b", description, flags=re.IGNORECASE)
+    ]
+    if len(named) == 1:
+        return named[0]
+    if not named:
+        return "aws"
+    return None
 
 
 def design(
     ctx: typer.Context,
     description: Annotated[str, typer.Argument(help="Natural language architecture description")],
     provider: Annotated[
-        str | None, typer.Option(help="Cloud provider (new designs default to AWS)", autocompletion=_complete_provider)
+        str | None,
+        typer.Option(
+            help="Cloud provider (new designs use the named provider or AWS)", autocompletion=_complete_provider
+        ),
     ] = None,
     region: Annotated[str | None, typer.Option(help="Primary region (defaults to the provider's usual region)")] = None,
     budget: Annotated[float | None, typer.Option(help="Monthly budget in USD")] = None,
@@ -52,7 +75,7 @@ def design(
     except ValueError as e:
         emit_error(ctx, e)
     if provider is None and system == DESIGN_SYSTEM:
-        provider = "aws"
+        provider = _designer_default_provider(description)
     if region is None and provider is not None:
         region = _default_region(provider)
     constraints = Constraints(

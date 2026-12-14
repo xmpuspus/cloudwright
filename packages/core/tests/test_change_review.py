@@ -294,6 +294,73 @@ def test_paired_pricing_uses_one_snapshot_during_a_committed_wal_write(tmp_path,
         assert updated.catalog_digest != compared.catalog_digest
 
 
+def test_catalog_snapshot_failure_preserves_structure_and_controls(monkeypatch):
+    from cloudwright.catalog import Catalog
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+
+    def unavailable(_catalog):
+        raise sqlite3.OperationalError("unavailable catalog")
+
+    monkeypatch.setattr(Catalog, "read_snapshot", unavailable)
+    options = ChangeReviewOptions(compliance=["soc2"], requirements=["no-introduced-blockers"])
+    base, head = spec("base"), spec("head-saved")
+    report = review_change(base, head, options)
+    assert report.catalog_digest is None
+    assert report.cost.head.status == "failed"
+    assert report.cost.head.reason == "The pricing catalog was unavailable."
+    assert report.decision == "missing-evidence"
+    assert any(row.path == ["web", "config", "count"] for row in report.changes)
+    assert any(row.after and row.after.code == "SOC 2:logging" for row in report.findings)
+    assert review_change(base, head, ChangeReviewOptions(saved=True)).cost.head.monthly_total == 575.59
+
+
+def test_negative_instance_count_is_not_a_cost_saving():
+    from cloudwright.change_review import review_change
+
+    base, head = spec("base"), spec("head-saved")
+    next(comp for comp in head.components if comp.id == "web").config["count"] = -4
+    report = review_change(base, head)
+    assert report.cost.head.status == "failed"
+    assert report.cost.head.monthly_total is None
+    assert report.cost.delta_monthly is None
+
+
+def test_new_unauthorized_region_remains_a_distinct_fedramp_blocker():
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+    from cloudwright.spec import Constraints
+
+    base = spec("with-controls").model_copy(update={"constraints": Constraints(regions=["us-west-1"])})
+    head = base.model_copy(update={"constraints": Constraints(regions=["us-west-1", "ap-southeast-1"])})
+    options = ChangeReviewOptions(compliance=["fedramp"], requirements=["no-introduced-blockers"])
+    report = review_change(base, head, options)
+    assert report.decision == "violated"
+    assert any(
+        row.introduced_blocker and row.after.rule_id == "FedRAMP Moderate:authorized_regions:ap-southeast-1"
+        for row in report.findings
+    )
+
+
+def test_unavailable_base_validator_makes_current_findings_unknown(monkeypatch):
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+    from cloudwright.validator import Validator
+
+    base = spec("base").model_copy(update={"name": "Baseline with missing validator"})
+    head = spec("base")
+    validate = Validator.validate
+
+    def skip_base(self, revision, **kwargs):
+        return [] if revision.name == base.name else validate(self, revision, **kwargs)
+
+    monkeypatch.setattr(Validator, "validate", skip_base)
+    options = ChangeReviewOptions(compliance=["soc2"], requirements=["no-introduced-blockers"])
+    report = review_change(base, head, options)
+    assert report.decision == "missing-evidence"
+    assert report.introduced_blockers == 0
+    known = [row for row in report.findings if row.after and row.after.code.startswith("SOC 2:")]
+    assert known
+    assert all(row.disposition == "unknown" for row in known)
+
+
 def test_saved_quote_summary_uses_its_currency():
     from cloudwright.change_review import ChangeReviewOptions, review_change
 

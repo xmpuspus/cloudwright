@@ -78,6 +78,26 @@ def test_health_liveness_does_not_access_catalog(client):
         catalog.assert_not_called()
 
 
+@pytest.mark.parametrize(("preferred", "other"), [("openai", "ANTHROPIC_API_KEY"), ("anthropic", "OPENAI_API_KEY")])
+def test_health_uses_the_active_generation_provider(client, monkeypatch, preferred, other):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("CLOUDWRIGHT_LLM_PROVIDER", preferred.upper())
+    monkeypatch.setenv(other, "placeholder")
+
+    catalog = client.get("/api/health/catalog")
+    assert catalog.status_code == 200
+    assert catalog.json()["capabilities"]["generation_configured"] is False
+    assert catalog.json()["llm_provider"] is None
+    assert client.get("/api/health").status_code == 503
+
+    monkeypatch.setenv(preferred.upper() + "_API_KEY", "placeholder")
+    catalog = client.get("/api/health/catalog")
+    assert catalog.json()["capabilities"]["generation_configured"] is True
+    assert catalog.json()["llm_provider"] == preferred
+    assert client.get("/api/health").status_code == 200
+
+
 def test_version_endpoint(client):
     r = client.get("/api/version")
     assert r.status_code == 200

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { parseApiError } from "../lib/apiError";
+import { pricingOptions, type PricingOptions } from "../lib/pricingOptions";
 import EmptyState from "./EmptyState";
 import FindingCard from "./FindingCard";
 
@@ -32,6 +33,7 @@ interface Price {
   status: string;
   reason?: string | null;
   monthly_total: number | null;
+  priced_subtotal?: number | null;
   breakdown: { component_id: string; monthly: number }[];
   unpriced_components: string[];
   omitted_transfer_connections: number[];
@@ -63,6 +65,7 @@ interface ChangeReview {
   changes: FieldChange[];
   findings: FindingChange[];
   cost: { base: Price | null; head: Price | null; delta_monthly: number | null };
+  pricing_inputs: PricingOptions;
   decision: string;
   checks: ReviewCheck[];
   introduced_blockers: number | null;
@@ -152,6 +155,14 @@ function ChangeSummary({ report, onInspectEdge, edgeRef }: {
         <div><dt>Change / month</dt><dd>{money(delta_monthly)}</dd></div>
         <div><dt>Policy verdict</dt><dd>{report.decision}</dd></div>
         <div><dt>Introduced blockers</dt><dd>{report.introduced_blockers ?? "Unknown"}</dd></div>
+      </dl>
+      <dl className="review-checks">
+        <div><dt>Pricing tier for both revisions</dt><dd>{report.pricing_inputs.pricing_tier.replaceAll("_", " ")}</dd></div>
+        <div><dt>Workload profile for both revisions</dt><dd>{report.pricing_inputs.workload_profile ?? "No profile"}</dd></div>
+        {([["Base", base], ["Current", head]] as const).map(([label, price]) => (
+          price?.monthly_total === null && typeof price.priced_subtotal === "number" &&
+          <div key={label}><dt>{label} priced subtotal / month</dt><dd>{money(price.priced_subtotal)}</dd></div>
+        ))}
       </dl>
       <dl className="review-checks">
         {report.checks.map(({ name, status, reason }) => (
@@ -276,6 +287,7 @@ export default function ReviewPanel({
               base: baseline, head: reviewTarget, compliance: [framework], well_architected: wellArchitected,
               calm: calmPolicy !== "off",
               requirements: calmPolicy === "required" ? ["calm-pattern"] : [],
+              ...pricingOptions(reviewTarget.metadata),
             }
             : { spec: reviewTarget, well_architected: wellArchitected }),
           signal: controller.signal,

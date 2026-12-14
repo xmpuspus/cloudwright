@@ -75,8 +75,13 @@ def split_requirement(requirement: str) -> tuple[str, list[str]]:
     if not match:
         return "", []
     name = re.sub(r"[-_.]+", "-", match[1]).lower()
-    bounds = requirement[match.end() :].replace(" ", "").replace("\t", "")
-    return name, sorted(bounds.split(","))
+    bounds = []
+    for bound in requirement[match.end() :].split(","):
+        clause = re.fullmatch(r"\s*(==|>=|<=|!=|<|>)\s*([0-9]+(?:\.[0-9]+){0,2})\s*", bound)
+        if clause is None:
+            return name, []
+        bounds.append(clause[1] + clause[2])
+    return name, sorted(bounds)
 
 
 def read_init_version(source: str, path: str) -> str:
@@ -156,7 +161,7 @@ def bump_patch(sources: dict[str, str], markers: list[Marker], version: str) -> 
             )
     validate(collect_markers(updated), version)
     return "".join(
-        line
+        line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
         for path, original in sources.items()
         for line in unified_diff(
             original.splitlines(keepends=True),
@@ -176,9 +181,9 @@ def main() -> int:
     try:
         sources = {path: (ROOT / path).read_text(encoding="utf-8") for path in SOURCE_FILES}
         markers = collect_markers(sources)
-        version = arguments.version.removeprefix("v") if arguments.version else markers[0].value
+        version = markers[0].value if arguments.version is None else arguments.version.removeprefix("v")
         validate(markers, version)
-        if arguments.bump:
+        if arguments.bump is not None:
             sys.stdout.write(bump_patch(sources, markers, arguments.bump.removeprefix("v")))
         else:
             print(f"All {len(markers)} version markers agree: {version}")

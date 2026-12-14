@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -93,13 +94,18 @@ def test_prepared_release_patch_produces_synchronized_metadata(metadata_checkout
     new_dependencies = tomllib.loads(mcp.read_text())["project"]["dependencies"]
     assert f"cloudwright-ai-cli>={version},<{_next_major(version)}" in new_dependencies
     assert all(dependency in new_dependencies for dependency in old_dependencies if dependency.startswith("mcp"))
+    registry = json.loads((checkout / "server.json").read_text())
+    assert registry["version"] == version
+    assert (
+        next(item["version"] for item in registry["packages"] if item["identifier"] == "cloudwright-ai-mcp") == version
+    )
 
 
 @pytest.mark.parametrize(
     ("package", "distribution"),
     [("cli", "cloudwright-ai"), ("web", "cloudwright-ai"), ("mcp", "cloudwright-ai"), ("mcp", "cloudwright-ai-cli")],
 )
-@pytest.mark.parametrize("invalid", ["floor", "ceiling", "unbounded", "extra"])
+@pytest.mark.parametrize("invalid", ["floor", "ceiling", "unbounded", "extra", "split-version"])
 def test_bad_companion_ranges_fail(metadata_checkout, package, distribution, invalid):
     path = metadata_checkout / f"packages/{package}/pyproject.toml"
     version = cloudwright.__version__
@@ -110,6 +116,7 @@ def test_bad_companion_ranges_fail(metadata_checkout, package, distribution, inv
         "ceiling": f"{distribution}>={version},<{next_major + 1}",
         "unbounded": f"{distribution}>={version}",
         "extra": f"{original},!=9.0.0",
+        "split-version": f"{distribution}>={version.replace('.', '. ', 1)},<{next_major}",
     }[invalid]
     path.write_text(path.read_text().replace(original, malformed), encoding="utf-8")
     result = _check(metadata_checkout, version)
@@ -128,6 +135,36 @@ def test_bump_patch_rejects_ambiguous_literals_without_writing(metadata_checkout
     assert "unambiguous quoted occurrences" in result.stderr
     assert result.stdout == ""
     assert path.read_text() == text
+
+
+@pytest.mark.parametrize("arguments", [("",), ("--bump", "")])
+def test_explicit_empty_version_is_invalid(metadata_checkout, arguments):
+    result = _check(metadata_checkout, *arguments)
+    assert result.returncode == 1
+    assert "Expected a stable X.Y.Z version" in result.stderr
+
+
+def test_bump_patch_preserves_a_missing_final_newline(metadata_checkout):
+    path = metadata_checkout / "packages/core/cloudwright/__init__.py"
+    path.write_text(f'__version__ = "{cloudwright.__version__}"')
+    proposed = _check(metadata_checkout, "--bump", "2.0.0")
+    assert proposed.returncode == 0, proposed.stderr
+    subprocess.run(["git", "apply"], input=proposed.stdout, cwd=metadata_checkout, text=True, check=True)
+    assert path.read_text() == '__version__ = "2.0.0"'
+
+
+@pytest.mark.parametrize("field", ["server", "package"])
+def test_mcp_registry_versions_are_checked_independently(metadata_checkout, field):
+    path = metadata_checkout / "server.json"
+    registry = json.loads(path.read_text())
+    if field == "server":
+        registry["version"] = "9.0.0"
+    else:
+        next(item for item in registry["packages"] if item["identifier"] == "cloudwright-ai-mcp")["version"] = "9.0.0"
+    path.write_text(json.dumps(registry))
+    result = _check(metadata_checkout)
+    assert result.returncode == 1
+    assert "server.json" in result.stderr and "9.0.0" in result.stderr
 
 
 def test_v2_rejects_stale_1x_ceilings(metadata_checkout):

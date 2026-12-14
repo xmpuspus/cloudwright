@@ -40,6 +40,7 @@ jobs:
 
       - name: Run Cloudwright checks
         if: steps.specs.outputs.found == 'true'
+        id: architecture
         uses: ./.github/actions/cloudwright
         with:
           spec-file: ${{ steps.specs.outputs.file }}
@@ -48,3 +49,10 @@ jobs:
           compliance: hipaa,soc2
           fail-on: error
           comment: 'false'
+
+      - name: Write architecture check summary
+        if: always() && steps.specs.outputs.found == 'true'
+        env:
+          OUTCOME: ${{ steps.architecture.outcome }}
+        run: |
+          printf '## Cloudwright Architecture Check\n\nResult: %s. See the check step for details.\n' "$OUTCOME" >> "$GITHUB_STEP_SUMMARY"

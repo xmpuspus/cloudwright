@@ -333,21 +333,31 @@ def deliver(repository, number, pair, body):
         and dictionary(response.get("user")).get("login") == AUTHOR,
         "GitHub did not confirm the expected comment write.",
     )
-    try:
-        pull = live_pull(repository, number)
-        still_current = pull.get("state") == "open" and pull_identity(pull) == pair
-    except (PublishError, OSError, ValueError, subprocess.SubprocessError):
-        still_current = False
-    if not still_current:
+    pending = ""
+    verification_error = None
+    for _attempt in range(2):
+        try:
+            pull = live_pull(repository, number)
+            verification_error = None
+            if pull.get("state") != "open" or pull_identity(pull) != pair:
+                pending = "The PR revisions changed during delivery. A new review is pending."
+            break
+        except (PublishError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            verification_error = exc
+    if verification_error is not None:
+        pending = "The publisher could not verify the current PR revisions. A new review is pending."
+    if pending:
         if still_owned(repository, comment_id, body):
             api(
                 f"repos/{repository}/issues/comments/{comment_id}",
                 "--method",
                 "PATCH",
                 payload={
-                    "body": f"{MARKER}\n## Cloudwright architecture review\n\nThe PR revisions changed during delivery. A new review is pending.\n",
+                    "body": f"{MARKER}\n## Cloudwright architecture review\n\n{pending}\n",
                 },
             )
+        if verification_error is not None:
+            raise PublishError("The post-write PR revision check was unavailable.") from None
         return False
     for duplicate in comments[1:]:
         if still_owned(repository, duplicate):

@@ -98,12 +98,17 @@ def test_validated_archive_is_rendered_locally_and_never_repeats_candidate_free_
         ('{"x":NaN}', "review.json", stat.S_IFREG),
         ("{}", "../review.json", stat.S_IFREG),
         ("{}", "review.json", stat.S_IFLNK),
-        ("x" * (publisher.MAX_JSON + 1), "review.json", stat.S_IFREG),
     ],
 )
 def test_rejects_malformed_ambiguous_or_unbounded_archive(payload, name, mode):
     with pytest.raises(publisher.PublishError):
         publisher.unpack_review(*archive(payload, name=name, mode=mode))
+
+
+def test_rejects_a_valid_json_report_that_exceeds_the_limit():
+    large = json.dumps({"padding": "x" * publisher.MAX_JSON})
+    with pytest.raises(publisher.PublishError, match="Unexpected candidate archive entry"):
+        publisher.unpack_review(*archive(large))
 
 
 def test_artifact_digest_and_run_association_are_verified_before_download(monkeypatch):
@@ -127,6 +132,10 @@ def test_artifact_digest_and_run_association_are_verified_before_download(monkey
     monkeypatch.setattr(publisher, "gh", download)
     assert publisher.get_review(REPO, RUN, REPO_ID, PAIR[1]) == REPORT
     assert downloads == [f"repos/{REPO}/actions/artifacts/19/zip"]
+    owner["id"] = RUN + 1
+    with pytest.raises(publisher.PublishError, match="source run"):
+        publisher.get_review(REPO, RUN, REPO_ID, PAIR[1])
+    owner["id"] = RUN
     owner["head_sha"] = PAIR[0]
     with pytest.raises(publisher.PublishError, match="source run"):
         publisher.get_review(REPO, RUN, REPO_ID, PAIR[1])
@@ -249,8 +258,9 @@ def test_delivery_creates_a_first_comment_only_for_an_open_pr(monkeypatch):
     assert len(writes) == 1
 
 
-def test_delivery_marks_a_comment_pending_when_the_second_read_fails(monkeypatch):
-    attempts = iter((True, False))
+@pytest.mark.parametrize("recovers", [True, False])
+def test_delivery_retries_when_the_second_read_fails(monkeypatch, recovers):
+    attempts = iter((True, False, recovers))
 
     def read(*args):
         if not next(attempts):
@@ -268,6 +278,11 @@ def test_delivery_marks_a_comment_pending_when_the_second_read_fails(monkeypatch
         return {"id": 11, "body": body, "user": {"login": publisher.AUTHOR}}
 
     monkeypatch.setattr(publisher, "api", api)
-    assert not publisher.deliver(REPO, 42, PAIR, body)
-    assert writes[0] == body
-    assert "A new review is pending." in writes[1]
+    if recovers:
+        assert publisher.deliver(REPO, 42, PAIR, body)
+        assert writes == [body]
+    else:
+        with pytest.raises(publisher.PublishError, match="post-write PR revision check was unavailable"):
+            publisher.deliver(REPO, 42, PAIR, body)
+        assert writes[0] == body
+        assert "A new review is pending." in writes[1]

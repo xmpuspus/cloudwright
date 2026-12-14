@@ -77,3 +77,57 @@ def test_saved_quote_is_repriced_for_the_requested_tier_and_workload(tmp_path):
     )["data"]["estimate"]
     assert result["monthly_total"] != spec.cost_estimate.monthly_total
     assert result == reference.model_dump(exclude_none=True)
+
+
+@pytest.mark.parametrize(("flags", "expected_provider"), [((), None), (("--provider", "AWS"), "aws")])
+def test_cli_migration_only_constrains_an_explicit_provider(flags, expected_provider, monkeypatch):
+    from cloudwright.designer import Architect
+    from cloudwright.prompts import MIGRATION_SYSTEM
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    calls = []
+
+    class ModelDouble:
+        model_name = "fixture"
+        pricing = {"input": 0.0, "output": 0.0}
+
+        def generate(self, messages, system, max_tokens):
+            calls.append(system)
+            return '{"name":"Imported GCP plan","provider":"gcp","region":"us-central1","components":[]}', {}
+
+    class FixtureArchitect(Architect):
+        def __init__(self, **_):
+            super().__init__(llm=ModelDouble(), repair=False)
+
+    monkeypatch.setattr("cloudwright_cli.commands.design.Architect", FixtureArchitect)
+    result = CliRunner().invoke(
+        app, ["--json", "design", "Migrate our EC2 workload to GCP", "--region", "us-central1", *flags]
+    )
+    assert result.exit_code == 0, result.output
+    assert len(calls) == 1 and calls[0].startswith(MIGRATION_SYSTEM)
+    assert ("Cloud provider: aws." in calls[0]) == (expected_provider == "aws")
+    data = json.loads(result.stdout)["data"]
+    assert data["spec"]["provider"] == "gcp"
+    limits = {item["name"]: item["status"] for item in data["requirements"]}
+    assert limits["region"] == ("violated" if expected_provider else "met")
+
+
+@pytest.mark.parametrize("missing_sku", [False, True])
+def test_multicloud_comparison_discloses_incomplete_totals(tmp_path, missing_sku):
+    proposal = ArchSpec.from_file(FIXTURES / "base.yaml")
+    for connection in proposal.connections:
+        connection.estimated_monthly_gb = 0
+    if missing_sku:
+        next(component for component in proposal.components if component.id == "web").config["instance_type"] = (
+            "m5.unlisted"
+        )
+    filename = tmp_path / "compare.yaml"
+    filename.write_text(proposal.to_yaml())
+    output = _run(tmp_path, "cost", filename, "--compare", "gcp")
+    total = next(line for line in output.splitlines() if "TOTAL" in line)
+    if missing_sku:
+        assert "Unknown" in total and "$435.43" not in total
+        assert any("Priced subtotal" in line and "$435.43" in line for line in output.splitlines())
+    else:
+        assert "$575.59" in total

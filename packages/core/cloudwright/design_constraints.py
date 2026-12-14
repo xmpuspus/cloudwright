@@ -20,6 +20,33 @@ log = logging.getLogger(__name__)
 Status = Literal["met", "violated", "unknown"]
 HIGH_AVAILABILITY_TARGET = 0.995
 PRICING_TIERS = ("on_demand", "reserved_1yr", "reserved_3yr", "spot")
+_PRICING_QUANTITIES = frozenset(
+    {
+        "avg_duration_ms",
+        "count",
+        "dbu_per_hour",
+        "desired_count",
+        "estimated_gb",
+        "hosted_zones",
+        "hours_per_month",
+        "memory_gb",
+        "memory_mb",
+        "monthly_active_users",
+        "monthly_queries",
+        "monthly_query_tb",
+        "monthly_requests",
+        "node_count",
+        "num_nodes",
+        "policies",
+        "price_per_hour",
+        "read_capacity",
+        "rules",
+        "shards",
+        "storage_gb",
+        "throughput_units",
+        "write_capacity",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -56,18 +83,16 @@ def design_options(
 
 def assess_design(spec: ArchSpec, options: DesignOptions) -> ArchSpec:
     """Replace saved pricing and assess the proposed architecture."""
-    try:
-        priced = CostEngine().price(
-            spec, pricing_tier=options.pricing_tier, workload_profile=options.workload_profile, require_known=True
-        )
-        if priced.cost_estimate is not None and not math.isfinite(priced.cost_estimate.monthly_total):
-            priced = priced.model_copy(update={"cost_estimate": None})
-    except (OSError, ValueError, TypeError, ArithmeticError, sqlite3.Error) as exc:
-        log.warning("Design pricing failed (%s)", type(exc).__name__)
-        priced = spec.model_copy(update={"cost_estimate": None})
+    invalid_quantities = any(
+        isinstance(value, (int, float)) and (value < 0 or (isinstance(value, float) and not math.isfinite(value)))
+        for component in spec.components
+        for key, value in component.config.items()
+        if key in _PRICING_QUANTITIES
+    )
+    priced = spec.model_copy(update={"cost_estimate": None}) if invalid_quantities else _price_design(spec, options)
     constraints = priced.constraints or Constraints()
     results = (
-        _budget(priced, constraints),
+        _budget(priced, constraints, invalid_quantities=invalid_quantities),
         _region(priced, constraints, options.provider),
         _availability(priced, constraints),
         _policy(priced, constraints),
@@ -82,7 +107,19 @@ def assess_design(spec: ArchSpec, options: DesignOptions) -> ArchSpec:
     return priced.model_copy(update={"metadata": metadata})
 
 
-def _budget(spec: ArchSpec, constraints: Constraints) -> RequirementResult:
+def _price_design(spec: ArchSpec, options: DesignOptions) -> ArchSpec:
+    try:
+        priced = CostEngine().price(
+            spec, pricing_tier=options.pricing_tier, workload_profile=options.workload_profile, require_known=True
+        )
+        if priced.cost_estimate is not None and math.isfinite(priced.cost_estimate.monthly_total):
+            return priced
+    except (OSError, ValueError, TypeError, ArithmeticError, sqlite3.Error) as exc:
+        log.warning("Design pricing failed (%s)", type(exc).__name__)
+    return spec.model_copy(update={"cost_estimate": None})
+
+
+def _budget(spec: ArchSpec, constraints: Constraints, *, invalid_quantities: bool) -> RequirementResult:
     name = "budget"
     limit = constraints.budget_monthly
     if limit is None:
@@ -93,7 +130,12 @@ def _budget(spec: ArchSpec, constraints: Constraints) -> RequirementResult:
         )
     estimate = spec.cost_estimate
     if estimate is None:
-        return RequirementResult(name=name, status="unknown", reason="Current pricing is unavailable.", limit=limit)
+        reason = (
+            "Pricing quantities must be finite and non-negative."
+            if invalid_quantities
+            else "Current pricing is unavailable."
+        )
+        return RequirementResult(name=name, status="unknown", reason=reason, limit=limit)
     total = estimate.monthly_total
     overrun = round(total - limit, 2)
     if total > limit:
@@ -174,7 +216,10 @@ def _policy(spec: ArchSpec, constraints: Constraints) -> RequirementResult:
     frameworks = [item.strip().lower() for item in constraints.compliance]
     requested = {aliases.get(item, item) for item in frameworks}
     results = Validator().validate(spec, compliance=sorted(requested))
-    if any(not result.passed for result in results):
+    if any(
+        not result.passed or any(not check.passed and check.severity in {"critical", "high"} for check in result.checks)
+        for result in results
+    ):
         return RequirementResult(
             name=name, status="violated", reason="One or more selected design-control checks failed."
         )
@@ -182,7 +227,7 @@ def _policy(spec: ArchSpec, constraints: Constraints) -> RequirementResult:
         return RequirementResult(
             name=name, status="unknown", reason="One or more selected framework checks are unavailable."
         )
-    return RequirementResult(name=name, status="met", reason="All selected design-control checks passed.")
+    return RequirementResult(name=name, status="met", reason="All required design-control checks passed.")
 
 
 def requirements_regressed(previous: ArchSpec, proposed: ArchSpec) -> bool:

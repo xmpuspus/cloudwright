@@ -683,8 +683,8 @@ class Catalog:
                 node_type = config.get("node_type", config.get("tier", ""))
                 if node_type:
                     row = conn.execute(
-                        "SELECT price_per_hour FROM managed_services WHERE provider_id = ? AND tier_name = ?",
-                        (provider, node_type),
+                        "SELECT price_per_hour FROM managed_services WHERE provider_id = ? AND service = ? AND tier_name = ?",
+                        (provider, service, node_type),
                     ).fetchone()
                     if row:
                         return round(row["price_per_hour"] * 730, 2), False

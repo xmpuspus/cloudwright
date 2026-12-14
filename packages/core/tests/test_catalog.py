@@ -48,3 +48,27 @@ class TestCatalog:
         catalog = Catalog()
         stats = catalog.get_stats()
         assert "instance_count" in stats
+
+
+def test_strict_cache_lookup_requires_the_cache_service(tmp_path):
+    from cloudwright.catalog import Catalog
+
+    catalog = Catalog(tmp_path / "cache-catalog.db")
+    with catalog._connect() as conn:
+        conn.executemany(
+            "INSERT INTO managed_services (id, provider_id, service, tier_name, price_per_hour) VALUES (?, ?, ?, ?, ?)",
+            [
+                ("db-fixture", "aws", "rds", "db.r6g.xlarge", 0.43),
+                ("cache-fixture", "aws", "elasticache", "cache.test.medium", 0.1),
+            ],
+        )
+    database, _ = catalog.get_service_pricing_with_match(
+        "rds", "aws", {"instance_class": "db.r6g.xlarge"}, require_known_sku=True
+    )
+    assert database is not None
+    assert catalog.get_service_pricing_with_match(
+        "elasticache", "aws", {"node_type": "db.r6g.xlarge"}, require_known_sku=True
+    ) == (None, False)
+    assert catalog.get_service_pricing_with_match(
+        "elasticache", "aws", {"node_type": "cache.test.medium"}, require_known_sku=True
+    ) == (73.0, False)

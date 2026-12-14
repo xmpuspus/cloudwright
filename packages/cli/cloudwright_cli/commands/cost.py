@@ -96,7 +96,7 @@ def cost(
 
     if compare:
         providers = [p.strip() for p in compare.split(",") if p.strip()]
-        _print_multi_cloud_table(spec, providers)
+        _print_multi_cloud_table(spec, providers, tier, workload_profile)
     else:
         _print_single_cost_table(spec)
 
@@ -153,19 +153,20 @@ def _print_single_cost_table(spec: ArchSpec) -> None:
         )
 
 
-def _print_multi_cloud_table(spec: ArchSpec, providers: list[str]) -> None:
+def _print_multi_cloud_table(
+    spec: ArchSpec, providers: list[str], pricing_tier: str, workload_profile: str | None
+) -> None:
     all_providers = [spec.provider] + [p for p in providers if p != spec.provider]
     alternatives_map: dict = {spec.provider: spec}
 
     engine = CostEngine()
-    if not spec.cost_estimate:
-        spec.cost_estimate = engine.estimate(spec)
     with console.status("Computing alternatives..."):
-        alts = engine.compare_providers(spec, providers)
+        alts = engine.compare_providers(spec, providers, workload_profile=workload_profile)
         for alt in alts:
             if alt.spec:
-                alt.spec.cost_estimate = engine.estimate(alt.spec)
-                alternatives_map[alt.provider] = alt.spec
+                alternatives_map[alt.provider] = engine.price(
+                    alt.spec, pricing_tier=pricing_tier, workload_profile=workload_profile, require_known=True
+                )
 
     table = Table(title=f"Multi-Cloud Comparison — {spec.name}")
     table.add_column("Component", style="cyan")
@@ -185,25 +186,31 @@ def _print_multi_cloud_table(spec: ArchSpec, providers: list[str]) -> None:
                 row.append("-")
         table.add_row(*row)
 
-    # Totals row
     totals = []
+    subtotals = []
     confidences = []
     for p in all_providers:
         s = alternatives_map.get(p)
-        if s and s.cost_estimate:
-            totals.append(f"${s.cost_estimate.monthly_total:,.2f}")
-            confidences.append(s.cost_estimate.pricing_confidence)
-        else:
+        estimate = s.cost_estimate if s else None
+        if estimate is None:
             totals.append("-")
+            subtotals.append("-")
             confidences.append("-")
+            continue
+        complete = not (estimate.unpriced_components or estimate.omitted_transfer_connections)
+        amount = f"${estimate.monthly_total:,.2f}"
+        totals.append(amount if complete else "Unknown")
+        subtotals.append("-" if complete else amount)
+        confidences.append(estimate.pricing_confidence)
     table.add_section()
     table.add_row("[bold]TOTAL[/bold]", *totals)
+    if "Unknown" in totals:
+        table.add_row("Priced subtotal", *subtotals)
     table.add_row("[dim]Confidence[/dim]", *[f"[dim]{c}[/dim]" for c in confidences])
 
     console.print(table)
     console.print(
-        "[dim]Non-AWS totals lean heavily on formula/fallback pricing, not catalog data. "
-        "See the Confidence row above.[/dim]"
+        "[dim]A subtotal excludes unpriced components and unknown transfers. See the Confidence row above.[/dim]"
     )
 
 

@@ -6,10 +6,12 @@ from pathlib import Path
 import pytest
 from cloudwright.cost import CostEngine
 from cloudwright.critique import CritiqueFinding, CritiqueReport
+from cloudwright.design_constraints import DesignOptions, assess_design
 from cloudwright.designer import Architect, _build_constraint_prompt
 from cloudwright.parsing import _parse_arch_spec
 from cloudwright.prompts import COMPARISON_SYSTEM, IMPORT_SYSTEM, MIGRATION_SYSTEM
-from cloudwright.spec import ArchSpec, Constraints
+from cloudwright.spec import ArchSpec, Component, Constraints
+from cloudwright.validator import Validator
 
 FIXTURES = Path(__file__).resolve().parents[3] / "examples/change-review"
 TEMPLATE_DESCRIPTION = "AWS three-tier 3-tier web app with RDS and ALB"
@@ -235,3 +237,33 @@ def test_explicit_zero_and_passing_controls_allow_a_known_budget_pass():
     assert spec.cost_estimate.defaulted_transfer_connections == []
     assert _requirements(spec)["budget"]["status"] == "met"
     assert _requirements(spec)["policy"]["status"] == "met"
+
+
+def test_hipaa_high_failures_cannot_pass_a_design_requirement():
+    proposal = ArchSpec(
+        name="Encrypted storage only",
+        provider="aws",
+        region="us-east-1",
+        constraints=Constraints(compliance=["hipaa"]),
+        components=[Component(id="store", service="s3", provider="aws", label="Store", config={"encryption": True})],
+    )
+    validation = Validator().validate(proposal, compliance=["hipaa"])[0]
+    assert validation.passed
+    assert any(not check.passed and check.severity == "high" for check in validation.checks)
+    assert _requirements(assess_design(proposal, DesignOptions()))["policy"]["status"] == "violated"
+
+
+@pytest.mark.parametrize(("component_id", "quantity"), [("web", "count"), ("db", "storage_gb")])
+def test_negative_resource_quantity_cannot_reduce_a_hard_budget(component_id, quantity):
+    proposal = ArchSpec.from_file(FIXTURES / "base.yaml")
+    proposal.constraints = Constraints(budget_monthly=500)
+    for connection in proposal.connections:
+        connection.estimated_monthly_gb = 0
+    assert _requirements(assess_design(proposal, DesignOptions()))["budget"]["status"] == "violated"
+    next(component for component in proposal.components if component.id == component_id).config[quantity] = -1
+    assessed = assess_design(proposal, DesignOptions())
+    assert assessed.cost_estimate is None
+    budget = _requirements(assessed)["budget"]
+    assert budget["status"] == "unknown"
+    assert "quantities" in budget["reason"]
+    assert "observed" not in budget

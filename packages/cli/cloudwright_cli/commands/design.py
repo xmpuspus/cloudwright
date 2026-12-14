@@ -6,7 +6,8 @@ from typing import Annotated
 import typer
 from cloudwright import Architect, Constraints
 from cloudwright.ascii_diagram import render_ascii, render_next_steps
-from cloudwright.designer import _build_constraint_prompt, _default_region
+from cloudwright.designer import _build_constraint_prompt, _default_region, _normalize_provider
+from cloudwright.prompts import DESIGN_SYSTEM
 from cloudwright.validator import Validator
 from rich.console import Console
 from rich.panel import Panel
@@ -23,7 +24,9 @@ console = Console()
 def design(
     ctx: typer.Context,
     description: Annotated[str, typer.Argument(help="Natural language architecture description")],
-    provider: Annotated[str, typer.Option(help="Cloud provider", autocompletion=_complete_provider)] = "aws",
+    provider: Annotated[
+        str | None, typer.Option(help="Cloud provider (new designs default to AWS)", autocompletion=_complete_provider)
+    ] = None,
     region: Annotated[str | None, typer.Option(help="Primary region (defaults to the provider's usual region)")] = None,
     budget: Annotated[float | None, typer.Option(help="Monthly budget in USD")] = None,
     availability: Annotated[float | None, typer.Option(help="Availability target as a fraction or percent")] = None,
@@ -43,9 +46,17 @@ def design(
     yaml_output: Annotated[bool, typer.Option("--yaml")] = False,
 ) -> None:
     """Design a cloud architecture from a natural language description."""
-    provider = provider.lower()
+    system = Architect._select_system_prompt(description)
+    try:
+        provider = _normalize_provider(provider)
+    except ValueError as e:
+        emit_error(ctx, e)
+    if provider is None and system == DESIGN_SYSTEM:
+        provider = "aws"
+    if region is None and provider is not None:
+        region = _default_region(provider)
     constraints = Constraints(
-        regions=[region or _default_region(provider)],
+        regions=[region] if region else [],
         budget_monthly=budget,
         availability=availability,
         compliance=compliance or [],
@@ -55,7 +66,6 @@ def design(
     if ctx.obj and ctx.obj.get("dry_run"):
         from cloudwright.llm.anthropic import GENERATE_MODEL
 
-        system = Architect._select_system_prompt(description)
         system += _build_constraint_prompt(constraints, provider=provider)
         emit_dry_run(
             ctx,

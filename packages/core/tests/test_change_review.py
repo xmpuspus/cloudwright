@@ -249,6 +249,37 @@ def test_dropping_transfer_measurement_does_not_look_like_savings():
     assert review_change(base, head).cost.delta_monthly == 0
 
 
+def test_omitted_transfer_cannot_cancel_a_rate_change(monkeypatch):
+    from cloudwright.change_review import review_change
+    from cloudwright.cost import CostEngine
+    from cloudwright.spec import CostEstimate
+
+    base = spec("base")
+    head = base.model_copy(deep=True)
+    source = next(component for component in head.components if component.id == head.connections[0].source)
+    assert source.service == "cloudfront"
+    source.service = "ec2"
+
+    def estimate(*args, **kwargs):
+        return CostEstimate(monthly_total=500, omitted_transfer_connections=[0])
+
+    monkeypatch.setattr(CostEngine, "estimate", estimate)
+    report = review_change(base, head)
+    assert report.cost.base.monthly_total == report.cost.head.monthly_total == 500
+    assert report.cost.delta_monthly is None
+
+
+def test_review_keeps_architecture_changes_when_pricing_overflows(monkeypatch):
+    from cloudwright.change_review import review_change
+    from cloudwright.cost import CostEngine
+    from cloudwright.spec import CostEstimate
+
+    monkeypatch.setattr(CostEngine, "estimate", lambda *args, **kwargs: CostEstimate(monthly_total=float("inf")))
+    report = review_change(spec("base"), spec("head-saved"))
+    assert report.cost.head.status == "failed"
+    assert report.cost.head.monthly_total is None and report.changes
+
+
 def test_yaml_native_deployment_metadata_compares_with_json_equivalent():
     from cloudwright.change_review import review_change
 

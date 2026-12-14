@@ -181,7 +181,8 @@ def _print_cost_table(spec) -> None:
         console.print("Current cost estimate unavailable.")
         return
 
-    table = Table(title="Cost Estimate", show_footer=True)
+    partial = estimate.unpriced_components or estimate.omitted_transfer_connections
+    table = Table(title="Cost Estimate (priced subtotal)" if partial else "Cost Estimate", show_footer=True)
     table.add_column("Component", style="cyan")
     table.add_column("Service")
     table.add_column("Monthly", justify="right", footer=f"${estimate.monthly_total:,.2f}")

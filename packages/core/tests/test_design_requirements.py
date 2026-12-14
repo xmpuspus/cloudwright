@@ -36,6 +36,7 @@ class ModelDouble:
 
     def generate_fast(self, messages, system, max_tokens):
         self.calls.append("generate_fast")
+        self.system_prompts.append(system)
         assert self.repaired is not None
         return self.repaired, {}
 
@@ -84,6 +85,7 @@ def test_shipped_aws_template_runs_offline_and_reports_its_own_budget_overrun():
     [
         (f"Compare this {TEMPLATE_DESCRIPTION} against GCP", COMPARISON_SYSTEM),
         (f"Migrate this {TEMPLATE_DESCRIPTION} to GCP", MIGRATION_SYSTEM),
+        (f"Plan a migration of this {TEMPLATE_DESCRIPTION} to GCP", MIGRATION_SYSTEM),
         (f"Import this {TEMPLATE_DESCRIPTION} from Terraform state", IMPORT_SYSTEM),
     ],
 )
@@ -102,6 +104,21 @@ def test_a_word_that_contains_import_does_not_override_design_intent():
     spec = Architect(llm=llm, repair=False).design(f"{TEMPLATE_DESCRIPTION} for an important application")
     assert llm.calls == []
     assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
+
+
+def test_product_comparison_feature_does_not_override_template_intent():
+    llm = ModelDouble()
+    spec = Architect(llm=llm, repair=False).design(f"{TEMPLATE_DESCRIPTION} where customers can compare plans")
+    assert llm.calls == []
+    assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
+
+
+def test_provider_reaches_both_steps_of_generated_design():
+    payload = ArchSpec.from_file(FIXTURES / "base.yaml").to_json()
+    llm = ModelDouble(generated="use a regional three-tier topology", repaired=payload)
+    Architect(llm=llm, repair=False).design(GENERATED_DESCRIPTION, provider="gcp")
+    assert llm.calls == ["generate", "generate_fast"]
+    assert all("Cloud provider: gcp." in prompt for prompt in llm.system_prompts)
 
 
 @pytest.mark.parametrize("value", ["aws\nteam annotation", "", "unknown-provider"])
@@ -213,6 +230,36 @@ def test_generated_location_and_topology_are_evaluated_without_silent_rewrite():
         "policy": "unknown",
     }
     assert by_name["budget"]["limit"] == 0
+
+
+def test_production_sizing_retains_explicit_single_zone():
+    approved = ArchSpec.from_file(FIXTURES / "with-controls.yaml")
+    next(node for node in approved.components if node.id == "db").config["multi_az"] = False
+    limits = Constraints(availability=99.99)
+    generated = _parse_arch_spec(approved.model_dump(), limits)
+    assert next(node for node in generated.components if node.id == "db").config["multi_az"] is False
+    assert _requirements(assess_design(generated, DesignOptions()))["availability"]["status"] == "violated"
+
+
+def test_gcp_export_region_override_is_part_of_the_scope():
+    source = ArchSpec(
+        name="Google deployment",
+        provider="gcp",
+        region="us-central1",
+        constraints=Constraints(regions=["us-central1"]),
+        metadata={"gcp_region": "europe-west1"},
+    )
+    assert _requirements(assess_design(source, DesignOptions(provider="gcp")))["region"]["status"] == "violated"
+
+
+def test_region_scope_does_not_accept_a_region_from_another_provider():
+    spec = ArchSpec(
+        name="Google deployment",
+        provider="gcp",
+        region="us-east-1",
+        constraints=Constraints(regions=["us-east-1"]),
+    )
+    assert _requirements(assess_design(spec, DesignOptions(provider="gcp")))["region"]["status"] == "violated"
 
 
 def test_explicit_zero_allows_a_known_budget_pass_independently_of_policy():

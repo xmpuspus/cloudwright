@@ -54,6 +54,9 @@ class TestDesignReturnsUsage:
                 json={"description": "3-tier web app on AWS", "provider": "aws", "region": "us-east-1"},
             )
 
+        call = architect.design.call_args
+        assert call.kwargs["provider"] == "aws"
+        assert call.args[1].regions == ["us-east-1"]
         assert resp.status_code == 200, resp.text
         data = resp.json()
         assert "usage" in data

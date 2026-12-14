@@ -9,8 +9,8 @@ import logging
 import time
 
 from cloudwright import ArchSpec
-from cloudwright.cost import VALID_WORKLOAD_PROFILES
-from cloudwright.design_constraints import PRICING_TIERS, DesignOptions, assess_design
+from cloudwright.cost import VALID_WORKLOAD_PROFILES, has_invalid_pricing_quantities
+from cloudwright.design_constraints import PRICING_TIERS, assess_design, design_options
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 
@@ -114,55 +114,45 @@ async def cost(req: CostRequest, request: Request):
         return err
     try:
         spec_dict = req.spec
+        spec = ArchSpec.model_validate(spec_dict)
+        if err := check_component_limit(spec):
+            return err
+        if req.require_known and not req.assess_requirements and has_invalid_pricing_quantities(spec):
+            raise HTTPException(status_code=422, detail="Pricing quantities must be finite and non-negative.")
+        pricing_assumptions = spec.metadata.get("design_pricing")
+        provider = pricing_assumptions.get("provider") if isinstance(pricing_assumptions, dict) else None
+        options = design_options(
+            spec,
+            provider=provider if isinstance(provider, str) else None,
+            pricing_tier=req.pricing_tier,
+            workload_profile=req.workload_profile,
+        )
         pricing = {
             "require_known": req.require_known,
             "pricing_tier": req.pricing_tier,
-            "workload_profile": req.workload_profile,
+            "workload_profile": options.workload_profile,
         }
         if req.assess_requirements:
-            spec = ArchSpec.model_validate(spec_dict)
-            if err := check_component_limit(spec):
-                return err
-            pricing_assumptions = spec.metadata.get("design_pricing")
-            provider = pricing_assumptions.get("provider") if isinstance(pricing_assumptions, dict) else None
-            if not isinstance(provider, str) or not provider:
-                provider = None
-            assessed = await asyncio.to_thread(
-                assess_design,
-                spec,
-                DesignOptions(provider=provider, pricing_tier=req.pricing_tier, workload_profile=req.workload_profile),
-            )
+            assessed = await asyncio.to_thread(assess_design, spec, options)
             return {
                 "estimate": assessed.cost_estimate,
                 "requirements": assessed.metadata["requirements"],
             }
         cached = cache.get_cost(spec_dict, **pricing)
-        if cached is not None:
-            result: dict = {"estimate": cached}
-            if req.compare_providers:
-                spec = ArchSpec.model_validate(spec_dict)
-                if err := check_component_limit(spec):
-                    return err
-                architect = _singletons.get_architect()
-                alternatives = await asyncio.to_thread(architect.compare, spec, req.compare_providers)
-                result["alternatives"] = [a.model_dump(exclude_none=True) for a in alternatives]
-            return result
-
-        engine = _singletons.get_cost_engine()
-        spec = ArchSpec.model_validate(spec_dict)
-        if err := check_component_limit(spec):
-            return err
-        estimate = await asyncio.to_thread(engine.estimate, spec, **pricing)
-        cache.set_cost(spec_dict, estimate.model_dump(), **pricing)
-
-        result = {"estimate": estimate.model_dump()}
-
+        if cached is None:
+            estimate = await asyncio.to_thread(_singletons.get_cost_engine().estimate, spec, **pricing)
+            cached = estimate.model_dump()
+            cache.set_cost(spec_dict, cached, **pricing)
+        result = {"estimate": cached}
         if req.compare_providers:
-            architect = _singletons.get_architect()
-            alternatives = await asyncio.to_thread(architect.compare, spec, req.compare_providers)
+            alternatives = await asyncio.to_thread(
+                _singletons.get_cost_engine().compare_providers, spec, req.compare_providers, **pricing
+            )
             result["alternatives"] = [a.model_dump(exclude_none=True) for a in alternatives]
 
         return result
+    except HTTPException:
+        raise
     except Exception as e:
         log.exception("Cost endpoint failed")
         raise HTTPException(status_code=500, detail="Internal server error") from e

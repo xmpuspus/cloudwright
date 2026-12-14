@@ -83,8 +83,10 @@ def cost(
 
     if is_json_mode(ctx):
         estimate = spec.cost_estimate.model_dump(exclude_none=True)
-        if spec.cost_estimate.unpriced_components:
+        if spec.cost_estimate.unpriced_components or spec.cost_estimate.omitted_transfer_connections:
             estimate["priced_subtotal"] = estimate["monthly_total"]
+            estimate["total_complete"] = False
+        if spec.cost_estimate.unpriced_components:
             estimate["monthly_total"] = None
         payload: dict = {"estimate": estimate, "source": "saved" if saved else "current"}
         if carbon:
@@ -119,6 +121,9 @@ def _print_single_cost_table(spec: ArchSpec) -> None:
     title = f"Cost Breakdown — {spec.name}{region_note}"
     if est.unpriced_components:
         console.print(f"Total unknown. No price for {', '.join(est.unpriced_components)}.")
+    if est.omitted_transfer_connections:
+        console.print(f"Transfer volumes were unavailable for {len(est.omitted_transfer_connections)} connections.")
+    if est.unpriced_components or est.omitted_transfer_connections:
         title += " (priced subtotal)"
     table = Table(title=title, show_footer=True)
     table.add_column("Component", style="cyan")

@@ -10,6 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from cloudwright.catalog.store import REGION_MAP
 from cloudwright.cost import VALID_WORKLOAD_PROFILES, CostEngine, has_invalid_pricing_quantities
 from cloudwright.prompts import DATABASE_SERVICES
 from cloudwright.spec import ArchSpec, Constraints
@@ -141,17 +142,32 @@ def _region(spec: ArchSpec, constraints: Constraints, provider: str | None) -> R
     name = "region"
     if not constraints.regions and not provider:
         return RequirementResult(name=name, status="unknown", reason="No region or provider requirement was supplied.")
-    regions = [spec.region, *(component.config.get("region", spec.region) for component in spec.components)]
-    if constraints.regions and any(region and region not in constraints.regions for region in regions):
+    locations = [(spec.provider, spec.region)]
+    locations.extend(
+        (component.provider or spec.provider, component.config.get("region", spec.region))
+        for component in spec.components
+    )
+    if any(cloud == "gcp" for cloud, _ in locations) and "gcp_region" in spec.metadata:
+        locations.append(("gcp", spec.metadata["gcp_region"]))
+    if constraints.regions and any(region and region not in constraints.regions for _, region in locations):
         return RequirementResult(
             name=name, status="violated", reason="A declared region is outside the requested scope."
         )
-    if provider and (spec.provider != provider or any(c.provider not in (provider, "") for c in spec.components)):
+    if provider and any(cloud != provider for cloud, _ in locations):
         return RequirementResult(
             name=name, status="violated", reason="A declared provider is outside the requested scope."
         )
-    if constraints.regions and any(not region for region in regions):
-        return RequirementResult(name=name, status="unknown", reason="A required region was not declared.")
+    for cloud, region in locations:
+        if not isinstance(region, str) or not region:
+            return RequirementResult(name=name, status="unknown", reason="A required region was not declared.")
+        if cloud in REGION_MAP and region not in REGION_MAP[cloud]:
+            if any(region in known for known in REGION_MAP.values()):
+                return RequirementResult(
+                    name=name, status="violated", reason="A declared region belongs to a different provider."
+                )
+            return RequirementResult(
+                name=name, status="unknown", reason="The catalog has no region record for the declared provider."
+            )
     return RequirementResult(
         name=name, status="met", reason="The design's declared locations match the requested scope."
     )

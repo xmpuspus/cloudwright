@@ -205,7 +205,7 @@ def _post_validate(spec: ArchSpec, constraints: Constraints | None) -> ArchSpec:
                 updated = True
 
         if comp.service in DATABASE_SERVICES and multi_component and needs_ha:
-            if not cfg.get("multi_az"):
+            if "multi_az" not in cfg:
                 cfg["multi_az"] = True
                 updated = True
 

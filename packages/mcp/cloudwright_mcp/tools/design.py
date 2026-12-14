@@ -90,7 +90,7 @@ def register(mcp: FastMCP) -> None:
         from cloudwright.spec import Constraints
 
         constraints = Constraints(regions=[region], budget_monthly=budget_monthly, compliance=compliance or [])
-        spec = Architect().design(description, constraints=constraints)
+        spec = Architect().design(description, constraints=constraints, provider=provider)
         if spec.cost_estimate is None and "requirements" not in spec.metadata:
             spec = spec.model_copy(update={"cost_estimate": CostEngine().estimate(spec)})
         return spec.model_dump(exclude_none=True)

@@ -93,6 +93,11 @@ def test_pricing_failure_carries_structured_evidence(register_tools, monkeypatch
 
     monkeypatch.setattr(CostEngine, "estimate", unavailable)
     tool = register_tools(review)["review_change"]
-    result = tool(base=_flawed_spec_dict(), head=_flawed_spec_dict(), requirements=["no-introduced-blockers"])
+    base = _flawed_spec_dict()
+    head = _flawed_spec_dict()
+    head["components"][0]["config"]["count"] = 4
+    result = tool(base=base, head=head, requirements=["no-introduced-blockers"])
     assert result.isError
-    assert result.structuredContent["review"]["decision"] == "missing-evidence"
+    report = result.structuredContent["review"]
+    assert report["decision"] == "missing-evidence"
+    assert report["changes"]

@@ -472,8 +472,8 @@ test("international downloads preserve unusual configuration keys after editing"
   await page.locator('.react-flow__node[data-id="web"]').click();
   const drawer = page.getByRole("complementary", { name: "Edit Web Servers" });
   const config = drawer.getByLabel("Configuration, one key=value per line");
+  await expect(config).toHaveValue(/"team=core"=blue/);
   const values = await config.inputValue();
-  expect(values).toContain('"team=core"=blue');
   await drawer.getByLabel("Label", { exact: true }).fill("Tokyo Web Servers");
   await config.fill(values + "\nextra_flag=true");
   await drawer.getByRole("button", { name: "Apply", exact: true }).click();

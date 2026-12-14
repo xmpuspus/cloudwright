@@ -1,6 +1,7 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { parseApiError } from "../lib/apiError";
 import Icon from "./Icon";
+import "./MigrationPanel.css";
 
 type Scalar = boolean | number | string | null;
 
@@ -43,14 +44,16 @@ interface CriterionResult {
   detail: string;
 }
 
-interface MigrationDemoResponse {
+interface MigrationResult {
   project: {
     name: string;
     industry: string;
     estate: { assets: unknown[] };
     target: { assets: unknown[] };
   };
+  evidence?: Record<string, unknown>;
   assessment: {
+    assessment_id: string;
     domain_pack: string | null;
     transition: {
       complete: boolean;
@@ -58,9 +61,9 @@ interface MigrationDemoResponse {
       warnings: string[];
       economics: Economics;
     };
-    assurance: { criteria: unknown[] };
+    assurance: { criteria: { id: string; name: string; blocking: boolean }[] };
   };
-  evidence_pack: {
+  evidence_pack?: {
     closed: boolean;
     passed: number;
     failed: number;
@@ -75,6 +78,13 @@ interface MigrationPanelProps {
 }
 
 const API_KEY_STORAGE = "cloudwright-api-key";
+const MAX_DOCUMENT_BYTES = 500_000;
+type DocumentKind = "project" | "evidence";
+type Run = "demo" | "plan" | "verify";
+type DocumentFormat = "yaml" | "json";
+type Draft = { content: string; format: DocumentFormat; name?: string };
+type FieldError = { loc: (string | number)[]; msg: string };
+const EMPTY_DRAFT: Draft = { content: "", format: "yaml" };
 
 function savedApiKey() {
   try {
@@ -85,11 +95,11 @@ function savedApiKey() {
 }
 
 function money(value: number, currency: string) {
-  return new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency,
-    maximumFractionDigits: 0,
-  }).format(value);
+  try {
+    return new Intl.NumberFormat("en-US", { style: "currency", currency, maximumFractionDigits: 0 }).format(value);
+  } catch {
+    return `${value.toLocaleString("en-US")} ${currency}`;
+  }
 }
 
 function displayValue(value: Scalar) {
@@ -98,34 +108,223 @@ function displayValue(value: Scalar) {
   return String(value);
 }
 
+function downloadJson(name: string, document: object) {
+  const blob = new Blob([JSON.stringify(document, null, 2) + "\n"], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = window.document.createElement("a");
+  link.download = name;
+  link.href = url;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function DocumentEditor({
+  kind, draft, errors, onChange, onOpen,
+}: {
+  kind: DocumentKind;
+  draft: Draft;
+  errors: FieldError[];
+  onChange: (draft: Draft) => void;
+  onOpen: (file: File) => void;
+}) {
+  const name = kind === "project" ? "Project" : "Evidence";
+  const messages = errors.filter((error) => error.loc[0] === kind);
+  return (
+    <section className="migration-editor">
+      <div className="migration-editor__inputs">
+        <label>
+          {name} file
+          <input
+            className="field"
+            type="file"
+            accept=".yaml,.yml,.json"
+            aria-label={`${name} file`}
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = "";
+              if (file) onOpen(file);
+            }}
+          />
+        </label>
+        <label>
+          {name} format
+          <select
+            className="field"
+            aria-label={`${name} format`}
+            value={draft.format}
+            onChange={(event) => onChange({ ...draft, format: event.target.value as DocumentFormat })}
+          >
+            <option value="yaml">YAML</option>
+            <option value="json">JSON</option>
+          </select>
+        </label>
+      </div>
+      <label htmlFor={`migration-${kind}-source`}>{name} document {draft.name && `· ${draft.name}`}</label>
+      <textarea
+        className="field field--mono"
+        id={`migration-${kind}-source`}
+        rows={8}
+        spellCheck={false}
+        value={draft.content}
+        aria-invalid={messages.length > 0}
+        aria-describedby={messages.length ? `migration-${kind}-errors` : undefined}
+        onChange={(event) => onChange({ ...draft, content: event.target.value })}
+      />
+      {messages.length > 0 && (
+        <ul role="alert" id={`migration-${kind}-errors`} className="migration-editor__errors">
+          {messages.map(({ loc, msg }, index) => <li key={loc.join(".") + index}><code>{loc.join(".")}</code> {msg}</li>)}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
-  const [result, setResult] = useState<MigrationDemoResponse | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<MigrationResult | null>(null);
+  const [project, setProject] = useState<Draft>(EMPTY_DRAFT);
+  const [evidence, setEvidence] = useState<Draft>(EMPTY_DRAFT);
+  const [packs, setPacks] = useState<{ name: string; title: string }[]>([]);
+  const [pack, setPack] = useState("$project");
+  const [running, setRunning] = useState<Run | null>(null);
+  const [reading, setReading] = useState<Record<DocumentKind, boolean>>({ project: false, evidence: false });
   const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<FieldError[]>([]);
   const [apiKey, setApiKey] = useState(savedApiKey);
   const [apiKeyDraft, setApiKeyDraft] = useState(apiKey);
   const [needsApiKey, setNeedsApiKey] = useState(false);
+  const [isDemo, setIsDemo] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  const inputRevision = useRef(0);
+  const fileRevision = useRef({ project: 0, evidence: 0 });
+  const retry = useRef<Run>("demo");
 
-  const runDemo = useCallback(async (key = apiKey) => {
-    setLoading(true);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`${apiBase}/migration/packs`, {
+      headers: apiKey ? { "X-API-Key": apiKey } : undefined,
+      signal: controller.signal,
+    }).then((response) => response.ok ? response.json() : null).then((data) => {
+      if (!controller.signal.aborted && data) setPacks(data.packs);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [apiBase, apiKey]);
+
+  useEffect(() => () => {
+    request.current?.abort();
+    fileRevision.current.project += 1;
+    fileRevision.current.evidence += 1;
+  }, []);
+
+  const invalidate = useCallback(() => {
+    inputRevision.current += 1;
+    request.current?.abort();
+    request.current = null;
+    setResult(null);
+    setRunning(null);
     setError(null);
+    setFieldErrors([]);
+  }, []);
+
+  const writeDraft = useCallback((kind: DocumentKind, draft: Draft) => {
+    if (kind === "project") setProject(draft);
+    else setEvidence(draft);
+  }, []);
+
+  const edit = (kind: DocumentKind, draft: Draft) => {
+    fileRevision.current[kind] += 1;
+    setReading((state) => ({ ...state, [kind]: false }));
+    invalidate();
+    writeDraft(kind, draft);
+  };
+
+  const openFile = async (kind: DocumentKind, file: File) => {
+    const revision = ++fileRevision.current[kind];
+    invalidate();
+    setReading((state) => ({ ...state, [kind]: true }));
     try {
-      const response = await fetch(`${apiBase}/migration/demo`, {
-        headers: key ? { "X-API-Key": key } : undefined,
+      const extension = file.name.split(".").pop()?.toLowerCase();
+      if (extension !== "yaml" && extension !== "yml" && extension !== "json") {
+        throw new Error("Choose a .yaml, .yml or .json file.");
+      }
+      if (file.size > MAX_DOCUMENT_BYTES) throw new Error("The document exceeds 500,000 bytes.");
+      const content = await file.text();
+      if (revision === fileRevision.current[kind]) {
+        writeDraft(kind, { content, format: extension === "json" ? "json" : "yaml", name: file.name });
+      }
+    } catch (caught) {
+      if (revision === fileRevision.current[kind]) {
+        setFieldErrors([{ loc: [kind], msg: caught instanceof Error ? caught.message : "Could not read the file." }]);
+      }
+    } finally {
+      if (revision === fileRevision.current[kind]) setReading((state) => ({ ...state, [kind]: false }));
+    }
+  };
+
+  const run = useCallback(async (action: Run, key = apiKey) => {
+    request.current?.abort();
+    const controller = new AbortController();
+    const revision = inputRevision.current;
+    const current = () => !controller.signal.aborted && revision === inputRevision.current;
+    request.current = controller;
+    retry.current = action;
+    setRunning(action);
+    setError(null);
+    setFieldErrors([]);
+    setResult(null);
+    try {
+      const required = action === "verify" ? { project, evidence } : { project };
+      if (action !== "demo") {
+        const issues = Object.entries(required).flatMap(([field, draft]) => new TextEncoder().encode(draft.content).length > MAX_DOCUMENT_BYTES
+          ? [{ loc: [field], msg: "The document exceeds 500,000 bytes." }] : []);
+        if (issues.length > 0) {
+          setFieldErrors(issues);
+          return;
+        }
+      }
+      const selectedPack = pack === "$project" ? {} : { pack: pack === "$none" ? null : pack };
+      const headers: Record<string, string> = key ? { "X-API-Key": key } : {};
+      const documents = Object.fromEntries(Object.entries(required).map(([name, draft]) => [
+        name, { format: draft.format, content: draft.content },
+      ]));
+      const response = await fetch(`${apiBase}/migration/${action === "demo" ? action : action + "/document"}`, {
+        method: action === "demo" ? "GET" : "POST",
+        headers: action === "demo" ? headers : { ...headers, "Content-Type": "application/json" },
+        body: action === "demo" ? undefined : JSON.stringify({ ...documents, ...selectedPack }),
+        signal: controller.signal,
       });
+      if (!current()) return;
       if (response.status === 401) {
         setNeedsApiKey(true);
-        throw new Error("This server requires its API key.");
+        return;
       }
-      if (!response.ok) throw new Error(await parseApiError(response));
+      if (!response.ok) {
+        const payload = await response.clone().json().catch(() => null);
+        if (!current()) return;
+        if (Array.isArray(payload?.detail)) {
+          setFieldErrors(payload.detail);
+          return;
+        }
+        throw new Error(await parseApiError(response));
+      }
+      const payload = await response.json() as MigrationResult;
+      if (!current()) return;
+      if (action === "demo") {
+        setProject({ content: JSON.stringify(payload.project, null, 2), format: "json", name: "PH telco proof project" });
+        setEvidence(payload.evidence ? { content: JSON.stringify(payload.evidence, null, 2), format: "json" } : EMPTY_DRAFT);
+        setPack("$project");
+      }
       setNeedsApiKey(false);
-      setResult((await response.json()) as MigrationDemoResponse);
+      setIsDemo(action === "demo");
+      setResult(payload);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The proof project could not run.");
+      if (current()) setError(caught instanceof Error ? caught.message : "Could not run the migration request.");
     } finally {
-      setLoading(false);
+      if (request.current === controller) {
+        request.current = null;
+        setRunning(null);
+      }
     }
-  }, [apiBase, apiKey]);
+  }, [apiBase, apiKey, evidence, pack, project]);
 
   const submitApiKey = useCallback((event: React.FormEvent) => {
     event.preventDefault();
@@ -138,12 +337,12 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
     }
     setApiKey(key);
     setNeedsApiKey(false);
-    void runDemo(key);
-  }, [apiKeyDraft, runDemo]);
+    void run(retry.current, key);
+  }, [apiKeyDraft, run]);
 
   const evidenceByCategory = useMemo(() => {
     const grouped: Record<string, CriterionResult[]> = {};
-    for (const item of result?.evidence_pack.results ?? []) {
+    for (const item of result?.evidence_pack?.results ?? []) {
       (grouped[item.category] ??= []).push(item);
     }
     return grouped;
@@ -151,26 +350,58 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
 
   const economics = result?.assessment.transition.economics;
   const monthlySavings = economics ? Math.max(0, -economics.monthly_delta) : 0;
+  const evidencePack = result?.evidence_pack;
+  const busy = running !== null || reading.project || reading.evidence;
+  const requestErrors = fieldErrors.filter(({ loc }) => loc[0] !== "project" && loc[0] !== "evidence");
 
   return (
     <div className="panel__body panel__body--wide migration">
       <div className="migration__intro">
         <div>
-          <p className="migration__context">Migration intelligence</p>
-          <h2 className="migration__title">Order the move. Prove the outcome.</h2>
+          <h2 className="migration__title">Plan and verify a migration</h2>
           <p className="panel__lede migration__lede">
-            Turn an estate, a target and their dependencies into migration waves, costs and
-            evidence gates. The engine stays industry-neutral; optional packs add domain rules.
+            Open a project to calculate migration waves and costs. Add evidence to check its acceptance gates.
           </p>
         </div>
-        <button className="btn btn--primary migration__run" onClick={() => void runDemo()} disabled={loading}>
-          {loading ? <span className="spinner" /> : <Icon name="route" size={15} />}
-          {loading ? "Running proof project..." : "Run PH telco proof project"}
+        <button className="btn migration__run" onClick={() => void run("demo")} disabled={busy}>
+          {running === "demo" ? <span className="spinner" /> : <Icon name="route" size={15} />}
+          {running === "demo" ? "Running proof project..." : "Run PH telco proof project"}
         </button>
       </div>
 
-      <div className="migration__boundary">
-        This view plans and checks evidence. It does not move data or change systems.
+      <div className="migration-editors">
+        <DocumentEditor kind="project" draft={project} errors={fieldErrors}
+          onChange={(draft) => edit("project", draft)} onOpen={(file) => void openFile("project", file)} />
+        <DocumentEditor kind="evidence" draft={evidence} errors={fieldErrors}
+          onChange={(draft) => edit("evidence", draft)} onOpen={(file) => void openFile("evidence", file)} />
+      </div>
+      <div className="migration-editor__actions">
+        <label>
+          Domain pack
+          <select
+            className="field"
+            aria-label="Domain pack"
+            value={pack}
+            onChange={(event) => {
+              invalidate();
+              setPack(event.target.value);
+            }}
+          >
+            <option value="$project">Use project setting</option>
+            <option value="$none">No domain pack</option>
+            {packs.map((item) => <option key={item.name} value={item.name}>{item.title}</option>)}
+          </select>
+        </label>
+        <button className="btn" onClick={() => void run("plan")} disabled={busy || !project.content.trim()}>
+          {running === "plan" ? "Planning migration..." : "Plan migration"}
+        </button>
+        <button
+          className="btn btn--primary"
+          onClick={() => void run("verify")}
+          disabled={busy || !project.content.trim() || !evidence.content.trim()}
+        >
+          {running === "verify" ? "Verifying evidence..." : "Verify evidence"}
+        </button>
       </div>
 
       {needsApiKey && (
@@ -189,50 +420,57 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
       )}
 
       {error && (
-        <div className="callout callout--danger migration__error">
+        <div className="callout callout--danger migration__error" role="alert">
           <span>{error}</span>
-          <button className="btn btn--sm" onClick={() => void runDemo()}>Retry proof project</button>
+          <button className="btn btn--sm" onClick={() => void run(retry.current)}>Retry</button>
         </div>
       )}
 
-      {!result && !loading && !error && (
-        <div className="migration__empty">
-          <div>
-            <span className="migration__empty-mark">1</span>
-            <strong>Dependency order</strong>
-            <p>Move dependencies first. Retire them after their moving consumers.</p>
-          </div>
-          <div>
-            <span className="migration__empty-mark">2</span>
-            <strong>Evidence contract</strong>
-            <p>Missing or failed blocking observations keep the migration open.</p>
-          </div>
-          <div>
-            <span className="migration__empty-mark">3</span>
-            <strong>Explicit economics</strong>
-            <p>One-time, dual-run and recurring costs come from supplied values.</p>
-          </div>
-        </div>
+      {requestErrors.length > 0 && (
+        <ul className="migration-editor__errors" role="alert">
+          {requestErrors.map(({ loc, msg }, index) => <li key={loc.join(".") + index}><code>{loc.join(".")}</code> {msg}</li>)}
+        </ul>
       )}
 
       {result && economics && (
         <>
           <section
-            className={`migration__outcome ${result.evidence_pack.closed ? "migration__outcome--closed" : "migration__outcome--blocked"}`}
+            className={`migration__outcome ${evidencePack?.closed ? "migration__outcome--closed" :
+              evidencePack || !result.assessment.transition.complete ? "migration__outcome--blocked" : ""}`}
             role="status"
             aria-live="polite"
           >
             <div>
-              <span className="migration__proof">PH telecommunications proof project</span>
-              <h3>{result.evidence_pack.closed ? "Ready to close" : "Blocked"}</h3>
+              {isDemo && <span className="migration__proof">PH telecommunications proof project</span>}
+              <h3>{evidencePack ? (evidencePack.closed ? "Ready to close" : "Blocked") :
+                (result.assessment.transition.complete ? "Plan ready for evidence" : "Plan blocked")}</h3>
               <p>{result.project.name}</p>
             </div>
-            <div className="migration__outcome-counts" aria-label="Migration result counts">
-              <span><strong>{result.evidence_pack.passed}</strong> passed</span>
-              <span><strong>{result.evidence_pack.missing}</strong> missing</span>
-              <span><strong>{result.evidence_pack.blocking_failures}</strong> blocking</span>
-            </div>
+            {evidencePack && <div className="migration__outcome-counts" aria-label="Migration result counts">
+              <span><strong>{evidencePack.passed}</strong> passed</span>
+              <span><strong>{evidencePack.missing}</strong> missing</span>
+              <span><strong>{evidencePack.blocking_failures}</strong> blocking</span>
+            </div>}
           </section>
+
+          <div className="migration-editor__actions">
+            <button className="btn btn--sm" onClick={() => downloadJson("migration-assessment.json", result.assessment)}>
+              Download assessment
+            </button>
+            {result.evidence && <button className="btn btn--sm" onClick={() => downloadJson("migration-evidence.json", result.evidence!)}>
+              Download evidence
+            </button>}
+            <details>
+              <summary>Assessment ID</summary>
+              <code className="migration-editor__id">{result.assessment.assessment_id}</code>
+            </details>
+          </div>
+
+          {result.assessment.transition.warnings.length > 0 && (
+            <ul className="callout migration-editor__errors" aria-label="Planning warnings">
+              {result.assessment.transition.warnings.map((warning) => <li key={warning}>{warning}</li>)}
+            </ul>
+          )}
 
           <section className="migration__metrics" aria-label="Migration summary">
             <div><strong>{result.project.estate.assets.length}</strong><span>Source assets</span></div>
@@ -282,6 +520,10 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
                         {wave.prerequisites.length ? `Needs ${wave.prerequisites.join(", ")}` : "No earlier migration prerequisite"}
                         <span>{wave.rollback_procedures.length} rollback {wave.rollback_procedures.length === 1 ? "path" : "paths"}</span>
                       </p>
+                      {wave.rollback_procedures.length > 0 && <details className="migration-editor__rollback">
+                        <summary>Rollback procedures</summary>
+                        <ul>{wave.rollback_procedures.map((procedure, index) => <li key={index}>{procedure}</li>)}</ul>
+                      </details>}
                     </div>
                   </article>
                 ))}
@@ -294,8 +536,15 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
                   <p className="migration__context">Acceptance contract</p>
                   <h3 id="migration-evidence-title">Why it can close</h3>
                 </div>
-                <span>{result.evidence_pack.passed}/{result.evidence_pack.results.length} passed</span>
+                {evidencePack && <span>{evidencePack.passed}/{evidencePack.results.length} passed</span>}
               </div>
+              {!evidencePack && (
+                <ul className="migration-editor__criteria">
+                  {result.assessment.assurance.criteria.map((criterion) => (
+                    <li key={criterion.id}>{criterion.name}{criterion.blocking ? " · Required" : ""}</li>
+                  ))}
+                </ul>
+              )}
               <div className="migration__evidence-groups">
                 {Object.entries(evidenceByCategory).map(([category, items]) => (
                   <section className="migration-evidence-group" key={category}>
@@ -313,6 +562,7 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
                           <div>
                             <strong>{item.name}</strong>
                             <small>Observed {displayValue(item.actual)} · Required {displayValue(item.expected)}</small>
+                            {item.detail && <small>{item.detail}</small>}
                           </div>
                         </div>
                       );

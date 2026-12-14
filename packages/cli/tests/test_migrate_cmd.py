@@ -105,7 +105,22 @@ def test_migrate_verify_returns_nonzero_for_missing_blocking_evidence(tmp_path: 
     assert result.exit_code == 2
     payload = json.loads(result.output)["data"]
     assert payload["evidence_pack"]["closed"] is False
+    assert payload["evidence_pack"]["passed"] == 21
     assert payload["evidence_pack"]["blocking_failures"] == 1
+
+
+def test_migrate_verify_manufacturing_portable_json_pair(tmp_path: Path):
+    files = []
+    for kind in ("project", "evidence"):
+        document = yaml.safe_load((EXAMPLES / f"manufacturing-erp-{kind}.yaml").read_text(encoding="utf-8"))
+        path = tmp_path / f"{kind}.json"
+        path.write_text(json.dumps(document, default=str), encoding="utf-8")
+        files.append(str(path))
+    result = runner.invoke(app, ["--json", "migrate", "verify", *files])
+    assert result.exit_code == 0
+    evidence = json.loads(result.stdout)["data"]["evidence_pack"]
+    assert evidence["closed"] is True
+    assert evidence["passed"] == 3
 
 
 def test_migrate_verify_rejects_a_client_supplied_assessment(tmp_path: Path):

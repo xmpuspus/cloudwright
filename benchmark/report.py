@@ -59,34 +59,38 @@ CATEGORY_ORDER = [
 ]
 
 
-def avg_score(entries: list[dict], metric: str) -> float:
-    if not entries:
-        return 0.0
-    return sum(e["scores"].get(metric, {}).get("score", 0) for e in entries) / len(entries)
+def metric_score(entry: dict, metric: str) -> float | None:
+    result = entry["scores"].get(metric, {})
+    if metric == "cost_accuracy" and result.get("status") != "measured":
+        return None
+    return result.get("score", 0)
 
 
-def overall_avg(entries: list[dict]) -> float:
-    if not entries:
-        return 0.0
-    return sum(avg_score(entries, m) for m in METRICS) / len(METRICS)
+def avg_score(entries: list[dict], metric: str) -> float | None:
+    scores = [score for entry in entries if (score := metric_score(entry, metric)) is not None]
+    return sum(scores) / len(scores) if scores else None
+
+
+def overall_avg(entries: list[dict]) -> float | None:
+    scores = [score for metric in METRICS if (score := avg_score(entries, metric)) is not None]
+    return sum(scores) / len(scores) if scores else None
 
 
 def wins(cw_entries: list[dict], raw_entries: list[dict]) -> int:
-    """Number of metrics where Cloudwright outscores Claude raw."""
-    count = 0
-    for m in METRICS:
-        if avg_score(cw_entries, m) > avg_score(raw_entries, m):
-            count += 1
-    return count
+    pairs = [(avg_score(cw_entries, metric), avg_score(raw_entries, metric)) for metric in METRICS]
+    return sum(left > right for left, right in pairs if left is not None and right is not None)
 
 
-def format_score(s: float) -> str:
-    return f"{s:.1f}%"
+def format_score(score: float | None) -> str:
+    return "N/A" if score is None else f"{score:.1f}%"
 
 
-def format_delta(delta: float) -> str:
-    sign = "+" if delta >= 0 else ""
-    return f"{sign}{delta:.1f}%"
+def format_delta(delta: float | None) -> str:
+    return "N/A" if delta is None else f"{delta:+.1f}%"
+
+
+def score_delta(left: float | None, right: float | None) -> float | None:
+    return left - right if left is not None and right is not None else None
 
 
 def build_report(evaluated: list[dict], history: list[dict] | None = None) -> str:
@@ -114,16 +118,35 @@ def build_report(evaluated: list[dict], history: list[dict] | None = None) -> st
     for m in METRICS:
         cw_s = avg_score(cw_all, m)
         raw_s = avg_score(raw_all, m)
-        delta = cw_s - raw_s
-        winner = " [W]" if cw_s > raw_s else ("" if cw_s == raw_s else " [L]")
+        delta = score_delta(cw_s, raw_s)
+        winner = " [W]" if delta and delta > 0 else " [L]" if delta and delta < 0 else ""
         lines.append(
             f"| {METRIC_LABELS[m]} | {format_score(cw_s)}{winner} | {format_score(raw_s)} | {format_delta(delta)} |"
         )
     lines.append(
-        f"| **Overall** | **{format_score(overall_avg(cw_all))}** | **{format_score(overall_avg(raw_all))}** | **{format_delta(overall_avg(cw_all) - overall_avg(raw_all))}** |"
+        f"| **Overall** | **{format_score(overall_avg(cw_all))}** | **{format_score(overall_avg(raw_all))}** | **{format_delta(score_delta(overall_avg(cw_all), overall_avg(raw_all)))}** |"
     )
     lines.append("")
     lines.append("---")
+    lines.append("")
+
+    lines.append("## Forecast error and budget")
+    lines.append("")
+    lines.append("Forecast error uses matched component charges in the same currency and period.")
+    lines.append("")
+    lines.append("| Case | Tool | Reference | Actual less forecast | Absolute error | Component absolute error | Matched components | Forecast coverage | Budget |")
+    lines.append("|------|------|-----------|----------------------|----------------|--------------------------|--------------------|-------------------|--------|")
+    for row in evaluated:
+        accuracy = row["scores"].get("cost_accuracy", {})
+        status = accuracy.get("status", "historical")
+        budget = row.get("budget_compliance", {}).get("status", "unknown")
+        coverage = accuracy.get("forecast_coverage")
+        fraction = f"{float(coverage):.0%}" if coverage is not None else "N/A"
+        lines.append(
+            f"| {row.get('case_id', '')} | {row['tool']} | {status} | {accuracy.get('signed_variance') or 'N/A'} | "
+            f"{accuracy.get('absolute_error') or 'N/A'} | {accuracy.get('component_absolute_error') or 'N/A'} | "
+            f"{accuracy.get('sample_size', 0)} | {fraction} | {budget} |"
+        )
     lines.append("")
 
     # Per-category breakdown
@@ -181,7 +204,7 @@ def build_report(evaluated: list[dict], history: list[dict] | None = None) -> st
         for m in METRICS:
             cw_s = avg_score(cw_cat, m)
             raw_s = avg_score(raw_cat, m)
-            delta = cw_s - raw_s
+            delta = score_delta(cw_s, raw_s)
             lines.append(
                 f"| {METRIC_LABELS[m]} | {format_score(cw_s)} | {format_score(raw_s)} | {format_delta(delta)} |"
             )
@@ -234,9 +257,9 @@ def build_report(evaluated: list[dict], history: list[dict] | None = None) -> st
         if not (cw_e and raw_e):
             continue
         for m in METRICS:
-            cw_s = cw_e["scores"].get(m, {}).get("score", 0)
-            raw_s = raw_e["scores"].get(m, {}).get("score", 0)
-            if raw_s > cw_s + 5:  # 5-point tolerance for noise
+            cw_s = metric_score(cw_e, m)
+            raw_s = metric_score(raw_e, m)
+            if raw_s is not None and cw_s is not None and raw_s > cw_s + 5:  # 5-point tolerance for noise
                 failures.append(
                     {
                         "case_id": case_id,
@@ -339,8 +362,8 @@ def main() -> None:
     # Also print summary to stdout
     cw = [e for e in evaluated if e["tool"] == "cloudwright"]
     raw = [e for e in evaluated if e["tool"] == "claude_raw"]
-    print(f"\nCloudwright overall: {overall_avg(cw):.1f}%")
-    print(f"Claude-raw overall:  {overall_avg(raw):.1f}%")
+    print(f"\nCloudwright overall: {format_score(overall_avg(cw))}")
+    print(f"Claude-raw overall:  {format_score(overall_avg(raw))}")
     print(f"Cloudwright wins:    {wins(cw, raw)}/{len(METRICS)} metrics")
 
 

@@ -81,7 +81,7 @@ def design_options(
     return DesignOptions(provider=provider, pricing_tier=pricing_tier, workload_profile=workload)
 
 
-def assess_design(spec: ArchSpec, options: DesignOptions) -> ArchSpec:
+def assess_design(spec: ArchSpec, options: DesignOptions, *, engine: CostEngine | None = None) -> ArchSpec:
     """Replace saved pricing and assess the proposed architecture."""
     invalid_quantities = any(
         isinstance(value, (int, float)) and (value < 0 or (isinstance(value, float) and not math.isfinite(value)))
@@ -89,7 +89,9 @@ def assess_design(spec: ArchSpec, options: DesignOptions) -> ArchSpec:
         for key, value in component.config.items()
         if key in _PRICING_QUANTITIES
     )
-    priced = spec.model_copy(update={"cost_estimate": None}) if invalid_quantities else _price_design(spec, options)
+    priced = (
+        spec.model_copy(update={"cost_estimate": None}) if invalid_quantities else _price_design(spec, options, engine)
+    )
     constraints = priced.constraints or Constraints()
     results = (
         _budget(priced, constraints, invalid_quantities=invalid_quantities),
@@ -107,9 +109,9 @@ def assess_design(spec: ArchSpec, options: DesignOptions) -> ArchSpec:
     return priced.model_copy(update={"metadata": metadata})
 
 
-def _price_design(spec: ArchSpec, options: DesignOptions) -> ArchSpec:
+def _price_design(spec: ArchSpec, options: DesignOptions, engine: CostEngine | None) -> ArchSpec:
     try:
-        priced = CostEngine().price(
+        priced = (engine or CostEngine()).price(
             spec, pricing_tier=options.pricing_tier, workload_profile=options.workload_profile, require_known=True
         )
         if priced.cost_estimate is not None and math.isfinite(priced.cost_estimate.monthly_total):

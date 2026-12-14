@@ -5,10 +5,12 @@ from typing import Annotated
 
 import typer
 from cloudwright import Architect, ArchSpec
+from cloudwright.alternatives import CorrectionOptions, DemandFloor, compare_corrections
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
-from cloudwright_cli.output import emit_success, err_console, is_json_mode
+from cloudwright_cli.output import emit_error, emit_success, err_console, is_json_mode
 
 console = Console()
 
@@ -16,9 +18,54 @@ console = Console()
 def compare(
     ctx: typer.Context,
     spec_file: Annotated[Path, typer.Argument(help="Path to spec YAML file", exists=True)],
-    providers: Annotated[str, typer.Option(help="Comma-separated target providers")],
+    providers: Annotated[str | None, typer.Option(help="Comma-separated target providers")] = None,
+    corrections: Annotated[bool, typer.Option("--corrections", help="Rank offline budget corrections.")] = False,
+    baseline: Annotated[
+        Path | None, typer.Option(help="Approved sizing reference for corrections.", exists=True)
+    ] = None,
+    candidate: Annotated[
+        list[Path] | None, typer.Option(help="Recheck an edited architecture. Repeat as needed.")
+    ] = None,
+    budget: Annotated[float | None, typer.Option(help="Monthly ceiling in USD for corrections.")] = None,
+    minimum_count: Annotated[
+        list[str] | None, typer.Option(help="Demand floor, such as web=2 or cluster.node_count=4.")
+    ] = None,
+    region: Annotated[
+        list[str] | None, typer.Option(help="Permitted region for corrections. Repeat as needed.")
+    ] = None,
+    compliance: Annotated[
+        list[str] | None, typer.Option(help="Assess a control framework in every correction.")
+    ] = None,
+    pricing_tier: Annotated[str, typer.Option(help="Pricing tier for all correction estimates.")] = "on_demand",
+    workload_profile: Annotated[str | None, typer.Option(help="Workload profile for all correction estimates.")] = None,
+    assume_zero_transfer: Annotated[
+        bool, typer.Option("--assume-zero-transfer", help="Treat unmeasured transfers as zero in every estimate.")
+    ] = False,
 ) -> None:
-    """Compare an architecture across multiple cloud providers."""
+    """Compare cloud providers or rank offline architecture corrections."""
+    if corrections:
+        if providers is not None:
+            emit_error(ctx, ValueError("--providers and --corrections select separate comparison modes"), exit_code=2)
+        _compare_corrections(
+            ctx,
+            spec_file,
+            baseline,
+            candidate or [],
+            budget,
+            minimum_count or [],
+            region or [],
+            compliance or [],
+            pricing_tier,
+            workload_profile,
+            assume_zero_transfer,
+        )
+        return
+    if any(
+        flag is not None for flag in (baseline, candidate, budget, minimum_count, region, compliance, workload_profile)
+    ) or (assume_zero_transfer or pricing_tier != "on_demand"):
+        emit_error(ctx, ValueError("Select --corrections to use budget, demand, or candidate options"), exit_code=2)
+    if providers is None:
+        emit_error(ctx, ValueError("Select --providers or --corrections"), exit_code=2)
     target_providers = [p.strip() for p in providers.split(",") if p.strip()]
     if not target_providers:
         err_console.print("[red]Error:[/red] --providers requires at least one provider")
@@ -110,3 +157,65 @@ def compare(
         "[dim]Non-AWS estimates typically rely on formula/fallback pricing rather than "
         "real catalog data. Check the Confidence column before treating totals as comparable.[/dim]"
     )
+
+
+def _compare_corrections(
+    ctx: typer.Context,
+    spec_file: Path,
+    baseline: Path | None,
+    candidates: list[Path],
+    budget: float | None,
+    minimum_counts: list[str],
+    regions: list[str],
+    compliance: list[str],
+    pricing_tier: str,
+    workload_profile: str | None,
+    assume_zero_transfer: bool,
+) -> None:
+    try:
+        floors = []
+        for entry in minimum_counts:
+            target, equals, minimum = entry.partition("=")
+            component, separator, field = target.partition(".")
+            if not equals or not component:
+                raise ValueError("Demand floors use component=number or component.field=number")
+            floors.append(
+                DemandFloor(component_id=component, field=field if separator else "count", minimum=int(minimum))
+            )
+        options = CorrectionOptions(
+            budget_monthly=budget,
+            demand_floors=floors,
+            regions=regions,
+            compliance=compliance,
+            pricing_tier=pricing_tier,
+            workload_profile=workload_profile,
+            assume_zero_transfer=assume_zero_transfer,
+        )
+        edits = {path.stem: ArchSpec.from_file(path) for path in candidates}
+        if len(edits) != len(candidates):
+            raise ValueError("Use unique filenames for edited candidates")
+        report = compare_corrections(
+            ArchSpec.from_file(spec_file),
+            options,
+            baseline=ArchSpec.from_file(baseline) if baseline else None,
+            candidates=edits,
+        )
+    except (OSError, ValueError, RuntimeError) as exc:
+        emit_error(ctx, exc, exit_code=2)
+        return
+    if is_json_mode(ctx):
+        emit_success(ctx, {"comparison": report.model_dump(mode="json")})
+        return
+    table = Table(title="Costed corrections")
+    for column in ("Choice", "USD / month", "Change / month", "Edits", "Result"):
+        table.add_column(column)
+    for row in [report.current, *report.candidates]:
+        table.add_row(
+            Text(row.id),
+            f"{row.monthly_total:,.2f}" if row.monthly_total is not None else "Unknown",
+            f"{row.delta_monthly:+,.2f}" if row.delta_monthly is not None else "Unknown",
+            str(row.edit_count),
+            Text("\n".join(finding.reason for finding in row.rejected_because)) if row.rejected_because else "Eligible",
+        )
+    console.print(table)
+    typer.echo(f"Preferred correction is {report.preferred_id}." if report.preferred_id else "No eligible corrections.")

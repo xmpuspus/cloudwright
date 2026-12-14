@@ -1,128 +1,191 @@
 #!/usr/bin/env python3
-"""Assert every version marker in the repo agrees before a release.
-
-Checks, all against each other (and optionally against an expected version
-passed as the first CLI arg, e.g. a git tag stripped of its leading "v"):
-
-  - __version__ in each of the 4 packages/*/*/__init__.py files
-  - the ==X.Y.Z extras pins in packages/core/pyproject.toml
-  - the cloudwright-ai>=X.Y.Z dependency floor in each companion package
-  - server.json top-level "version"
-  - server.json "packages"[0]["version"]
-
-No third-party dependencies. Exits 1 with a diff listing on any mismatch.
-"""
+"""Check synchronized release metadata or print a patch for the next version."""
 
 from __future__ import annotations
 
+import argparse
+import ast
 import json
 import re
 import sys
+import tomllib
+from collections import Counter
+from dataclasses import dataclass
+from difflib import unified_diff
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-
-INIT_FILES = [
-    ROOT / "packages/core/cloudwright/__init__.py",
-    ROOT / "packages/cli/cloudwright_cli/__init__.py",
-    ROOT / "packages/web/cloudwright_web/__init__.py",
-    ROOT / "packages/mcp/cloudwright_mcp/__init__.py",
-]
-
-CORE_PYPROJECT = ROOT / "packages/core/pyproject.toml"
-COMPANION_PYPROJECTS = [ROOT / f"packages/{name}/pyproject.toml" for name in ("cli", "web", "mcp")]
-SERVER_JSON = ROOT / "server.json"
-
-VERSION_ASSIGN_RE = re.compile(r'__version__\s*=\s*"([^"]+)"')
-EXTRAS_PIN_RE = re.compile(r"cloudwright-ai-(\w+)==([\d.]+)")
-CORE_FLOOR_RE = re.compile(r'"cloudwright-ai>=([\d.]+),<2"')
+VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+INIT_FILES = (
+    "packages/core/cloudwright/__init__.py",
+    "packages/cli/cloudwright_cli/__init__.py",
+    "packages/web/cloudwright_web/__init__.py",
+    "packages/mcp/cloudwright_mcp/__init__.py",
+)
+CORE_PROJECT = "packages/core/pyproject.toml"
+CORE_EXTRAS = {
+    "cli": {"cloudwright-ai-cli"},
+    "web": {"cloudwright-ai-cli", "cloudwright-ai-web"},
+    "mcp": {"cloudwright-ai-mcp"},
+    "all": {"cloudwright-ai-cli", "cloudwright-ai-web", "cloudwright-ai-mcp"},
+}
+COMPANION_REQUIREMENTS = {
+    "cli": ("cloudwright-ai",),
+    "web": ("cloudwright-ai",),
+    "mcp": ("cloudwright-ai", "cloudwright-ai-cli"),
+}
+SOURCE_FILES = (
+    *INIT_FILES,
+    CORE_PROJECT,
+    *(f"packages/{pkg}/pyproject.toml" for pkg in COMPANION_REQUIREMENTS),
+    "server.json",
+)
 
 
 class SourceError(RuntimeError):
     pass
 
 
-def read_init_version(path: Path) -> str:
-    text = path.read_text()
-    match = VERSION_ASSIGN_RE.search(text)
+@dataclass(frozen=True)
+class Marker:
+    path: str
+    label: str
+    value: str
+    distribution: str = ""
+    companion: bool = False
+
+    def expected(self, version: str) -> str:
+        if self.companion:
+            return f"{self.distribution}>={version},<{int(version.split('.')[0]) + 1}"
+        if self.distribution:
+            return f"{self.distribution}=={version}"
+        return version
+
+    def matches(self, version: str) -> bool:
+        expected = self.expected(version)
+        if not self.distribution:
+            return self.value == expected
+        actual_name, actual_ranges = split_requirement(self.value)
+        expected_name, expected_ranges = split_requirement(expected)
+        return actual_name == expected_name and actual_ranges == expected_ranges
+
+
+def split_requirement(requirement: str) -> tuple[str, list[str]]:
+    match = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", requirement)
     if not match:
-        raise SourceError(f"no __version__ assignment found in {path}")
-    return match.group(1)
+        return "", []
+    name = re.sub(r"[-_.]+", "-", match[1]).lower()
+    bounds = requirement[match.end() :].replace(" ", "").replace("\t", "")
+    return name, sorted(bounds.split(","))
 
 
-def read_pyproject_pins(path: Path) -> list[tuple[str, str]]:
-    text = path.read_text()
-    matches = EXTRAS_PIN_RE.findall(text)
-    if not matches:
-        raise SourceError(f"no cloudwright-ai-*==X.Y.Z pins found in {path}")
-    return [(f"cloudwright-ai-{name}", version) for name, version in matches]
-
-
-def read_core_floor(path: Path) -> str:
-    match = CORE_FLOOR_RE.search(path.read_text())
-    if not match:
-        raise SourceError(f"no cloudwright-ai>=X.Y.Z,<2 dependency found in {path}")
-    return match.group(1)
-
-
-def read_server_json(path: Path) -> list[tuple[str, str]]:
-    data = json.loads(path.read_text())
-    if "version" not in data:
-        raise SourceError(f"no top-level 'version' key in {path}")
-    packages = data.get("packages") or []
-    if not packages or "version" not in packages[0]:
-        raise SourceError(f"no packages[0].version key in {path}")
-    return [
-        ("server.json version", data["version"]),
-        ("server.json packages[0].version", packages[0]["version"]),
+def read_init_version(source: str, path: str) -> str:
+    assignments = [
+        node.value
+        for node in ast.parse(source, filename=path).body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "__version__" for target in node.targets)
     ]
+    if (
+        len(assignments) != 1
+        or not isinstance(assignments[0], ast.Constant)
+        or not isinstance(assignments[0].value, str)
+    ):
+        raise SourceError(f"{path} must have one literal __version__ assignment")
+    return assignments[0].value
 
 
-def collect_sources() -> list[tuple[str, str]]:
-    sources: list[tuple[str, str]] = []
+def read_requirement(requirements: list[str], distribution: str, label: str) -> str:
+    matches = [entry for entry in requirements if split_requirement(entry)[0] == distribution]
+    if len(matches) != 1:
+        raise SourceError(f"{label} must declare exactly one {distribution} dependency (found {len(matches)})")
+    return matches[0]
 
-    for init_path in INIT_FILES:
-        label = f"{init_path.relative_to(ROOT)} __version__"
-        sources.append((label, read_init_version(init_path)))
 
-    for i, (name, version) in enumerate(read_pyproject_pins(CORE_PYPROJECT), start=1):
-        label = f"packages/core/pyproject.toml pin #{i} ({name})"
-        sources.append((label, version))
+def collect_markers(sources: dict[str, str]) -> list[Marker]:
+    markers = [Marker(path, "__version__", read_init_version(sources[path], path)) for path in INIT_FILES]
+    extras = tomllib.loads(sources[CORE_PROJECT])["project"]["optional-dependencies"]
+    for extra in sorted(extras.keys() | CORE_EXTRAS.keys()):
+        expected = CORE_EXTRAS.get(extra, set())
+        entries = extras.get(extra, [])
+        names = {split_requirement(entry)[0] for entry in entries}
+        label = f"extra [{extra}]"
+        for distribution in sorted(expected | {name for name in names if name.startswith("cloudwright-ai-")}):
+            requirement = read_requirement(entries, distribution, f"{CORE_PROJECT} {label}")
+            markers.append(Marker(CORE_PROJECT, label, requirement, distribution))
 
-    for path in COMPANION_PYPROJECTS:
-        label = f"{path.relative_to(ROOT)} cloudwright-ai floor"
-        sources.append((label, read_core_floor(path)))
+    for package, distributions in COMPANION_REQUIREMENTS.items():
+        path = f"packages/{package}/pyproject.toml"
+        entries = tomllib.loads(sources[path])["project"]["dependencies"]
+        for distribution in distributions:
+            requirement = read_requirement(entries, distribution, path)
+            markers.append(Marker(path, "dependency", requirement, distribution, companion=True))
 
-    for label, version in read_server_json(SERVER_JSON):
-        sources.append((label, version))
+    server = json.loads(sources["server.json"])
+    matching_packages = [package for package in server["packages"] if package["identifier"] == "cloudwright-ai-mcp"]
+    if len(matching_packages) != 1:
+        raise SourceError("server.json must list one cloudwright-ai-mcp package")
+    markers.append(Marker("server.json", "server version", server["version"]))
+    markers.append(Marker("server.json", "cloudwright-ai-mcp package version", matching_packages[0]["version"]))
+    return markers
 
-    return sources
+
+def validate(markers: list[Marker], version: str) -> None:
+    if not isinstance(version, str) or re.fullmatch(VERSION, version) is None:
+        raise SourceError(f"Expected a stable X.Y.Z version, found {version!r}")
+    mismatches = [
+        f"  {item.path} {item.label}: found {item.value!r}; expected {item.expected(version)!r}"
+        for item in markers
+        if not item.matches(version)
+    ]
+    if mismatches:
+        raise SourceError("Version mismatch across the repo:\n" + "\n".join(mismatches))
+
+
+def bump_patch(sources: dict[str, str], markers: list[Marker], version: str) -> str:
+    if re.fullmatch(VERSION, version) is None:
+        raise SourceError(f"Expected a stable X.Y.Z version, found {version!r}")
+    updated = sources.copy()
+    replacements = Counter((item.path, item.value, item.expected(version)) for item in markers)
+    for (path, old, new), expected_count in replacements.items():
+        token = re.compile(r"""(["'])""" + re.escape(old) + r"\1")
+        updated[path], count = token.subn(lambda match: f"{match[1]}{new}{match[1]}", updated[path])
+        if count != expected_count:
+            raise SourceError(
+                f"{path} does not have exactly {expected_count} unambiguous quoted occurrences of {old!r}"
+            )
+    validate(collect_markers(updated), version)
+    return "".join(
+        line
+        for path, original in sources.items()
+        for line in unified_diff(
+            original.splitlines(keepends=True),
+            updated[path].splitlines(keepends=True),
+            fromfile=f"a/{path}",
+            tofile=f"b/{path}",
+        )
+    )
 
 
 def main() -> int:
-    expected = sys.argv[1].lstrip("v") if len(sys.argv) > 1 else None
-
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("version", nargs="?", help="Expected version, optionally prefixed with v")
+    mode.add_argument("--bump", metavar="VERSION", help="Print a validated git apply patch without editing files")
+    arguments = parser.parse_args()
     try:
-        sources = collect_sources()
-    except SourceError as exc:
-        print(f"check_version_sync: {exc}", file=sys.stderr)
+        sources = {path: (ROOT / path).read_text(encoding="utf-8") for path in SOURCE_FILES}
+        markers = collect_markers(sources)
+        version = arguments.version.removeprefix("v") if arguments.version else markers[0].value
+        validate(markers, version)
+        if arguments.bump:
+            sys.stdout.write(bump_patch(sources, markers, arguments.bump.removeprefix("v")))
+        else:
+            print(f"All {len(markers)} version markers agree: {version}")
+    except (KeyError, OSError, SourceError, SyntaxError, TypeError, ValueError) as error:
+        print(f"check_version_sync: {error}", file=sys.stderr)
         return 1
-
-    versions = {version for _, version in sources}
-    ok = len(versions) == 1
-    if ok and expected is not None:
-        ok = expected in versions
-
-    if ok:
-        print(f"All {len(sources)} version markers agree: {sources[0][1]}")
-        return 0
-
-    print("Version mismatch across the repo:", file=sys.stderr)
-    for label, version in sources:
-        print(f"  {version:12s} {label}", file=sys.stderr)
-    if expected is not None:
-        print(f"\nExpected version: {expected}", file=sys.stderr)
-    return 1
+    return 0
 
 
 if __name__ == "__main__":

@@ -60,6 +60,7 @@ test("the canvas prices corrections against the current workload assumptions", a
     mimeType: "application/json",
     buffer: Buffer.from(JSON.stringify(head)),
   });
+  await expect(page.locator(".summary")).toContainText("$901/mo");
   await page.getByRole("tab", { name: "review", exact: true }).click();
   await expect(page.getByText("Current: proposed-large.json", { exact: true })).toBeVisible();
   await page.getByLabel("Baseline architecture file").setInputFiles({

@@ -4,10 +4,12 @@ interface CostEstimate {
   monthly_total: number;
   breakdown: { component_id: string; service: string; monthly: number; notes: string }[];
   currency: string;
+  unpriced_components?: string[];
 }
 
 function CostTable({ estimate }: { estimate: CostEstimate }) {
   const largest = estimate.breakdown.reduce((max, item) => Math.max(max, item.monthly), 0);
+  const unpriced = estimate.unpriced_components ?? [];
 
   return (
     <div className="panel__body">
@@ -16,6 +18,7 @@ function CostTable({ estimate }: { estimate: CostEstimate }) {
         Per-component monthly price from the built-in catalog, at the region on the spec. The bar
         shows each line item against the largest one.
       </p>
+      {unpriced.length > 0 && <p className="callout" role="status">Total cost unknown. The subtotal includes only priced components.</p>}
       <div className="table-wrap">
         <table className="data">
           <thead>
@@ -51,10 +54,16 @@ function CostTable({ estimate }: { estimate: CostEstimate }) {
                 <td style={{ color: "var(--text-muted)", fontSize: "var(--text-sm)" }}>{item.notes}</td>
               </tr>
             ))}
+            {unpriced.map((id) => (
+              <tr key={id}>
+                <td>{id}</td>
+                <td colSpan={4}>Unpriced</td>
+              </tr>
+            ))}
           </tbody>
           <tfoot>
             <tr>
-              <td colSpan={2}>Total</td>
+              <td colSpan={2}>{unpriced.length > 0 ? "Priced subtotal" : "Total"}</td>
               <td className="num" style={{ color: "var(--accent-text)" }}>
                 ${estimate.monthly_total.toFixed(2)}
               </td>

@@ -24,15 +24,15 @@ class _SpecCache:
 
     def __init__(self, ttl_seconds: int = 3600):
         self._ttl = ttl_seconds
-        self._cost_cache: dict[str, tuple[float, object]] = {}
+        self._cost_cache: dict[tuple[str, bool], tuple[float, object]] = {}
         self._validate_cache: dict[str, tuple[float, object]] = {}
 
     def _hash(self, spec_dict: dict) -> str:
         key_data = {k: v for k, v in spec_dict.items() if k not in ("cost_estimate", "metadata")}
         return hashlib.sha256(json.dumps(key_data, sort_keys=True).encode()).hexdigest()[:16]
 
-    def get_cost(self, spec_dict: dict):
-        h = self._hash(spec_dict)
+    def get_cost(self, spec_dict: dict, *, require_known: bool = False):
+        h = (self._hash(spec_dict), require_known)
         if h in self._cost_cache:
             ts, result = self._cost_cache[h]
             if time.time() - ts < self._ttl:
@@ -40,8 +40,8 @@ class _SpecCache:
             del self._cost_cache[h]
         return None
 
-    def set_cost(self, spec_dict: dict, result):
-        h = self._hash(spec_dict)
+    def set_cost(self, spec_dict: dict, result, *, require_known: bool = False):
+        h = (self._hash(spec_dict), require_known)
         self._cost_cache[h] = (time.time(), result)
         if len(self._cost_cache) > 100:
             oldest = min(self._cost_cache, key=lambda k: self._cost_cache[k][0])
@@ -70,6 +70,7 @@ cache = _SpecCache()
 class CostRequest(BaseModel):
     spec: dict
     compare_providers: list[str] = Field(default_factory=list)
+    require_known: bool = False
 
 
 @router.post("/cost")
@@ -79,7 +80,7 @@ async def cost(req: CostRequest, request: Request):
         return err
     try:
         spec_dict = req.spec
-        cached = cache.get_cost(spec_dict)
+        cached = cache.get_cost(spec_dict, require_known=req.require_known)
         if cached is not None:
             result: dict = {"estimate": cached}
             if req.compare_providers:
@@ -95,8 +96,8 @@ async def cost(req: CostRequest, request: Request):
         spec = ArchSpec.model_validate(spec_dict)
         if err := check_component_limit(spec):
             return err
-        estimate = await asyncio.to_thread(engine.estimate, spec)
-        cache.set_cost(spec_dict, estimate.model_dump())
+        estimate = await asyncio.to_thread(engine.estimate, spec, require_known=req.require_known)
+        cache.set_cost(spec_dict, estimate.model_dump(), require_known=req.require_known)
 
         result = {"estimate": estimate.model_dump()}
 

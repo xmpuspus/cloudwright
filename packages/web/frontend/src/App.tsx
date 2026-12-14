@@ -61,6 +61,7 @@ interface CostEstimate {
   monthly_total: number;
   breakdown: { component_id: string; service: string; monthly: number; notes: string }[];
   currency: string;
+  unpriced_components?: string[];
 }
 
 interface UsageInfo {
@@ -161,7 +162,7 @@ async function analyzeSpec(spec: ArchSpec, signal: AbortSignal): Promise<Analysi
     fetch(`${API_BASE}/cost`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ spec }),
+      body: JSON.stringify({ spec, require_known: true }),
       signal,
     }).then(r => r.ok ? r.json() : null).catch(() => null),
     fetch(`${API_BASE}/validate`, {
@@ -184,7 +185,6 @@ async function analyzeSpec(spec: ArchSpec, signal: AbortSignal): Promise<Analysi
 interface StreamCallbacks {
   onStage: (stage: string, message?: string) => void;
   onSpec: (spec: ArchSpec, yaml: string) => void;
-  onCost: (estimate: CostEstimate | null) => void;
   onValidation: (passed: number | null, total: number | null) => void;
   onDone: (spec: ArchSpec, yaml: string) => void;
   onUsage?: (usage: UsageInfo) => void;
@@ -240,9 +240,6 @@ async function streamDesignOrModify(
           callbacks.onSpec(event.spec as ArchSpec, event.yaml as string);
           if (event.usage && callbacks.onUsage) callbacks.onUsage(event.usage as UsageInfo);
           break;
-        case "costed":
-          callbacks.onCost(event.cost_estimate as CostEstimate | null);
-          break;
         case "validated":
           callbacks.onValidation(event.passed as number | null, event.total as number | null);
           break;
@@ -296,8 +293,10 @@ function App() {
   const openAbortRef = useRef<AbortController | null>(null);
   const analysisAbortRef = useRef<AbortController | null>(null);
   const currentSpecRef = useRef<ArchSpec | null>(null);
+  const authoredSpecRef = useRef<ArchSpec | null>(null);
+  const fileNameRef = useRef("");
   const revisionRef = useRef(0);
-  const undoHistory = useRef<ArchSpec[]>([]);
+  const undoHistory = useRef<{ spec: ArchSpec; fileName: string }[]>([]);
 
   const { theme, toggleTheme } = useTheme();
   const { notify } = useToast();
@@ -323,6 +322,18 @@ function App() {
   const syncSpec = useCallback((spec: ArchSpec | null) => {
     currentSpecRef.current = spec;
     setCurrentSpec(spec);
+  }, []);
+
+  const syncFileName = useCallback((name: string) => {
+    fileNameRef.current = name;
+    setCurrentFileName(name);
+  }, []);
+
+  const rememberDraft = useCallback(() => {
+    const previous = authoredSpecRef.current ?? currentSpecRef.current;
+    if (previous) {
+      undoHistory.current = [...undoHistory.current.slice(-49), { spec: previous, fileName: fileNameRef.current }];
+    }
   }, []);
 
   const beginRevision = useCallback(() => {
@@ -392,7 +403,7 @@ function App() {
       const controller = new AbortController();
       abortRef.current = controller;
       const isCurrent = () => turnRevision === revisionRef.current && !controller.signal.aborted;
-      if (previousSpec) undoHistory.current = [...undoHistory.current.slice(-49), previousSpec];
+      rememberDraft();
       setLoadingStage(isModify ? "modifying" : "generating");
 
       let finalSpec: ArchSpec | null = null;
@@ -413,15 +424,10 @@ function App() {
         onSpec: (spec) => {
           if (!isCurrent()) return;
           // Early render, so the diagram appears before pricing finishes.
-          syncSpec(spec);
+          authoredSpecRef.current = spec;
+          syncSpec({ ...spec, cost_estimate: undefined });
           finalSpec = spec;
           setLoadingStage("costing");
-        },
-        onCost: (estimate) => {
-          if (isCurrent() && estimate && finalSpec) {
-            finalSpec = { ...finalSpec, cost_estimate: estimate };
-            syncSpec(finalSpec);
-          }
         },
         onValidation: (passed, total) => {
           if (isCurrent() && passed !== null) setValidationSummary({ passed, total: total ?? 0 });
@@ -430,8 +436,6 @@ function App() {
           if (!isCurrent()) return;
           finalSpec = spec;
           finalYaml = yaml;
-          syncSpec(spec);
-          setLoadingStage("done");
         },
         onUsage: (usage) => { if (isCurrent()) setLastUsage(usage); },
       };
@@ -465,23 +469,24 @@ function App() {
           if (!res.ok) throw new Error(formatApiError(data));
           finalYaml = data.yaml;
           if (data.usage) setLastUsage(data.usage as UsageInfo);
-
-          setLoadingStage("costing");
-          const analysis = await analyzeSpec(data.spec as ArchSpec, controller.signal);
-          if (!isCurrent()) return;
-          finalSpec = { ...data.spec, cost_estimate: analysis.estimate };
-          syncSpec(finalSpec);
-          setValidationSummary(analysis.validation ?? null);
-          setLoadingStage("done");
+          finalSpec = data.spec as ArchSpec;
         }
 
-        const spec = finalSpec as ArchSpec | null;
-        if (!spec) throw new Error("The server returned no architecture.");
+        const authored = finalSpec as ArchSpec | null;
+        if (!authored) throw new Error("The server returned no architecture.");
+        setLoadingStage("costing");
+        const analysis = await analyzeSpec({ ...authored, cost_estimate: undefined }, controller.signal);
+        if (!isCurrent()) return;
+        const spec = { ...authored, cost_estimate: analysis.estimate };
+        authoredSpecRef.current = authored;
+        syncSpec(spec);
+        setValidationSummary(analysis.validation ?? null);
+        setLoadingStage("done");
 
         const verb = isModify ? "Modified" : "Designed";
-        const cost = spec.cost_estimate
-          ? ` Estimated cost: $${spec.cost_estimate.monthly_total.toFixed(2)}/mo.`
-          : "";
+        const cost = !spec.cost_estimate || spec.cost_estimate.unpriced_components?.length
+          ? " Total cost unknown."
+          : ` Estimated cost: $${spec.cost_estimate.monthly_total.toFixed(2)}/mo.`;
         setMessages((prev) => [
           ...prev,
           {
@@ -510,7 +515,7 @@ function App() {
         }
       }
     },
-    [beginRevision, generationConfigured, notify, selectTab, syncSpec],
+    [beginRevision, generationConfigured, notify, rememberDraft, selectTab, syncSpec],
   );
 
   const sendMessage = useCallback(() => {
@@ -528,7 +533,8 @@ function App() {
     beginRevision();
     setConfirmReset(false);
     syncSpec(null);
-    setCurrentFileName("");
+    authoredSpecRef.current = null;
+    syncFileName("");
     setBaselineSpec(null);
     setBaselineName("");
     setInspection(null);
@@ -541,7 +547,7 @@ function App() {
     setActiveTab("diagram");
     setMobilePane("chat");
     inputRef.current?.focus();
-  }, [beginRevision, syncSpec]);
+  }, [beginRevision, syncFileName, syncSpec]);
 
   const handleDownload = useCallback(
     async (format: string) => {
@@ -576,22 +582,27 @@ function App() {
   const commitSpec = useCallback((spec: ArchSpec, preserveSavedQuote = false) => {
     const nextRevision = beginRevision();
     const current = { ...spec, cost_estimate: undefined };
+    const reviewSpec = preserveSavedQuote ? spec : current;
+    authoredSpecRef.current = reviewSpec;
     syncSpec(current);
     setLastUsage(null);
     setAnalysisPending(true);
-    setAnalysisTarget({ spec: current, reviewSpec: preserveSavedQuote ? spec : current, revision: nextRevision });
+    setAnalysisTarget({ spec: current, reviewSpec, revision: nextRevision });
   }, [beginRevision, syncSpec]);
 
-  const handleSpecChange = useCallback((spec: ArchSpec, preserveSavedQuote = false) => {
-    const previous = currentSpecRef.current;
-    if (previous) undoHistory.current = [...undoHistory.current.slice(-49), previous];
+  const handleSpecChange = useCallback((spec: ArchSpec, preserveSavedQuote = false, fileName?: string) => {
+    rememberDraft();
+    if (fileName !== undefined) syncFileName(fileName);
     commitSpec(spec, preserveSavedQuote);
-  }, [commitSpec]);
+  }, [commitSpec, rememberDraft, syncFileName]);
 
   const undo = useCallback(() => {
     const previous = undoHistory.current.pop();
-    if (previous) commitSpec(previous);
-  }, [commitSpec]);
+    if (previous) {
+      syncFileName(previous.fileName);
+      commitSpec(previous.spec, true);
+    }
+  }, [commitSpec, syncFileName]);
 
   const recheck = useCallback(() => {
     const spec = analysisTarget?.reviewSpec ?? currentSpecRef.current;
@@ -637,8 +648,7 @@ function App() {
       } else {
         setInspection(null);
         setReturnToFinding(null);
-        setCurrentFileName(file?.name ?? "");
-        handleSpecChange(spec, true);
+        handleSpecChange(spec, true, file?.name ?? "");
         selectTab("diagram");
         tabRefs.current.diagram?.focus();
       }

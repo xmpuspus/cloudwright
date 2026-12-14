@@ -226,6 +226,10 @@ export default function ReviewPanel({
   const reportLevel = inspection && !inspection.component;
 
   useEffect(() => {
+    if (!baseline) setFilter((value) => value === "introduced" || value === "resolved" ? "all" : value);
+  }, [baseline]);
+
+  useEffect(() => {
     if (!requestCount || disabled) return;
     const controller = new AbortController();
     setLoading(true);

@@ -13,7 +13,7 @@ interface SpecSummary {
   components?: unknown[];
   provider?: string;
   region?: string;
-  cost_estimate?: { monthly_total?: number };
+  cost_estimate?: { monthly_total?: number; unpriced_components?: string[] };
 }
 
 interface SummaryBarProps {
@@ -45,6 +45,7 @@ export default function SummaryBar({
   if (usage?.latency_ms != null) usageParts.push(`${(usage.latency_ms / 1000).toFixed(1)}s`);
 
   const allPassed = validationSummary ? validationSummary.passed === validationSummary.total : false;
+  const unpriced = spec.cost_estimate?.unpriced_components ?? [];
 
   return (
     <div className="summary">
@@ -53,7 +54,9 @@ export default function SummaryBar({
       </span>
       {spec.cost_estimate && (
         <span className="summary__stat summary__stat--accent">
-          Est. <strong>${spec.cost_estimate.monthly_total?.toFixed(0)}/mo</strong>
+          {unpriced.length > 0
+            ? <strong title={`Unpriced components: ${unpriced.join(", ")}`}>Total cost unknown</strong>
+            : <>Est. <strong>${spec.cost_estimate.monthly_total?.toFixed(0)}/mo</strong></>}
         </span>
       )}
       <span className="summary__stat">

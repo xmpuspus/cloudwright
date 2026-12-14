@@ -65,6 +65,41 @@ def test_open_yaml_preserves_bounded_aliases_and_rejects_recursive_metadata(clie
     assert "complex" in rejected.json()["detail"]
 
 
+@pytest.mark.parametrize(
+    ("format", "content", "field"),
+    [
+        ("yaml", "name: Draft\nconstraints: {budget_monthly: .nan}", "constraints.budget_monthly"),
+        ("yaml", "name: Draft\nmetadata: {rates: [.inf]}", "metadata.rates.0"),
+        ("json", '{"name":"Draft","metadata":{"rates":[-Infinity]}}', "metadata.rates.0"),
+    ],
+)
+def test_open_spec_rejects_nonfinite_values_with_field_errors(client, format, content, field):
+    rejected = client.post("/api/spec/open", json={"format": format, "document": content})
+    assert rejected.status_code == 422
+    assert field in rejected.json()["detail"]
+
+
+def test_canvas_prices_known_items_and_keeps_partial_cache_separate(client):
+    spec = client.get("/api/spec/example").json()["spec"]
+    web = next(component for component in spec["components"] if component["id"] == "web")
+    web["config"]["instance_type"] = "m5.unlisted"
+    permissive = client.post("/api/cost", json={"spec": spec})
+    assert permissive.status_code == 200
+    assert permissive.json()["estimate"]["unpriced_components"] == []
+    strict = client.post("/api/cost", json={"spec": spec, "require_known": True})
+    assert strict.status_code == 200
+    estimate = strict.json()["estimate"]
+    assert estimate["unpriced_components"] == ["web"]
+    assert estimate["monthly_total"] == 435.43
+    assert "web" not in {line["component_id"] for line in estimate["breakdown"]}
+    reviewed = client.post("/api/review/change", json={"head": spec}).json()["review"]["cost"]["head"]
+    assert reviewed["monthly_total"] is None
+    assert reviewed["priced_subtotal"] == estimate["monthly_total"]
+    assert reviewed["unpriced_components"] == estimate["unpriced_components"]
+    assert client.post("/api/cost", json={"spec": spec}).json() == permissive.json()
+    assert client.post("/api/cost", json={"spec": spec, "require_known": True}).json() == strict.json()
+
+
 def test_open_spec_requires_existing_api_auth(client, monkeypatch):
     from cloudwright_web import middleware
 

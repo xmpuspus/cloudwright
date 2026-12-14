@@ -633,6 +633,12 @@ function ArchitectureDiagram({
     if (reviewComponent) onCloseReview?.();
   }, [onCloseReview, reviewComponent]);
 
+  useEffect(() => {
+    if (reviewComponent && !spec.components.some(({ id }) => id === reviewComponent)) {
+      closeInspector();
+    }
+  }, [closeInspector, reviewComponent, spec.components]);
+
   const applySpec = useCallback((nextSpec: ArchSpec) => {
     setStandardsResult(null);
     void onSpecChange(nextSpec);
@@ -701,10 +707,6 @@ function ArchitectureDiagram({
     if (!node.id.startsWith("boundary-")) {
       setSelectedNode(node.id);
     }
-  }, []);
-
-  const onPaneClick = useCallback(() => {
-    setSelectedNode(null);
   }, []);
 
   // Every node now carries an absolute position, so there is no parent origin to
@@ -951,7 +953,7 @@ function ArchitectureDiagram({
         proOptions={{ hideAttribution: true }}
         style={{ background: "var(--canvas)" }}
         onNodeClick={onNodeClick}
-        onPaneClick={onPaneClick}
+        onPaneClick={closeInspector}
       >
         <Background color="var(--canvas-dot)" gap={20} />
         <Controls />

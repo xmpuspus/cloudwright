@@ -93,6 +93,11 @@ test("keep the mobile finding filter and restore keyboard focus when a resource 
   expect(await page.locator("#panel-review").evaluate((panel) => panel.scrollTop)).toBe(scrollTop);
 
   await page.keyboard.press("Enter");
+  await expect(inspector.getByRole("button", { name: "Back to finding" })).toBeFocused();
+  await page.locator(".react-flow__pane").click({ position: { x: 8, y: 200 } });
+  await expect(backup).toBeFocused();
+
+  await page.keyboard.press("Enter");
   const config = inspector.getByLabel("Configuration, one key=value per line");
   await config.fill((await config.inputValue()) + "\nbackup=true");
   await inspector.getByRole("button", { name: "Apply", exact: true }).click();
@@ -188,4 +193,43 @@ test("compare files using the real review API and return from global findings", 
   await expect(logging).toBeFocused();
   await expect(diagram).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("desktop-change-review.png") });
+
+  await page.getByLabel("Filter findings").selectOption("resolved");
+  await page.getByRole("button", { name: "Remove baseline" }).click();
+  await expect(page.getByRole("heading", { name: "Architecture review" })).toBeVisible();
+  await expect(page.getByLabel("Filter findings")).toHaveValue("all");
+  await expect(page.getByRole("button", { name: /Inspect .*has no backup or point-in-time recovery/ })).toBeVisible();
+});
+
+test("an unknown instance keeps the total unknown and undo restores the previous file", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openExample(page);
+  const current = await page.evaluate(async () => (await (await fetch("/api/spec/example")).json()).spec);
+  const file = page.getByLabel("Current architecture file");
+  await file.setInputFiles({
+    name: "before.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(current)),
+  });
+  await page.getByRole("tab", { name: "review", exact: true }).click();
+  await expect(page.getByText("Current: before.json", { exact: true })).toBeVisible();
+
+  current.components.find((component: { id: string }) => component.id === "web").config.instance_type = "m5.unlisted";
+  await file.setInputFiles({
+    name: "after.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(current)),
+  });
+  await expect(page.locator(".summary")).toContainText("Total cost unknown");
+  await page.getByRole("tab", { name: "cost", exact: true }).click();
+  const cost = page.getByRole("tabpanel", { name: "cost" });
+  await expect(cost.getByRole("row", { name: /web Unpriced/ })).toBeVisible();
+  await expect(cost.getByRole("row", { name: /Priced subtotal.*435.43/ })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("partial-cost-estimate.png") });
+
+  await page.getByRole("tab", { name: "review", exact: true }).click();
+  await expect(page.getByText("Current: after.json", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(page.getByText("Current: before.json", { exact: true })).toBeVisible();
+  await expect(page.locator(".summary")).toContainText("$576/mo");
 });

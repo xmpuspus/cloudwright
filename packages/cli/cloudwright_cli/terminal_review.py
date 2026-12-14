@@ -10,6 +10,7 @@ from pathlib import Path
 
 import yaml
 from cloudwright import ArchSpec
+from cloudwright.alternatives import CorrectionOptions, CorrectionReport, compare_corrections
 from cloudwright.calm_review import CalmReviewInputs
 from cloudwright.change_review import ChangedField, ChangeReview, ChangeReviewOptions, review_change
 from rich.text import Text
@@ -18,14 +19,15 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, ContentSwitcher, Input, OptionList, Static, TextArea
+from textual.widgets import Button, Checkbox, ContentSwitcher, Input, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 from textual.worker import get_current_worker
 
+from cloudwright_cli.commands.compare import parse_demand_floors
 from cloudwright_cli.output import validate_output_path
 
-_VIEWS = ("Changes", "Findings", "Cost", "Spec", "Plan", "Chat", "CALM")
-_LIST_VIEWS = {"Changes", "Findings", "Cost", "CALM"}
+_VIEWS = ("Changes", "Findings", "Cost", "Spec", "Plan", "Chat", "CALM", "Corrections")
+_LIST_VIEWS = {"Changes", "Findings", "Cost", "CALM", "Corrections"}
 
 
 @dataclass(frozen=True)
@@ -120,6 +122,38 @@ def _save_copy(path: Path, spec: ArchSpec) -> Path:
     return target
 
 
+def _correction_rows(report: CorrectionReport) -> list[ReviewRow]:
+    pricing = report.inputs
+    floors = ", ".join(f"{floor.component_id}.{floor.field} ≥ {floor.minimum}" for floor in pricing.demand_floors)
+    rows = []
+    for choice in (report.current, *report.candidates):
+        if choice.id == "current":
+            verdict = "Current"
+        elif choice.id == report.preferred_id:
+            verdict = "Preferred"
+        else:
+            verdict = choice.status.capitalize()
+        label = f"{verdict} {choice.id} · {_money(choice.monthly_total)}/month"
+        transfer = (
+            f"Zero for {len(choice.assumed_zero_connections)} unmeasured connections"
+            if pricing.assume_zero_transfer
+            else "Authored volumes and workload defaults"
+        )
+        detail = [
+            label,
+            f"Monthly change: {_money(choice.delta_monthly)}",
+            f"Field changes: {choice.edit_count}",
+            f"Budget: {_money(report.constraints.budget_monthly)}",
+            f"Demand floors: {floors or 'Unspecified'}",
+            f"Pricing tier: {pricing.pricing_tier.replace('_', ' ')}",
+            f"Workload profile: {pricing.workload_profile or 'No profile'}",
+            f"Transfer: {transfer}",
+        ]
+        detail.extend(finding.reason for finding in choice.rejected_because)
+        rows.append(ReviewRow(choice.id, label, "\n".join(detail)))
+    return rows
+
+
 def _configured_chat() -> bool:
     providers = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
     preferred = os.environ.get("CLOUDWRIGHT_LLM_PROVIDER", "").lower()
@@ -171,6 +205,59 @@ class ConfirmDiscard(ModalScreen[bool]):
         self.dismiss(False)
 
 
+class CorrectionInputs(ModalScreen[CorrectionOptions | None]):
+    BINDINGS = [Binding("escape", "cancel")]
+
+    def __init__(self, options: CorrectionOptions) -> None:
+        super().__init__()
+        self.options = options
+
+    def compose(self) -> ComposeResult:
+        with Container(classes="review-modal"):
+            yield Static("Correction assumptions")
+            yield Static("Monthly budget (USD)")
+            budget = self.options.budget_monthly
+            yield Input("" if budget is None else str(budget), id="correction-budget")
+            yield Static("Demand floors, for example web=2")
+            floors = ", ".join(
+                f"{value.component_id}{'.' + value.field if value.field != 'count' else ''}={value.minimum}"
+                for value in self.options.demand_floors
+            )
+            yield Input(floors, id="correction-floors")
+            yield Checkbox("Treat unmeasured transfer as zero", self.options.assume_zero_transfer, id="correction-zero")
+            yield Static(id="correction-input-error", markup=False)
+            with Horizontal(classes="review-modal-buttons"):
+                yield Button("Compare corrections", id="compare-corrections", variant="primary")
+                yield Button("Cancel", id="cancel-corrections")
+
+    def on_mount(self) -> None:
+        self.query_one("#correction-budget", Input).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "cancel-corrections":
+            self.action_cancel()
+            return
+        budget = self.query_one("#correction-budget", Input).value.strip()
+        floors = self.query_one("#correction-floors", Input).value
+        try:
+            values = self.options.model_dump()
+            values.update(
+                budget_monthly=float(budget) if budget else None,
+                demand_floors=parse_demand_floors([floor.strip() for floor in floors.split(",") if floor.strip()]),
+                assume_zero_transfer=self.query_one("#correction-zero", Checkbox).value,
+            )
+            options = CorrectionOptions.model_validate(values)
+        except ValueError:
+            self.query_one("#correction-input-error", Static).update(
+                "Use a non-negative budget and component=count floors."
+            )
+            return
+        self.dismiss(options)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
 class TerminalReview(App[None]):
     """Keep the editable architecture and the latest review revision separate."""
 
@@ -180,6 +267,8 @@ class TerminalReview(App[None]):
         Binding("slash", "search", show=False),
         Binding("escape", "back", show=False),
         Binding("r", "recheck", show=False),
+        Binding("o", "correction_options", show=False),
+        Binding("a", "draft_correction", show=False),
         Binding("f2,ctrl+enter", "apply_spec", show=False),
         Binding("s,ctrl+s", "save_as", show=False),
         Binding("q,ctrl+q", "quit_review", show=False),
@@ -200,7 +289,7 @@ class TerminalReview(App[None]):
     Screen.-dual .inspection #review-rows { width: 45%; }
     #spec-editor { height: 1fr; }
     #review-plan, #review-chat { padding: 0 1; }
-    SaveAs, ConfirmDiscard { align: center middle; }
+    SaveAs, ConfirmDiscard, CorrectionInputs { align: center middle; }
     .review-modal { width: 58; max-width: 96%; height: auto; padding: 1; border: solid $border; background: $surface; }
     .review-modal-buttons { height: auto; }
     """
@@ -237,6 +326,14 @@ class TerminalReview(App[None]):
         self.revision = 0
         self.saved_revision = 0
         self.requested_review = 0
+        self.requested_corrections = 0
+        self.correction_revision: int | None = None
+        self.correction_report: CorrectionReport | None = None
+        self.correction_settings = CorrectionOptions(
+            compliance=options.compliance or [],
+            pricing_tier=options.pricing_tier,
+            workload_profile=options.workload_profile,
+        )
         self.view = "Changes"
         self.selected: dict[str, str] = {}
         self.visible_rows: dict[str, ReviewRow] = {}
@@ -298,6 +395,7 @@ class TerminalReview(App[None]):
         shortcuts = {
             "Spec": "F2 Apply draft  Ctrl+S Save as  Esc Back  Ctrl+Q Quit",
             "Chat": "Enter Send  Esc Back  Ctrl+S Save as  Ctrl+Q Quit",
+            "Corrections": "O Options  R Recheck  / Search  Enter Inspect  A Draft  Esc Back  Q Quit",
         }
         self.query_one("#review-shortcuts", Static).update(
             shortcuts.get(self.view, "/ Search  Enter Inspect  Esc Back  R Recheck  S Save as  Q Quit")
@@ -308,6 +406,16 @@ class TerminalReview(App[None]):
         self._chrome()
 
     def _rows(self) -> list[ReviewRow]:
+        if self.view == "Corrections":
+            if (
+                self.correction_report is not None
+                and self.correction_revision == self.revision
+                and not self.draft_changed
+            ):
+                return _correction_rows(self.correction_report)
+            return [
+                ReviewRow("correction-options", "Choose correction assumptions with O.", "Press O or R to compare.")
+            ]
         report = self.report
         if report is None:
             return []
@@ -471,6 +579,9 @@ class TerminalReview(App[None]):
         if self.draft_changed:
             self._set_status("Apply the YAML draft before rechecking.")
             return
+        if self.view == "Corrections":
+            self._run_corrections(self.correction_settings)
+            return
         self.requested_review += 1
         self._set_status("Rechecking locally")
         self._check(self.current, self.revision, self.requested_review)
@@ -490,7 +601,7 @@ class TerminalReview(App[None]):
         if report is None:
             self._set_status("Review failed. Press R to retry.")
             return
-        if self.inspected is not None:
+        if self.inspected is not None and self.view != "Corrections":
             self.action_back()
         self.report = report
         self.review_spec = self.current
@@ -498,6 +609,63 @@ class TerminalReview(App[None]):
         self._set_status(report.summary_line(include_calm_diagnostics=False))
         self._render_rows()
         self._render_plan()
+
+    def action_correction_options(self) -> None:
+        if self.view == "Corrections":
+            self.push_screen(CorrectionInputs(self.correction_settings), self._run_corrections)
+
+    def _run_corrections(self, options: CorrectionOptions | None) -> None:
+        if options is None:
+            return
+        if self.draft_changed:
+            self._set_status("Apply the YAML draft before comparing corrections.")
+            return
+        if self.inspected is not None:
+            self.action_back()
+        self.correction_settings = options
+        self.correction_report = None
+        self.requested_corrections += 1
+        self._set_status("Comparing corrections locally")
+        self._render_rows()
+        self._check_corrections(self.current, self.revision, self.requested_corrections, options)
+
+    @work(thread=True, exclusive=True, group="corrections")
+    def _check_corrections(self, spec: ArchSpec, revision: int, request: int, options: CorrectionOptions) -> None:
+        try:
+            report = compare_corrections(spec, options, baseline=self.baseline)
+        except Exception:
+            report = None
+        if not get_current_worker().is_cancelled:
+            self.call_from_thread(self._accept_corrections, revision, request, report)
+
+    def _accept_corrections(self, revision: int, request: int, report: CorrectionReport | None) -> None:
+        if self.revision != revision or self.requested_corrections != request or self.draft_changed:
+            return
+        self.correction_revision = revision
+        self.correction_report = report
+        if report is None:
+            message = "Correction comparison failed. Press R to retry."
+        elif report.preferred_id is not None:
+            message = f"Preferred correction {report.preferred_id}"
+        else:
+            message = "No eligible corrections."
+        self._set_status(message)
+        self._render_rows()
+
+    def action_draft_correction(self) -> None:
+        if self.view != "Corrections" or self.correction_report is None:
+            return
+        if self.correction_revision != self.revision or self.draft_changed:
+            self._set_status("Recheck corrections for the current architecture before opening a draft.")
+            return
+        key = self.inspected or self.selected.get(self.view)
+        choice = next((value for value in self.correction_report.candidates if value.id == key), None)
+        if choice is None or choice.status != "eligible":
+            self._set_status("Select an eligible correction before opening a draft.")
+            return
+        self.query_one("#spec-editor", TextArea).load_text(choice.spec.to_yaml())
+        self.action_view("Spec")
+        self._set_status("Correction is open as an unsaved YAML draft.")
 
     @on(Input.Submitted, "#chat-prompt")
     def send_chat(self, event: Input.Submitted) -> None:

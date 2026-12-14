@@ -7,7 +7,7 @@ python3 -m pip install 'cloudwright-ai-cli[tui]'
 cloudwright tui examples/change-review/head-saved.yaml --base examples/change-review/base.yaml
 ```
 
-Use `1` through `7` for Changes, Findings, Cost, Spec, Plan, Chat and CALM. Type
+Use `1` through `8` for Changes, Findings, Cost, Spec, Plan, Chat, CALM and Corrections. Type
 `/` to search comparison rows, then use the arrow keys and Enter to inspect
 a field, edge or finding. Esc returns to the selected row. Terminals at
 least 100 columns wide show the list and inspector together. Resize while
@@ -37,6 +37,14 @@ You can also set the trusted project paths and validator in the environment.
 A required pattern that fails or cannot be evaluated leaves the rest of
 the review usable and returns exit code 1 when the TUI closes. See the
 [CALM profile and validator instructions](calm.md).
+
+Open Corrections with `8` and press O to set a monthly budget, demand
+floors such as `web=2`, and the treatment of unmeasured transfer. Tab through
+the fields and press Enter on Compare corrections. Use the same pricing
+tier and workload flags as the regular review. Inspect a candidate with
+Enter to see its price, assumptions and rejection reasons. Esc returns to
+that candidate. A opens an eligible candidate in Spec as an unsaved draft.
+Edit the draft, apply it with F2, and choose R from Corrections to recheck it.
 
 Use the Spec view to edit YAML. F2 applies a valid draft to the in-memory
 architecture, and R recomputes the review from Changes, Findings or Cost.

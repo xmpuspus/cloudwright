@@ -159,6 +159,17 @@ def compare(
     )
 
 
+def parse_demand_floors(entries: list[str]) -> list[DemandFloor]:
+    floors = []
+    for entry in entries:
+        target, equals, minimum = entry.partition("=")
+        component, separator, field = target.partition(".")
+        if not equals or not component:
+            raise ValueError("Demand floors use component=number or component.field=number")
+        floors.append(DemandFloor(component_id=component, field=field if separator else "count", minimum=int(minimum)))
+    return floors
+
+
 def _compare_corrections(
     ctx: typer.Context,
     spec_file: Path,
@@ -173,18 +184,9 @@ def _compare_corrections(
     assume_zero_transfer: bool,
 ) -> None:
     try:
-        floors = []
-        for entry in minimum_counts:
-            target, equals, minimum = entry.partition("=")
-            component, separator, field = target.partition(".")
-            if not equals or not component:
-                raise ValueError("Demand floors use component=number or component.field=number")
-            floors.append(
-                DemandFloor(component_id=component, field=field if separator else "count", minimum=int(minimum))
-            )
         options = CorrectionOptions(
             budget_monthly=budget,
-            demand_floors=floors,
+            demand_floors=parse_demand_floors(minimum_counts),
             regions=regions,
             compliance=compliance,
             pricing_tier=pricing_tier,

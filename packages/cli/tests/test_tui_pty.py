@@ -175,6 +175,45 @@ def test_calm_relationship_round_trip_from_keyboard(tmp_path):
         terminal.close()
 
 
+def test_terminal_corrections_respect_an_edited_demand_floor():
+    terminal = TerminalRun(
+        [str(EXAMPLES / "head-saved.yaml"), "--base", str(EXAMPLES / "base.yaml"), "--no-color"], 120
+    )
+
+    def enter_fields(*keys: bytes) -> None:
+        for key in keys:
+            terminal.send(key)
+            time.sleep(0.15)  # Give the modal time to move focus between fields.
+
+    try:
+        terminal.expect("140.16 USD/month")
+        terminal.send(b"8o")
+        terminal.expect("Correction assumptions")
+        enter_fields(b"600", b"\t", b"web=2", b"\t", b" ", b"\t", b"\r")
+        terminal.expect("Preferred correction resize:web:count:2")
+        search = terminal.send(b"/")
+        terminal.expect("Search rows", after=search)
+        terminal.send(b"resize:web\r")
+        terminal.expect("Zero for 3 unmeasured connections")
+        terminal.expect("$575.59/month")
+        back = terminal.send(b"\x1b")
+        terminal.expect("Selected Preferred resize:web:count:2", after=back)
+
+        modal = terminal.send(b"o")
+        terminal.expect("Correction assumptions", after=modal)
+        enter_fields(b"\t", b"\x1b[F", b"\x7f", b"4", b"\t", b"\t", b"\r")
+        terminal.expect("No eligible corrections.", after=modal)
+        terminal.send(b"\r")
+        terminal.expect("count 2 is below the demand floor of 4.", after=modal)
+        back = terminal.send(b"\x1b")
+        terminal.expect("Selected Rejected resize:web:count:2", after=back)
+        terminal.send(b"q")
+        assert terminal.wait_for_exit() == 0
+        terminal.record("corrections-floors-and-return")
+    finally:
+        terminal.close()
+
+
 @pytest.mark.parametrize("width", [80, 120])
 def test_tui_at_real_terminal_width(width, tmp_path):
     saved = tmp_path / "saved-review.yaml"

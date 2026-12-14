@@ -30,6 +30,8 @@ def tui(
     spec: Annotated[Path, typer.Argument(help="Current architecture in YAML or JSON")],
     base: Annotated[Path | None, typer.Option("--base", help="Optional baseline architecture")] = None,
     compliance: Annotated[str, typer.Option("--compliance", help="Comma-separated policy frameworks")] = "soc2",
+    pricing_tier: Annotated[str, typer.Option(help="Pricing tier for review and corrections")] = "on_demand",
+    workload_profile: Annotated[str | None, typer.Option(help="Workload defaults for review and corrections")] = None,
     no_color: Annotated[bool, typer.Option("--no-color", help="Use a monochrome terminal")] = False,
     calm: Annotated[bool, typer.Option("--calm", help="Check CALM schema and the trusted project pattern")] = False,
     require: Annotated[
@@ -54,11 +56,13 @@ def tui(
     try:
         options = ChangeReviewOptions(
             compliance=[item.strip() for item in compliance.split(",") if item.strip()],
+            pricing_tier=pricing_tier,
+            workload_profile=workload_profile,
             calm=calm,
             requirements=require or [],
         )
     except ValueError:
-        emit_error(ctx, ValueError("Unsupported compliance framework or review requirement."), exit_code=2)
+        emit_error(ctx, ValueError("Unsupported compliance, pricing or review option."), exit_code=2)
         return
     calm_inputs = None
     if calm_pattern is not None or calm_sha256 is not None or calm_map is not None:

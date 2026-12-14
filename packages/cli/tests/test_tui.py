@@ -10,8 +10,8 @@ from cloudwright import ArchSpec
 from cloudwright.calm_review import CalmReviewInputs
 from cloudwright.change_review import ChangeReviewOptions
 from cloudwright_cli.main import app
-from cloudwright_cli.terminal_review import ConfirmDiscard, SaveAs, TerminalReview
-from textual.widgets import Input, OptionList, Static, TextArea
+from cloudwright_cli.terminal_review import ConfirmDiscard, CorrectionInputs, SaveAs, TerminalReview
+from textual.widgets import Checkbox, Input, OptionList, Static, TextArea
 from typer.testing import CliRunner
 
 EXAMPLES = Path(__file__).resolve().parents[3] / "examples" / "change-review"
@@ -101,6 +101,42 @@ async def test_calm_edge_inspection_returns_to_the_exact_relationship(designs, w
         rows = terminal.query_one("#review-rows", OptionList)
         assert terminal.focused is rows
         assert rows.get_option_at_index(rows.highlighted).id == "calm-edge:database-access"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [80, 120])
+async def test_correction_assumptions_return_to_the_selection_and_keep_the_original(designs, width):
+    base, current = designs
+    terminal = _app(current, base)
+    async with terminal.run_test(size=(width, 28)) as pilot:
+        await _wait_for_report(pilot, terminal)
+        await pilot.press("8", "o")
+        assert isinstance(terminal.screen, CorrectionInputs)
+        terminal.screen.query_one("#correction-budget", Input).value = "600"
+        terminal.screen.query_one("#correction-floors", Input).value = "web=2"
+        terminal.screen.query_one("#correction-zero", Checkbox).value = True
+        await pilot.click("#compare-corrections")
+        async with asyncio.timeout(10):
+            while terminal.correction_report is None:
+                await pilot.pause(0.05)
+        assert terminal.correction_report.preferred_id == "resize:web:count:2"
+        assert terminal.correction_report.candidates[0].monthly_total == 575.59
+        await pilot.press("slash")
+        terminal.query_one("#review-search", Input).value = "resize:web"
+        await pilot.press("enter")
+        detail = str(terminal.query_one("#review-detail", Static).render())
+        assert "web.count ≥ 2" in detail
+        assert "Zero for 3 unmeasured connections" in detail
+        assert "Monthly change: $-140.16" in detail
+        _record(terminal, f"{width}-columns-preferred-correction.svg")
+        await pilot.press("escape")
+        rows = terminal.query_one("#review-rows", OptionList)
+        assert rows.get_option_at_index(rows.highlighted).id == "resize:web:count:2"
+        await pilot.press("a")
+        assert terminal.view == "Spec" and terminal.draft_changed
+        draft = ArchSpec.from_yaml(terminal.query_one("#spec-editor", TextArea).text)
+        assert next(row for row in draft.components if row.id == "web").config["count"] == 2
+        assert next(row for row in terminal.current.components if row.id == "web").config["count"] == 4
 
 
 @pytest.mark.asyncio

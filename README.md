@@ -103,3 +103,57 @@ no MCP. Every client wants a different shape: Zed wants `context_servers`, Copil
 wants a TOML table.
 
 The server exposes 27 tools in 10 groups: design, cost, validate, analyze, export, session, review, compliance,
+plan and migration. Full matrix in [docs/integrations.md](docs/integrations.md).
+
+## Commands to grade, scan, compare, and plan
+
+`lint` runs 10 anti-pattern checks. `score` grades 5 dimensions. `analyze` reports blast radius and single
+points of failure. `policy` enforces policy-as-code with 9 built-in rules. `security` scans the spec and the
+exported HCL. `drift` compares a design against a `tfstate`, and `--remediate` turns the gap into a cost,
+compliance and plan preview.
+
+`review`, `compliance` and `plan` are above. See [docs/cli-reference.md](docs/cli-reference.md).
+
+## Python API
+
+```python
+from cloudwright import ArchSpec
+from cloudwright.cost import CostEngine
+from cloudwright.validator import Validator
+from cloudwright.exporter import export_spec
+
+spec = ArchSpec.from_file("spec.yaml")
+priced = CostEngine().estimate(spec, workload_profile="medium")
+findings = Validator().validate(spec, compliance=["hipaa", "pci-dss"])
+hcl = export_spec(spec, "terraform", output_dir="./infra")
+```
+
+## v1.10.0 adds migration planning with evidence-based closure
+
+- **One model covers the full estate.** Infrastructure, data, applications, platforms, networks,
+  facilities, and business services share one dependency graph.
+- **Dependencies determine the waves.** The planner schedules prerequisites first, rejects cycles,
+  checks rollback paths, and reports unresolved mappings.
+- **Closure needs evidence.** Missing or failed blocking observations prevent closure and make
+  `migrate verify` return exit code 2.
+- **Industry rules stay outside the engine.** Optional YAML packs add acceptance gates without adding
+  industry fields to the core.
+- **PH telco is the first proof.** The product remains industry-neutral. A manufacturing ERP fixture
+  runs through the same planner with no domain pack.
+
+Earlier releases added control-ID mapping and `plan` (v1.5.0), the self-correcting architect and OSCAL
+(v1.6.0), `cloudwright integrate` (v1.7.0), the responsive dark-theme canvas (v1.8.0), and measured
+canvas interaction fixes (v1.9.0). Full history in [CHANGELOG.md](CHANGELOG.md).
+
+## Compatibility
+
+- Python 3.12+
+- Models: Anthropic (Claude Sonnet, Haiku) and OpenAI (GPT-5+ family), auto-detected from env.
+- Clouds: AWS, GCP, Azure, Databricks. 114 service keys total.
+- Install variants: `cloudwright-ai[cli]`, `cloudwright-ai[web]`, `cloudwright-ai-mcp`.
+
+## Contributing, license, changelog
+
+- Contributing guide: [CONTRIBUTING.md](CONTRIBUTING.md)
+- License: MIT, see [LICENSE](LICENSE)
+- Full release history: [CHANGELOG.md](CHANGELOG.md)

@@ -89,7 +89,12 @@ jobs:
         with:
           python-version: "3.12"
       - name: Check version markers agree
-        run: python3 scripts/check_version_sync.py
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            python3 scripts/check_version_sync.py "$GITHUB_REF_NAME"
+          else
+            python3 scripts/check_version_sync.py
+          fi
 
   build:
     runs-on: ubuntu-latest

@@ -357,6 +357,15 @@ select {
   color: var(--danger);
 }
 
+.history-panel {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.history-panel code {
+  white-space: normal;
+}
+
 .brand {
   display: flex;
   align-items: center;

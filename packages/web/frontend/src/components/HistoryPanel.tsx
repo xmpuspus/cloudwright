@@ -73,7 +73,7 @@ export default function HistoryPanel({ apiBase }: { apiBase: string }) {
   }
 
   return (
-    <section aria-label="Project history">
+    <section aria-label="Project history" className="history-panel">
       <h2>Project history</h2>
       <form onSubmit={submit} className="editor-file-actions">
         <label htmlFor="history-project">Project</label>

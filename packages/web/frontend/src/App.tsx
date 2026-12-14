@@ -80,12 +80,16 @@ interface Message {
   suggestions?: string[];
 }
 
+type ValidationSummary = { passed: number; total: number };
+type Analysis = { estimate?: CostEstimate; validation?: ValidationSummary };
+
 type LoadingStage = "idle" | "generating" | "modifying" | "costing" | "done";
 type TabKey =
   | "diagram" | "cost" | "validate" | "compliance"
   | "plan" | "migration" | "review" | "export" | "spec" | "modify";
 
 const API_BASE = "/api";
+const MAX_FILE_BYTES = 256 * 1024;
 
 const TABS: { key: TabKey; icon: IconName }[] = [
   { key: "diagram", icon: "grid" },
@@ -152,12 +156,7 @@ function renderMarkdown(text: string): React.ReactNode[] {
   });
 }
 
-async function enrichSpec(
-  rawSpec: ArchSpec,
-  setValidationSummary: (v: { passed: number; total: number } | null) => void,
-  signal?: AbortSignal,
-): Promise<ArchSpec> {
-  let spec = rawSpec;
+async function analyzeSpec(spec: ArchSpec, signal: AbortSignal): Promise<Analysis> {
   const [costResult, valResult] = await Promise.all([
     fetch(`${API_BASE}/cost`, {
       method: "POST",
@@ -173,15 +172,13 @@ async function enrichSpec(
     }).then(r => r.ok ? r.json() : null).catch(() => null),
   ]);
 
-  if (costResult?.estimate) {
-    spec = { ...spec, cost_estimate: costResult.estimate };
-  }
+  let validation: ValidationSummary | undefined;
   if (valResult?.results?.length > 0) {
     const checks = valResult.results[0].checks || [];
     const passed = checks.filter((c: { passed: boolean }) => c.passed).length;
-    setValidationSummary({ passed, total: checks.length });
+    validation = { passed, total: checks.length };
   }
-  return spec;
+  return { estimate: costResult?.estimate, validation };
 }
 
 interface StreamCallbacks {
@@ -265,24 +262,96 @@ function App() {
   const [input, setInput] = useState("");
   const [loadingStage, setLoadingStage] = useState<LoadingStage>("idle");
   const [currentSpec, setCurrentSpec] = useState<ArchSpec | null>(null);
+  const [baselineSpec, setBaselineSpec] = useState<ArchSpec | null>(null);
+  const [baselineName, setBaselineName] = useState("");
+  const [generationConfigured, setGenerationConfigured] = useState<boolean | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [opening, setOpening] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [analysisTarget, setAnalysisTarget] = useState<{ spec: ArchSpec; revision: number } | null>(null);
   const [activeTab, setActiveTab] = useState<TabKey>("diagram");
   const [visited, setVisited] = useState<Set<TabKey>>(() => new Set<TabKey>(["diagram"]));
   const [mobilePane, setMobilePane] = useState<"chat" | "workspace">("chat");
   const [confirmReset, setConfirmReset] = useState(false);
 
   const [modifyInput, setModifyInput] = useState("");
-  const [validationSummary, setValidationSummary] = useState<{ passed: number; total: number } | null>(null);
+  const [validationSummary, setValidationSummary] = useState<ValidationSummary | null>(null);
   const [lastUsage, setLastUsage] = useState<UsageInfo | null>(null);
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const currentFileRef = useRef<HTMLInputElement>(null);
+  const baselineFileRef = useRef<HTMLInputElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const abortRef = useRef<AbortController | null>(null);
+  const openAbortRef = useRef<AbortController | null>(null);
+  const analysisAbortRef = useRef<AbortController | null>(null);
+  const currentSpecRef = useRef<ArchSpec | null>(null);
+  const revisionRef = useRef(0);
+  const undoHistory = useRef<ArchSpec[]>([]);
 
   const { theme, toggleTheme } = useTheme();
   const { notify } = useToast();
 
   const busy = loadingStage !== "idle";
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`${API_BASE}/health/catalog`, { signal: controller.signal })
+      .then((response) => response.json())
+      .then((body) => {
+        if (!controller.signal.aborted) {
+          setGenerationConfigured(body.capabilities?.generation_configured === true);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setGenerationConfigured(false);
+      });
+    return () => controller.abort();
+  }, []);
+
+  const syncSpec = useCallback((spec: ArchSpec | null) => {
+    currentSpecRef.current = spec;
+    setCurrentSpec(spec);
+  }, []);
+
+  const beginRevision = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    openAbortRef.current?.abort();
+    openAbortRef.current = null;
+    analysisAbortRef.current?.abort();
+    analysisAbortRef.current = null;
+    setOpening(false);
+    setLoadingStage("idle");
+    setValidationSummary(null);
+    setAnalysisTarget(null);
+    const nextRevision = ++revisionRef.current;
+    setRevision(nextRevision);
+    return nextRevision;
+  }, []);
+
+  useEffect(() => {
+    if (!analysisTarget) return;
+    const { spec, revision: requestedRevision } = analysisTarget;
+    const controller = new AbortController();
+    analysisAbortRef.current = controller;
+    const timeout = window.setTimeout(async () => {
+      const analysis = await analyzeSpec(spec, controller.signal);
+      if (controller.signal.aborted || requestedRevision !== revisionRef.current) return;
+      if (analysis.estimate) syncSpec({ ...spec, cost_estimate: analysis.estimate });
+      setValidationSummary(analysis.validation ?? null);
+    }, 180);
+    return () => {
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [analysisTarget, syncSpec]);
+
+  useEffect(() => () => {
+    openAbortRef.current?.abort();
+    abortRef.current?.abort();
+  }, []);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -304,9 +373,14 @@ function App() {
 
   const runTurn = useCallback(
     async (instruction: string, options: { echoUser: boolean }) => {
-      const isModify = currentSpec !== null;
+      if (!generationConfigured) return;
+      const previousSpec = currentSpecRef.current;
+      const isModify = previousSpec !== null;
+      const turnRevision = beginRevision();
       const controller = new AbortController();
       abortRef.current = controller;
+      const isCurrent = () => turnRevision === revisionRef.current && !controller.signal.aborted;
+      if (previousSpec) undoHistory.current = [...undoHistory.current.slice(-49), previousSpec];
       setLoadingStage(isModify ? "modifying" : "generating");
 
       let finalSpec: ArchSpec | null = null;
@@ -320,35 +394,38 @@ function App() {
 
       const callbacks: StreamCallbacks = {
         onStage: (stage) => {
+          if (!isCurrent()) return;
           if (stage === "generating") setLoadingStage(isModify ? "modifying" : "generating");
           else if (stage === "costing" || stage === "validating") setLoadingStage("costing");
         },
         onSpec: (spec) => {
+          if (!isCurrent()) return;
           // Early render, so the diagram appears before pricing finishes.
-          setCurrentSpec(spec);
+          syncSpec(spec);
           finalSpec = spec;
           setLoadingStage("costing");
         },
         onCost: (estimate) => {
-          if (estimate && finalSpec) {
+          if (isCurrent() && estimate && finalSpec) {
             finalSpec = { ...finalSpec, cost_estimate: estimate };
-            setCurrentSpec(finalSpec);
+            syncSpec(finalSpec);
           }
         },
         onValidation: (passed, total) => {
-          if (passed !== null) setValidationSummary({ passed, total: total ?? 0 });
+          if (isCurrent() && passed !== null) setValidationSummary({ passed, total: total ?? 0 });
         },
         onDone: (spec, yaml) => {
+          if (!isCurrent()) return;
           finalSpec = spec;
           finalYaml = yaml;
-          setCurrentSpec(spec);
+          syncSpec(spec);
           setLoadingStage("done");
         },
-        onUsage: (usage) => setLastUsage(usage),
+        onUsage: (usage) => { if (isCurrent()) setLastUsage(usage); },
       };
 
       try {
-        const payload = isModify ? { spec: currentSpec, instruction } : { description: instruction };
+        const payload = isModify ? { spec: previousSpec, instruction } : { description: instruction };
 
         try {
           await streamDesignOrModify(isModify, payload, callbacks, controller.signal);
@@ -357,6 +434,7 @@ function App() {
           streamFailed = true;
           streamError = err;
         }
+        if (!isCurrent()) return;
 
         // Retry without streaming only when the stream produced nothing. Retrying
         // after a spec arrived would bill a second generation and overwrite the first.
@@ -371,13 +449,17 @@ function App() {
             signal: controller.signal,
           });
           const data = await res.json();
+          if (!isCurrent()) return;
           if (!res.ok) throw new Error(formatApiError(data));
           finalYaml = data.yaml;
           if (data.usage) setLastUsage(data.usage as UsageInfo);
 
           setLoadingStage("costing");
-          finalSpec = await enrichSpec(data.spec as ArchSpec, setValidationSummary, controller.signal);
-          setCurrentSpec(finalSpec);
+          const analysis = await analyzeSpec(data.spec as ArchSpec, controller.signal);
+          if (!isCurrent()) return;
+          finalSpec = { ...data.spec, cost_estimate: analysis.estimate };
+          syncSpec(finalSpec);
+          setValidationSummary(analysis.validation ?? null);
           setLoadingStage("done");
         }
 
@@ -400,6 +482,7 @@ function App() {
         ]);
         selectTab("diagram");
       } catch (err) {
+        if (turnRevision !== revisionRef.current) return;
         if (controller.signal.aborted) {
           setMessages((prev) => [...prev, { role: "assistant", content: "Stopped.", isError: true }]);
         } else {
@@ -408,35 +491,42 @@ function App() {
           notify(text);
         }
       } finally {
-        abortRef.current = null;
-        setLoadingStage("idle");
-        inputRef.current?.focus();
+        if (turnRevision === revisionRef.current) {
+          abortRef.current = null;
+          setLoadingStage("idle");
+          inputRef.current?.focus();
+        }
       }
     },
-    [currentSpec, notify, selectTab],
+    [beginRevision, generationConfigured, notify, selectTab, syncSpec],
   );
 
   const sendMessage = useCallback(() => {
     const text = input.trim();
-    if (!text || busy) return;
+    if (!text || busy || !generationConfigured) return;
     setInput("");
     void runTurn(text, { echoUser: true });
-  }, [busy, input, runTurn]);
+  }, [busy, generationConfigured, input, runTurn]);
 
   const stopGeneration = useCallback(() => {
     abortRef.current?.abort();
   }, []);
 
   const resetSession = useCallback(() => {
+    beginRevision();
     setConfirmReset(false);
-    setCurrentSpec(null);
+    syncSpec(null);
+    setBaselineSpec(null);
+    setBaselineName("");
+    setLoadError(null);
+    undoHistory.current = [];
     setMessages([]);
-    setValidationSummary(null);
     setLastUsage(null);
     setVisited(new Set<TabKey>(["diagram"]));
     setActiveTab("diagram");
+    setMobilePane("chat");
     inputRef.current?.focus();
-  }, []);
+  }, [beginRevision, syncSpec]);
 
   const handleDownload = useCallback(
     async (format: string) => {
@@ -468,18 +558,74 @@ function App() {
     [currentSpec, notify],
   );
 
-  const handleSpecChange = useCallback(
-    async (updatedSpec: ArchSpec) => {
-      setCurrentSpec(updatedSpec);
-      setValidationSummary(null);
-      try {
-        setCurrentSpec(await enrichSpec(updatedSpec, setValidationSummary));
-      } catch {
-        // Keep the deterministic canvas edit even if cost or validation refresh fails.
+  const commitSpec = useCallback((spec: ArchSpec) => {
+    const nextRevision = beginRevision();
+    const current = { ...spec, cost_estimate: undefined };
+    syncSpec(current);
+    setLastUsage(null);
+    setAnalysisTarget({ spec: current, revision: nextRevision });
+  }, [beginRevision, syncSpec]);
+
+  const handleSpecChange = useCallback((spec: ArchSpec) => {
+    const previous = currentSpecRef.current;
+    if (previous) undoHistory.current = [...undoHistory.current.slice(-49), previous];
+    commitSpec(spec);
+  }, [commitSpec]);
+
+  const undo = useCallback(() => {
+    const previous = undoHistory.current.pop();
+    if (previous) commitSpec(previous);
+  }, [commitSpec]);
+
+  const recheck = useCallback(() => {
+    const spec = currentSpecRef.current;
+    if (spec) commitSpec(spec);
+  }, [commitSpec]);
+
+  const openSpec = useCallback(async (file?: File, target: "current" | "baseline" = "current") => {
+    openAbortRef.current?.abort();
+    const controller = new AbortController();
+    openAbortRef.current = controller;
+    setOpening(true);
+    setLoadError(null);
+    try {
+      let result: Response;
+      if (file) {
+        const extension = file.name.split(".").pop()?.toLowerCase();
+        if (extension !== "json" && extension !== "yaml" && extension !== "yml") {
+          throw new Error("Choose a .yaml, .yml or .json architecture file.");
+        }
+        if (file.size > MAX_FILE_BYTES) throw new Error("Architecture files must be at most 256 KiB.");
+        const document = await file.text();
+        result = await fetch(`${API_BASE}/spec/open`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ document, format: extension === "json" ? "json" : "yaml" }),
+          signal: controller.signal,
+        });
+      } else {
+        result = await fetch(`${API_BASE}/spec/example`, { signal: controller.signal });
       }
-    },
-    [],
-  );
+      if (!result.ok) throw new Error(await parseApiError(result));
+      const { spec } = await result.json() as { spec: ArchSpec };
+      if (controller.signal.aborted) return;
+      if (target === "baseline") {
+        setBaselineSpec(spec);
+        setBaselineName(file?.name ?? spec.name);
+      } else {
+        handleSpecChange(spec);
+        selectTab("diagram");
+        tabRefs.current.diagram?.focus();
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : "Could not open architecture.");
+    } finally {
+      if (openAbortRef.current === controller) {
+        openAbortRef.current = null;
+        setOpening(false);
+      }
+    }
+  }, [handleSpecChange, selectTab]);
 
   // Arrow-key roving focus across the tab list, per the WAI-ARIA tabs pattern.
   const onTabKeyDown = useCallback(
@@ -503,6 +649,15 @@ function App() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const meta = event.metaKey || event.ctrlKey;
+      if (
+        meta && !event.shiftKey && event.key.toLowerCase() === "z" &&
+        !(event.target instanceof HTMLElement && event.target.closest("input, textarea, [contenteditable]")) &&
+        undoHistory.current.length > 0
+      ) {
+        event.preventDefault();
+        undo();
+        return;
+      }
       if (meta && event.key.toLowerCase() === "k") {
         event.preventDefault();
         setMobilePane("chat");
@@ -516,7 +671,7 @@ function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectTab]);
+  }, [selectTab, undo]);
 
   const lastYaml = useMemo(
     () => messages.filter((m) => m.yaml).pop()?.yaml ?? "",
@@ -529,13 +684,10 @@ function App() {
     <EmptyState
       icon="layers"
       title={`No architecture yet, so ${label} has nothing to work on.`}
-      hint="Describe a system in the chat panel, then come back to this tab."
+      hint="Open an architecture file, start with the example, or describe a new system."
       action={{
-        label: "Write a description",
-        onClick: () => {
-          setMobilePane("chat");
-          inputRef.current?.focus();
-        },
+        label: "Open an architecture",
+        onClick: () => currentFileRef.current?.click(),
       }}
     />
   );
@@ -570,23 +722,47 @@ function App() {
           )}
         </div>
 
+        <div className="editor-file-actions">
+          <button className="btn btn--sm" onClick={() => currentFileRef.current?.click()} disabled={opening}>
+            Open file
+          </button>
+          <button className="btn btn--sm" onClick={() => void openSpec()} disabled={opening}>
+            Open example
+          </button>
+          <input
+            ref={currentFileRef}
+            aria-label="Current architecture file"
+            type="file"
+            accept=".json,.yaml,.yml"
+            hidden
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = "";
+              if (file) void openSpec(file);
+            }}
+          />
+        </div>
+        {loadError && <p className="editor-file-message" role="alert">{loadError}</p>}
+
         <div className="chat">
           {messages.length === 0 && (
             <div className="empty">
-              <Icon className="empty__icon" name="chat" size={34} strokeWidth={1.4} />
-              <p className="empty__title">Describe your cloud architecture</p>
-              <p className="empty__hint">
-                Plain English in, a typed spec with costs, compliance findings and Terraform out.
-              </p>
-              <button
-                className="chip"
-                onClick={() => {
-                  setInput(EXAMPLE_PROMPT);
-                  inputRef.current?.focus();
-                }}
-              >
-                {EXAMPLE_PROMPT}
-              </button>
+              {generationConfigured ? (
+                <>
+                  <p className="empty__title">Describe your cloud architecture</p>
+                  <button
+                    className="chip"
+                    onClick={() => {
+                      setInput(EXAMPLE_PROMPT);
+                      inputRef.current?.focus();
+                    }}
+                  >
+                    {EXAMPLE_PROMPT}
+                  </button>
+                </>
+              ) : generationConfigured === false && (
+                <p className="empty__hint">Prompt-based design requires a configured model key.</p>
+              )}
             </div>
           )}
 
@@ -636,6 +812,7 @@ function App() {
               className="composer__input"
               rows={1}
               value={input}
+              disabled={!generationConfigured}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
                 // isComposing guard: an input method confirming a candidate also fires Enter.
@@ -653,20 +830,20 @@ function App() {
                 Stop
               </button>
             ) : (
-              <button className="btn btn--primary btn--sm" onClick={sendMessage} disabled={!input.trim()}>
+              <button className="btn btn--primary btn--sm" onClick={sendMessage} disabled={!generationConfigured || !input.trim()}>
                 <Icon name="send" size={13} />
                 Send
               </button>
             )}
           </div>
-          <div className="composer__hint">
+          {generationConfigured && <div className="composer__hint">
             <span>
               <kbd>Enter</kbd> sends, <kbd>Shift</kbd>+<kbd>Enter</kbd> adds a line
             </span>
             <span>
               <kbd>{navigator.platform.includes("Mac") ? "Cmd" : "Ctrl"}</kbd>+<kbd>K</kbd> focuses
             </span>
-          </div>
+          </div>}
         </div>
 
         <div className="pane-switch">
@@ -708,6 +885,8 @@ function App() {
           spec={currentSpec}
           onDownloadTerraform={currentSpec ? () => handleDownload("terraform") : undefined}
           onDownloadYaml={currentSpec ? () => handleDownload("yaml") : undefined}
+          onUndo={undoHistory.current.length > 0 ? undo : undefined}
+          onRecheck={recheck}
           validationSummary={validationSummary}
           usage={lastUsage}
         />
@@ -735,15 +914,11 @@ function App() {
               ) : (
                 <EmptyState
                   icon="grid"
-                  title="Design an architecture to see the diagram."
-                  hint="Every component, connection and trust boundary is drawn from the spec, and stays editable."
+                  title="Open an architecture to edit its diagram."
+                  hint="Start with the editable three-tier web application."
                   action={{
-                    label: "Start with the example",
-                    onClick: () => {
-                      setMobilePane("chat");
-                      setInput(EXAMPLE_PROMPT);
-                      inputRef.current?.focus();
-                    },
+                    label: "Open editable example",
+                    onClick: () => void openSpec(),
                   }}
                 />
               )}
@@ -760,7 +935,7 @@ function App() {
 
           {visited.has("validate") && (
             <section className="panel" id="panel-validate" role="tabpanel" aria-labelledby="tab-validate" hidden={activeTab !== "validate"}>
-              {currentSpec ? <ValidationPanel spec={specRecord} apiBase={API_BASE} /> : panelPlaceholder("validation")}
+              {currentSpec ? <ValidationPanel key={revision} spec={specRecord} apiBase={API_BASE} /> : panelPlaceholder("validation")}
             </section>
           )}
 
@@ -784,13 +959,46 @@ function App() {
 
           {visited.has("review") && (
             <section className="panel" id="panel-review" role="tabpanel" aria-labelledby="tab-review" hidden={activeTab !== "review"}>
-              {currentSpec ? <ReviewPanel spec={specRecord} apiBase={API_BASE} /> : panelPlaceholder("the review")}
+              {currentSpec ? (
+                <>
+                  <div className="editor-file-actions">
+                    <button className="btn btn--sm" onClick={() => currentFileRef.current?.click()} disabled={opening}>
+                      Open current file
+                    </button>
+                    <button className="btn btn--sm" onClick={() => baselineFileRef.current?.click()} disabled={opening}>
+                      Open baseline file
+                    </button>
+                    {baselineSpec && (
+                      <button className="btn btn--sm" onClick={() => { setBaselineSpec(null); setBaselineName(""); }}>
+                        Remove baseline
+                      </button>
+                    )}
+                    <span aria-live="polite">{baselineSpec ? `Baseline: ${baselineName}` : "No baseline selected"}</span>
+                    <input
+                      ref={baselineFileRef}
+                      aria-label="Baseline architecture file"
+                      type="file"
+                      accept=".json,.yaml,.yml"
+                      hidden
+                      onChange={(event) => {
+                        const file = event.currentTarget.files?.[0];
+                        event.currentTarget.value = "";
+                        if (file) void openSpec(file, "baseline");
+                      }}
+                    />
+                  </div>
+                  {loadError && mobilePane === "workspace" && (
+                    <p className="editor-file-message" role="alert">{loadError}</p>
+                  )}
+                  <ReviewPanel spec={specRecord} apiBase={API_BASE} revision={revision} disabled={busy} />
+                </>
+              ) : panelPlaceholder("the review")}
             </section>
           )}
 
           {visited.has("export") && (
             <section className="panel" id="panel-export" role="tabpanel" aria-labelledby="tab-export" hidden={activeTab !== "export"}>
-              {currentSpec ? <ExportPanel spec={specRecord} apiBase={API_BASE} /> : panelPlaceholder("export")}
+              {currentSpec ? <ExportPanel key={revision} spec={specRecord} apiBase={API_BASE} /> : panelPlaceholder("export")}
             </section>
           )}
 
@@ -808,14 +1016,15 @@ function App() {
                 <div className="panel__body">
                   <h2 className="panel__title">Change this architecture in one sentence</h2>
                   <p className="panel__lede">
-                    The same engine the chat panel uses. Cost and validation refresh after every change.
+                    {generationConfigured ? "Cost and validation refresh after each change."
+                      : "Prompt-based changes require a configured model key. You can edit directly in the diagram."}
                   </p>
                   <div style={{ display: "flex", gap: "var(--space-2)", maxWidth: 640 }}>
                     <input
                       className="field"
                       value={modifyInput}
                       aria-label="Modification instruction"
-                      disabled={busy}
+                      disabled={busy || !generationConfigured}
                       onChange={(e) => setModifyInput(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
@@ -828,7 +1037,7 @@ function App() {
                     />
                     <button
                       className="btn btn--primary"
-                      disabled={busy || !modifyInput.trim()}
+                      disabled={busy || !generationConfigured || !modifyInput.trim()}
                       onClick={() => {
                         const instruction = modifyInput.trim();
                         if (!instruction) return;

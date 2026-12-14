@@ -27,8 +27,12 @@ pytest packages/cli/tests/ -x -q
 # MCP tests
 pytest packages/mcp/tests/ -x -q
 
-# Frontend unit tests (requires npm install in packages/web/frontend/)
-cd packages/web/frontend && npx vitest run
+# Frontend build and browser tests
+cd packages/web/frontend
+npm ci
+npm run build
+npx playwright install chromium
+CLOUDWRIGHT_TEST_URL=http://127.0.0.1:18765 npm run test:e2e
 
 # With coverage
 pytest --cov=cloudwright --cov-report=term-missing

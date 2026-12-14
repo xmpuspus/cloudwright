@@ -27,7 +27,7 @@ const FORMATS: Format[] = [
   { key: "cloudformation", label: "CloudFormation", ext: "yaml", tag: "CFN", desc: "AWS CloudFormation template", group: "Infrastructure as code" },
   { key: "mermaid", label: "Mermaid", ext: "mmd", tag: "MMD", desc: "Renders in GitHub and Notion", group: "Diagram source" },
   { key: "d2", label: "D2", ext: "d2", tag: "D2", desc: "D2 diagram language", group: "Diagram source" },
-  { key: "c4", label: "C4", ext: "dsl", tag: "C4", desc: "Structurizr C4 model", group: "Diagram source" },
+  { key: "c4", label: "C4 container diagram", ext: "d2", tag: "C4", desc: "C4 Level 2 in D2", group: "Diagram source" },
   { key: "ascii", label: "ASCII", ext: "txt", tag: "TXT", desc: "Plain text for a terminal or a commit message", group: "Diagram source" },
   { key: "sbom", label: "SBOM", ext: "json", tag: "BOM", desc: "CycloneDX software bill of materials", group: "Inventory and report" },
   { key: "aibom", label: "AIBOM", ext: "json", tag: "AI", desc: "OWASP AI bill of materials", group: "Inventory and report" },

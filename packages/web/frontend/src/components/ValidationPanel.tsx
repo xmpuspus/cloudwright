@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useEffect, useRef } from "react";
 import { parseApiError } from "../lib/apiError";
 import EmptyState from "./EmptyState";
 import Icon from "./Icon";
@@ -179,9 +179,15 @@ export default function ValidationPanel({ spec, apiBase }: ValidationPanelProps)
   const [error, setError] = useState<string | null>(null);
   const [expandedChecks, setExpandedChecks] = useState<Set<string>>(new Set());
   const [showPassed, setShowPassed] = useState(false);
+  const request = useRef<AbortController | null>(null);
+
+  useEffect(() => () => request.current?.abort(), []);
 
   const runValidation = useCallback(
     async (fw: string) => {
+      request.current?.abort();
+      const controller = new AbortController();
+      request.current = controller;
       setActiveFramework(fw);
       setLoading(true);
       setError(null);
@@ -193,15 +199,21 @@ export default function ValidationPanel({ spec, apiBase }: ValidationPanelProps)
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ spec, compliance: isWA ? [] : [fw], well_architected: isWA }),
+          signal: controller.signal,
         });
         if (!res.ok) throw new Error(await parseApiError(res));
         const data = await res.json();
-        setResults(data.results);
+        if (!controller.signal.aborted) setResults(data.results);
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Validation failed");
-        setResults(null);
+        if (!controller.signal.aborted) {
+          setError(err instanceof Error ? err.message : "Validation failed");
+          setResults(null);
+        }
       } finally {
-        setLoading(false);
+        if (request.current === controller) {
+          request.current = null;
+          setLoading(false);
+        }
       }
     },
     [spec, apiBase],

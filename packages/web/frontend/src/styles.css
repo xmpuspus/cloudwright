@@ -343,6 +343,20 @@ select {
   background: var(--bg-subtle);
 }
 
+.editor-file-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  color: var(--text-muted);
+}
+
+.editor-file-message {
+  padding: var(--space-2) var(--space-4);
+  color: var(--danger);
+}
+
 .brand {
   display: flex;
   align-items: center;
@@ -929,6 +943,7 @@ kbd {
 .summary__actions {
   margin-left: auto;
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-2);
 }
 

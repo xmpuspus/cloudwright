@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useEffect, useRef } from "react";
 import { parseApiError } from "../lib/apiError";
 import EmptyState from "./EmptyState";
 import FindingCard from "./FindingCard";
@@ -23,15 +23,28 @@ interface CritiqueReport {
 interface ReviewPanelProps {
   spec: Record<string, unknown>;
   apiBase: string;
+  revision: number;
+  disabled?: boolean;
 }
 
-export default function ReviewPanel({ spec, apiBase }: ReviewPanelProps) {
+export default function ReviewPanel({ spec, apiBase, revision, disabled }: ReviewPanelProps) {
   const [wellArchitected, setWellArchitected] = useState(false);
-  const [report, setReport] = useState<CritiqueReport | null>(null);
+  const [result, setResult] = useState<{ revision: number; report: CritiqueReport } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const request = useRef<AbortController | null>(null);
+  const report = result?.revision === revision ? result.report : null;
+
+  useEffect(() => {
+    setLoading(false);
+    setError(null);
+    return () => request.current?.abort();
+  }, [revision]);
 
   const run = useCallback(async () => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
     setLoading(true);
     setError(null);
     try {
@@ -39,15 +52,20 @@ export default function ReviewPanel({ spec, apiBase }: ReviewPanelProps) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ spec, well_architected: wellArchitected }),
+        signal: controller.signal,
       });
       if (!res.ok) throw new Error(await parseApiError(res));
-      setReport((await res.json()) as CritiqueReport);
+      const report = await res.json() as CritiqueReport;
+      if (!controller.signal.aborted) setResult({ revision, report });
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Review failed");
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Review failed");
     } finally {
-      setLoading(false);
+      if (request.current === controller) {
+        request.current = null;
+        setLoading(false);
+      }
     }
-  }, [spec, apiBase, wellArchitected]);
+  }, [spec, apiBase, revision, wellArchitected]);
 
   return (
     <div className="panel__body">
@@ -67,7 +85,7 @@ export default function ReviewPanel({ spec, apiBase }: ReviewPanelProps) {
       </label>
 
       <div>
-        <button className="btn btn--primary" onClick={run} disabled={loading}>
+        <button className="btn btn--primary" onClick={run} disabled={loading || disabled}>
           {loading && <span className="spinner" />}
           {loading ? "Reviewing..." : "Run review"}
         </button>

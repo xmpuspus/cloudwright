@@ -20,6 +20,8 @@ interface SummaryBarProps {
   spec: SpecSummary | null;
   onDownloadTerraform?: () => void;
   onDownloadYaml?: () => void;
+  onUndo?: () => void;
+  onRecheck: () => void;
   validationSummary?: { passed: number; total: number } | null;
   usage?: UsageInfo | null;
 }
@@ -28,6 +30,8 @@ export default function SummaryBar({
   spec,
   onDownloadTerraform,
   onDownloadYaml,
+  onUndo,
+  onRecheck,
   validationSummary,
   usage,
 }: SummaryBarProps) {
@@ -69,6 +73,8 @@ export default function SummaryBar({
         </span>
       )}
       <div className="summary__actions">
+        <button className="btn btn--sm" onClick={onUndo} disabled={!onUndo}>Undo</button>
+        <button className="btn btn--sm" onClick={onRecheck}>Recheck</button>
         {onDownloadTerraform && (
           <button className="btn btn--primary btn--sm" onClick={onDownloadTerraform}>
             <Icon name="download" size={13} />

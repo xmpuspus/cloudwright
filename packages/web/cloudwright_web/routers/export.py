@@ -63,7 +63,7 @@ async def download(request: Request):
             raise HTTPException(status_code=400, detail=f"Unknown format: {fmt}. Supported: yaml, {', '.join(FORMATS)}")
         else:
             content = export_spec(spec, fmt)
-            ext_map = {"terraform": "tf", "cloudformation": "yaml", "mermaid": "mmd", "d2": "d2"}
+            ext_map = {"terraform": "tf", "cloudformation": "yaml", "mermaid": "mmd", "d2": "d2", "c4": "d2"}
             ext = ext_map.get(fmt, "txt")
             filename = f"{safe_name}.{ext}"
         return Response(

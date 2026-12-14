@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+import json
+from importlib.resources import files
+
+import pytest
+from cloudwright import ArchSpec
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture
+def client(monkeypatch):
+    from cloudwright_web import middleware
+    from cloudwright_web.app import create_app
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(middleware, "_API_KEY", None)
+    return TestClient(create_app())
+
+
+def test_packaged_example_opens_without_generation(client):
+    template = files("cloudwright").joinpath("data", "templates", "three_tier_web.yaml")
+    sample = client.get("/api/spec/example")
+    assert sample.status_code == 200
+    assert sample.json()["spec"] == ArchSpec.from_yaml(template.read_text(encoding="utf-8")).model_dump(mode="json")
+
+
+@pytest.mark.parametrize("format", ["json", "yaml"])
+def test_open_spec_preserves_zero_and_unknown_fields_supported_by_archspec(client, format):
+    spec = ArchSpec.model_validate(client.get("/api/spec/example").json()["spec"])
+    spec.connections[0].estimated_monthly_gb = 0
+    spec.components[0].config["custom"] = {"enabled": False}
+    content = spec.to_yaml() if format == "yaml" else spec.to_json()
+    opened = client.post("/api/spec/open", json={"document": content, "format": format})
+    assert opened.status_code == 200
+    assert opened.json()["spec"] == spec.model_dump(mode="json")
+
+
+def test_open_spec_rejects_bad_fields_duplicates_and_oversized_file(client):
+    invalid = client.post("/api/spec/open", json={"document": '{"name": 42}', "format": "json"})
+    assert invalid.status_code == 422
+    assert "name" in invalid.json()["detail"]
+    assert "42" not in invalid.text
+    malformed = client.post("/api/spec/open", json={"document": "[hanging", "format": "yaml"})
+    assert malformed.status_code == 422
+    spec = client.get("/api/spec/example").json()["spec"]
+    spec["components"].append(spec["components"][0])
+    duplicates = client.post("/api/spec/open", json={"document": json.dumps(spec), "format": "json"})
+    assert duplicates.status_code == 422
+    assert "unique" in duplicates.json()["detail"]
+    oversized = client.post("/api/spec/open", json={"document": " " * (256 * 1024 + 1), "format": "yaml"})
+    assert oversized.status_code == 413
+
+
+def test_open_spec_requires_existing_api_auth(client, monkeypatch):
+    from cloudwright_web import middleware
+
+    monkeypatch.setattr(middleware, "_API_KEY", "fixture-key")
+    data = {"document": "name: Fixture", "format": "yaml"}
+    assert client.post("/api/spec/open", json=data).status_code == 401
+    result = client.post("/api/spec/open", json=data, headers={"X-API-Key": "fixture-key"})
+    assert result.status_code == 200
+
+
+def test_c4_export_and_download_use_d2(client):
+    spec = client.get("/api/spec/example").json()["spec"]
+    payload = {"spec": spec, "format": "c4"}
+    preview = client.post("/api/export", json=payload)
+    download = client.post("/api/download", json=payload)
+    assert preview.status_code == download.status_code == 200
+    assert download.headers["Content-Disposition"] == "attachment; filename=3-tier-web-application.d2"
+    assert download.text == preview.json()["content"]
+    assert "# C4 Level 2" in download.text

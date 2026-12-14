@@ -112,8 +112,10 @@ test("late cost, validation and review responses cannot overwrite an edit", asyn
     const originalFetch = window.fetch.bind(window);
     window.fetch = async (resource, init) => {
       if (typeof resource === "string" && /\/api\/(cost|validate|review)$/.test(resource) && init?.body) {
-        const spec = JSON.parse(String(init.body))?.spec;
-        if (spec?.components?.find((component: { id: string }) => component.id === "web")?.config.count === 3) {
+        const request = JSON.parse(String(init.body));
+        const count = request.spec?.components?.find((component: { id: string }) => component.id === "web")?.config.count;
+        const hold = resource.endsWith("/review") ? count === 2 && request.well_architected : count === 3;
+        if (hold) {
           // Hold completed server responses even after the browser asks to cancel their requests.
           const response = await originalFetch(resource, { ...init, signal: undefined });
           return new Promise<Response>((resolve) => {
@@ -128,13 +130,14 @@ test("late cost, validation and review responses cannot overwrite an edit", asyn
 
   await openExample(page);
   const initialValidation = await page.locator(".summary .badge").textContent();
-  await editWeb(page, 3, false);
   await page.getByRole("tab", { name: "review", exact: true }).click();
   await page.getByLabel("Include Well-Architected checks").check();
   await page.getByRole("button", { name: "Run review", exact: true }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-held-analysis", "1");
+  await page.getByRole("tab", { name: "diagram", exact: true }).click();
+  await editWeb(page, 3, false);
   await expect(page.locator("body")).toHaveAttribute("data-held-analysis", "3");
 
-  await page.getByRole("tab", { name: "diagram", exact: true }).click();
   await editWeb(page, 4, true);
   await expect(page.locator(".summary")).toContainText("$716/mo");
   await expect(page.locator(".summary .badge")).toHaveText(initialValidation ?? "");
@@ -152,6 +155,8 @@ test("compare files using the real review API and return from global findings", 
   const base = await page.evaluate(async () => (await (await fetch("/api/spec/example")).json()).spec);
   const head = JSON.parse(JSON.stringify(base));
   head.components.find((component: { id: string }) => component.id === "web").config.count = 4;
+  head.constraints = { budget_monthly: 650 };
+  base.constraints = { budget_monthly: 650 };
   head.cost_estimate = { monthly_total: 575.59 };
   await page.getByLabel("Current architecture file").setInputFiles({
     name: "current.json",
@@ -199,6 +204,7 @@ test("compare files using the real review API and return from global findings", 
   await expect(page.getByRole("heading", { name: "Architecture review" })).toBeVisible();
   await expect(page.getByLabel("Filter findings")).toHaveValue("all");
   await expect(page.getByRole("button", { name: /Inspect .*has no backup or point-in-time recovery/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Inspect Over budget by $65.75", exact: true })).toBeVisible();
 });
 
 test("an unknown instance keeps the total unknown and undo restores the previous file", async ({ page }, testInfo) => {
@@ -232,4 +238,96 @@ test("an unknown instance keeps the total unknown and undo restores the previous
   await page.getByRole("button", { name: "Undo", exact: true }).click();
   await expect(page.getByText("Current: before.json", { exact: true })).toBeVisible();
   await expect(page.locator(".summary")).toContainText("$576/mo");
+});
+
+test("keep generated budget evidence and its quote together through download and recheck", async ({ page, request }) => {
+  const example = (await (await request.get("/api/spec/example")).json()).spec;
+  example.constraints = { budget_monthly: 600 };
+  example.connections.forEach((connection: { estimated_monthly_gb?: number | null }) => {
+    connection.estimated_monthly_gb = 0;
+  });
+  example.connections[0].estimated_monthly_gb = null;
+  const priced = await request.post("/api/cost", {
+    data: { spec: example, require_known: true, workload_profile: "large", assess_requirements: true },
+  });
+  expect(priced.ok()).toBe(true);
+  const { estimate, requirements } = await priced.json();
+  const design = {
+    ...example,
+    cost_estimate: estimate,
+    metadata: {
+      ...example.metadata, requirements, workload_profile: "large",
+      design_pricing: { pricing_tier: "on_demand", workload_profile: "large" },
+    },
+  };
+  const budget = requirements.find((row: { name: string }) => row.name === "budget");
+  expect(budget).toMatchObject({ limit: 600, status: "violated", observed: estimate.monthly_total });
+  await page.route("**/api/health/catalog", (route) => route.fulfill({
+    json: { capabilities: { generation_configured: true, catalog_ready: true } },
+  }));
+  await page.route("**/api/design/stream", (route) => route.fulfill({
+    contentType: "text/event-stream",
+    body: [
+      { stage: "generated", spec: design, yaml: "" },
+      { stage: "done", spec: design, yaml: "" },
+    ].map((message) => "data: " + JSON.stringify(message) + "\n\n").join(""),
+  }));
+  const costRequests: unknown[] = [];
+  page.on("request", (outbound) => {
+    if (outbound.url().endsWith("/api/cost")) costRequests.push(outbound.postDataJSON());
+  });
+  await page.goto("/");
+  const description = page.getByRole("textbox", { name: "Describe your architecture" });
+  await expect(description).toBeEnabled();
+  await description.fill("Generate an architecture with a $600 budget");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  const displayed = "$" + Math.round(estimate.monthly_total) + "/mo";
+  await expect(page.locator(".summary")).toContainText(displayed);
+  expect(costRequests).toHaveLength(0);
+  const [saved] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Download YAML" }).click(),
+  ]);
+  const savedYaml = await readFile(await saved.path(), "utf8");
+  expect(savedYaml).toContain("budget_monthly: 600");
+  expect(savedYaml).toContain("workload_profile: large");
+  expect(savedYaml).toContain("monthly_total: " + estimate.monthly_total);
+  expect(savedYaml).toContain("observed: " + estimate.monthly_total);
+
+  const [rechecked] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith("/api/cost")),
+    page.getByRole("button", { name: "Recheck", exact: true }).click(),
+  ]);
+  expect(rechecked.ok()).toBe(true);
+  expect(rechecked.request().postDataJSON()).toMatchObject({ workload_profile: "large", assess_requirements: true });
+  await expect(page.locator(".summary")).toContainText(displayed);
+});
+
+test("a paired pricing failure keeps completed field changes and findings on screen", async ({ page }) => {
+  await openExample(page);
+  const baseline = await page.evaluate(async () => (await (await fetch("/api/spec/example")).json()).spec);
+  await editWeb(page, 4, true);
+  await page.getByRole("tab", { name: "review", exact: true }).click();
+  await page.getByLabel("Baseline architecture file").setInputFiles({
+    name: "baseline.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(baseline)),
+  });
+  await expect(page.getByText("Baseline: baseline.json", { exact: true })).toBeVisible();
+  await page.route("**/api/review/change", async (route) => {
+    const normal = await route.fetch();
+    expect(normal.ok()).toBe(true);
+    const payload = await normal.json();
+    payload.review.cost.head.status = "failed";
+    payload.review.cost.head.reason = "The catalog is unavailable.";
+    payload.review.cost.head.monthly_total = null;
+    payload.review.cost.head.breakdown = [];
+    payload.review.cost.delta_monthly = null;
+    await route.fulfill({ status: 503, json: payload });
+  });
+  await page.getByRole("button", { name: "Run review", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("Pricing failed for this comparison");
+  await expect(page.getByText("web.config.count", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /^Findings/ })).toBeVisible();
+  await expect(page.getByText("Current: The catalog is unavailable.", { exact: true })).toBeVisible();
 });

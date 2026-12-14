@@ -58,11 +58,11 @@ def open_spec(req: OpenSpecRequest, request: Request):
     try:
         if req.format == "json":
             spec = ArchSpec.model_validate_json(req.document)
-            _validate_document_values(spec.model_dump())
         else:
             parsed = yaml.safe_load(req.document)
             _validate_document_values(parsed)
             spec = ArchSpec.model_validate(parsed)
+        _validate_document_values(spec.model_dump())
     except ValidationError as exc:
         errors = exc.errors(include_input=False, include_context=False, include_url=False)
         # Field paths identify errors without echoing user-supplied values.

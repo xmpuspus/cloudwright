@@ -82,7 +82,7 @@ interface Message {
 }
 
 type ValidationSummary = { passed: number; total: number };
-type Analysis = { estimate?: CostEstimate; validation?: ValidationSummary };
+type Analysis = { estimate?: CostEstimate; requirements?: unknown[]; validation?: ValidationSummary };
 
 type LoadingStage = "idle" | "generating" | "modifying" | "costing" | "done";
 type TabKey =
@@ -157,14 +157,24 @@ function renderMarkdown(text: string): React.ReactNode[] {
   });
 }
 
-async function analyzeSpec(spec: ArchSpec, signal: AbortSignal): Promise<Analysis> {
+async function analyzeSpec(spec: ArchSpec, signal: AbortSignal, refreshPrice = true): Promise<Analysis> {
+  const pricing = spec.metadata?.design_pricing as {
+    pricing_tier?: string;
+    workload_profile?: string | null;
+  } | undefined;
   const [costResult, valResult] = await Promise.all([
-    fetch(`${API_BASE}/cost`, {
+    refreshPrice ? fetch(`${API_BASE}/cost`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ spec, require_known: true }),
+      body: JSON.stringify({
+        spec,
+        require_known: true,
+        pricing_tier: pricing?.pricing_tier,
+        workload_profile: pricing ? pricing.workload_profile : spec.metadata?.workload_profile,
+        assess_requirements: Boolean(pricing) || Array.isArray(spec.metadata?.requirements),
+      }),
       signal,
-    }).then(r => r.ok ? r.json() : null).catch(() => null),
+    }).then(r => r.ok ? r.json() : null).catch(() => null) : null,
     fetch(`${API_BASE}/validate`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -179,7 +189,19 @@ async function analyzeSpec(spec: ArchSpec, signal: AbortSignal): Promise<Analysi
     const passed = checks.filter((c: { passed: boolean }) => c.passed).length;
     validation = { passed, total: checks.length };
   }
-  return { estimate: costResult?.estimate, validation };
+  return { estimate: costResult?.estimate, requirements: costResult?.requirements, validation };
+}
+
+function applyFreshAnalysis(spec: ArchSpec, analysis: Analysis): ArchSpec {
+  const metadata = spec.metadata;
+  if (!metadata?.design_pricing && !Array.isArray(metadata?.requirements)) {
+    return { ...spec, cost_estimate: analysis.estimate };
+  }
+  return {
+    ...spec,
+    cost_estimate: analysis.estimate,
+    metadata: { ...metadata, requirements: analysis.requirements },
+  };
 }
 
 interface StreamCallbacks {
@@ -361,7 +383,7 @@ function App() {
     const timeout = window.setTimeout(async () => {
       const analysis = await analyzeSpec(spec, controller.signal);
       if (controller.signal.aborted || requestedRevision !== revisionRef.current) return;
-      if (analysis.estimate) syncSpec({ ...spec, cost_estimate: analysis.estimate });
+      syncSpec(applyFreshAnalysis(spec, analysis));
       setValidationSummary(analysis.validation ?? null);
       setAnalysisPending(false);
     }, 180);
@@ -475,10 +497,11 @@ function App() {
         const authored = finalSpec as ArchSpec | null;
         if (!authored) throw new Error("The server returned no architecture.");
         setLoadingStage("costing");
-        const analysis = await analyzeSpec({ ...authored, cost_estimate: undefined }, controller.signal);
+        const preserveAssessment = !isModify && Array.isArray(authored.metadata?.requirements);
+        const analysis = await analyzeSpec({ ...authored, cost_estimate: undefined }, controller.signal, !preserveAssessment);
         if (!isCurrent()) return;
-        const spec = { ...authored, cost_estimate: analysis.estimate };
-        authoredSpecRef.current = authored;
+        const spec = preserveAssessment ? authored : applyFreshAnalysis(authored, analysis);
+        authoredSpecRef.current = spec;
         syncSpec(spec);
         setValidationSummary(analysis.validation ?? null);
         setLoadingStage("done");
@@ -584,7 +607,7 @@ function App() {
     const current = { ...spec, cost_estimate: undefined };
     const reviewSpec = preserveSavedQuote ? spec : current;
     authoredSpecRef.current = reviewSpec;
-    syncSpec(current);
+    syncSpec(applyFreshAnalysis(current, {}));
     setLastUsage(null);
     setAnalysisPending(true);
     setAnalysisTarget({ spec: current, reviewSpec, revision: nextRevision });
@@ -1050,11 +1073,12 @@ function App() {
                     <p className="editor-file-message" role="alert">{loadError}</p>
                   )}
                   <ReviewPanel
-                    spec={reviewSpecRecord}
+                    spec={specRecord}
+                    pairedHead={reviewSpecRecord}
                     baseline={baselineSpec as unknown as Record<string, unknown> | null}
                     apiBase={API_BASE}
                     revision={revision}
-                    disabled={busy}
+                    disabled={busy || (!baselineSpec && analysisPending)}
                     inspection={inspection}
                     onInspect={setInspection}
                     onCloseInspection={closeReviewInspection}

@@ -79,6 +79,7 @@ export interface ReviewSelection {
 
 interface ReviewPanelProps {
   spec: Record<string, unknown>;
+  pairedHead: Record<string, unknown>;
   baseline: Record<string, unknown> | null;
   apiBase: string;
   revision: number;
@@ -193,7 +194,7 @@ function ChangeSummary({ report }: { report: ChangeReview }) {
 }
 
 export default function ReviewPanel({
-  spec, baseline, apiBase, revision, disabled, inspection, onInspect,
+  spec, pairedHead, baseline, apiBase, revision, disabled, inspection, onInspect,
   onCloseInspection, returnToFinding, onRestoredFocus,
 }: ReviewPanelProps) {
   const [wellArchitected, setWellArchitected] = useState(false);
@@ -224,6 +225,7 @@ export default function ReviewPanel({
     return true;
   });
   const reportLevel = inspection && !inspection.component;
+  const reviewTarget = baseline ? pairedHead : spec;
 
   useEffect(() => {
     if (!baseline) setFilter((value) => value === "introduced" || value === "resolved" ? "all" : value);
@@ -241,12 +243,15 @@ export default function ReviewPanel({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(pair
-            ? { base: baseline, head: spec, compliance: [framework], well_architected: wellArchitected }
-            : { spec, well_architected: wellArchitected }),
+            ? { base: baseline, head: reviewTarget, compliance: [framework], well_architected: wellArchitected }
+            : { spec: reviewTarget, well_architected: wellArchitected }),
           signal: controller.signal,
         });
-        if (!response.ok) throw new Error(await parseApiError(response));
-        const data = await response.json();
+        const partial = pair && response.status === 503
+          ? await response.clone().json().catch(() => null)
+          : null;
+        if (!response.ok && !partial?.review?.cost) throw new Error(await parseApiError(response));
+        const data = partial ?? await response.json();
         const report: ReviewResult = pair ? { kind: "change", value: data.review } : { kind: "single", value: data };
         if (!controller.signal.aborted) setResult({ revision, baseline, framework, wellArchitected, report });
       } catch (error) {
@@ -259,7 +264,7 @@ export default function ReviewPanel({
       window.clearTimeout(timeout);
       controller.abort();
     };
-  }, [apiBase, baseline, disabled, framework, requestCount, revision, spec, wellArchitected]);
+  }, [apiBase, baseline, disabled, framework, requestCount, reviewTarget, revision, wellArchitected]);
 
   useEffect(() => {
     if (!reportLevel) return;
@@ -327,6 +332,8 @@ export default function ReviewPanel({
       </button>
 
       {error && <p role="alert" className="callout callout--danger">{error}</p>}
+      {report?.kind === "change" && [report.value.cost.base, report.value.cost.head].some((price) => price?.status === "failed") &&
+        <p role="alert" className="callout callout--danger">Pricing failed for this comparison. Field changes and findings are available below.</p>}
       <p className="review-announcement" role="status">{announcement}</p>
       {reportLevel && (
         <section className="callout" aria-label="Report-level finding">

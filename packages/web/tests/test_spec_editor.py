@@ -69,6 +69,8 @@ def test_open_yaml_preserves_bounded_aliases_and_rejects_recursive_metadata(clie
     ("format", "content", "field"),
     [
         ("yaml", "name: Draft\nconstraints: {budget_monthly: .nan}", "constraints.budget_monthly"),
+        ("yaml", 'name: Draft\nconstraints: {budget_monthly: "NaN"}', "constraints.budget_monthly"),
+        ("json", '{"name":"Draft","constraints":{"budget_monthly":"Infinity"}}', "constraints.budget_monthly"),
         ("yaml", "name: Draft\nmetadata: {rates: [.inf]}", "metadata.rates.0"),
         ("json", '{"name":"Draft","metadata":{"rates":[-Infinity]}}', "metadata.rates.0"),
     ],
@@ -98,6 +100,29 @@ def test_canvas_prices_known_items_and_keeps_partial_cache_separate(client):
     assert reviewed["unpriced_components"] == estimate["unpriced_components"]
     assert client.post("/api/cost", json={"spec": spec}).json() == permissive.json()
     assert client.post("/api/cost", json={"spec": spec, "require_known": True}).json() == strict.json()
+
+
+def test_canvas_cost_refresh_preserves_workload_assumptions_and_reassesses_budget(client):
+    spec = client.get("/api/spec/example").json()["spec"]
+    for connection in spec["connections"]:
+        connection["estimated_monthly_gb"] = 0
+    spec["connections"][0]["estimated_monthly_gb"] = None
+    spec["constraints"] = {"budget_monthly": 600}
+    request = {"spec": spec, "require_known": True}
+    default = client.post("/api/cost", json=request)
+    assert default.status_code == 200
+    assert default.json()["estimate"]["monthly_total"] == 575.59
+    profiled = client.post("/api/cost", json={**request, "workload_profile": "large"})
+    assert profiled.status_code == 200
+    assert profiled.json()["estimate"]["defaulted_transfer_connections"] == [0]
+    assert profiled.json()["estimate"]["monthly_total"] > 600
+    assessed = client.post("/api/cost", json={**request, "workload_profile": "large", "assess_requirements": True})
+    assert assessed.status_code == 200
+    assert assessed.json()["estimate"] == profiled.json()["estimate"]
+    budget = next(result for result in assessed.json()["requirements"] if result["name"] == "budget")
+    assert budget["status"] == "violated"
+    assert budget["observed"] == profiled.json()["estimate"]["monthly_total"]
+    assert client.post("/api/cost", json=request).json() == default.json()
 
 
 def test_open_spec_requires_existing_api_auth(client, monkeypatch):

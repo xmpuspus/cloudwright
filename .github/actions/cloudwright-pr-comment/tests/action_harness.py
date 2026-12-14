@@ -107,6 +107,7 @@ class ActionHarness:
             json.dumps(
                 {
                     "sha": self.env["CW_HEAD_SHA"],
+                    "base_sha": self.env["CW_BASE_SHA"],
                     "comments": [{"id": 8, "user": {"login": "ordinary-user"}, "body": f"{MARKER}\nForeign comment"}],
                     "writes": [],
                     "denied": denied,
@@ -150,6 +151,12 @@ class ActionHarness:
         return self.step(
             action, "Create or update the Cloudwright comment", CW_COMMENT_PATH=outputs["comment_body_path"], **env
         )
+
+    def guarded_post(self, action, outputs):
+        steps = yaml.safe_load((ACTIONS / action / "action.yml").read_text())["runs"]["steps"]
+        post = next(step for step in steps if step["name"] == "Create or update the Cloudwright comment")
+        assert post["if"] == "steps.review.outputs.can_comment == 'true'"
+        return self.post(action, outputs) if outputs["can_comment"] == "true" else None
 
     def gate(self, action, outputs):
         return self.step(action, "Set check conclusion", CW_EXIT=outputs["exit_code"])
@@ -210,10 +217,6 @@ if command == "check":
 elif command == "validate":
     assert args[1:] == ["--compliance", "soc2"]
     print(json.dumps({"data": {"results": [{"framework": "soc2", "passed": False, "detail": "CANARY_DO_NOT_RENDER"}]}}))
-elif command == "policy":
-    assert args[1] == "--rules"
-    assert Path(args[2]).read_text() == "approved policy\n"
-    print(json.dumps({"data": {"evaluation": {"passed": True, "warn_count": 0, "description": "CANARY_DO_NOT_RENDER"}}}))
 elif command == "lint":
     print(json.dumps({"data": {"warnings": []}}))
 else:
@@ -223,19 +226,39 @@ else:
 GH = r"""
 import json
 import os
+import re
 import sys
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 assert sys.argv[1] == "api"
 endpoint, *args = sys.argv[2:]
 path = Path(os.environ["TEST_COMMENT_SERVICE"])
 state = json.loads(path.read_text())
-if args == ["--paginate", "--slurp"]:
-    assert endpoint == "repos/test-owner/test-repo/issues/42/comments?per_page=100"
-    print(json.dumps([state["comments"][:1], state["comments"][1:]]))
-elif not args:
+if args[:1] == ["--jq"] and "comments?" in endpoint:
+    url = urlsplit(endpoint)
+    assert url.path == "repos/test-owner/test-repo/issues/42/comments"
+    params = parse_qs(url.query)
+    assert params["per_page"] == ["50"] and params["direction"] == ["asc"]
+    page = int(params["page"][0])
+    rows = state["comments"][(page - 1) * 50:page * 50]
+    query = args[1]
+    author = json.loads(re.search(r'\.user.login == ("[^"]*")', query)[1])
+    prefix = json.loads(re.search(r'startswith\(("[^"]*")', query)[1])
+    ids = [row["id"] for row in rows if row["user"]["login"] == author and row["body"].startswith(prefix)]
+    state.setdefault("pages", []).append(page)
+    path.write_text(json.dumps(state))
+    print(json.dumps({"count": len(rows), "ids": ids}))
+elif args[:1] == ["--jq"]:
     assert endpoint == "repos/test-owner/test-repo/pulls/42"
-    print(json.dumps({"head": {"sha": state["sha"]}}))
+    assert args[1] == "{base: .base.sha, head: .head.sha}"
+    print(json.dumps({"base": state["base_sha"], "head": state["sha"]}))
+elif args == ["--method", "DELETE"]:
+    assert endpoint == "repos/test-owner/test-repo/issues/comments/12"
+    assert state["writes"][-1] == "POST"
+    state["comments"] = [entry for entry in state["comments"] if entry["id"] != 12]
+    state["writes"].append("DELETE")
+    path.write_text(json.dumps(state))
 else:
     if state["denied"]:
         sys.exit("gh: Resource not accessible by integration (HTTP 403)")
@@ -244,6 +267,8 @@ else:
     assert args == ["--method", method, "--input", "-"]
     if method == "POST":
         assert endpoint == "repos/test-owner/test-repo/issues/42/comments"
+        if state.get("racing_create"):
+            state["comments"].append({"id": 11, "user": {"login": "github-actions[bot]"}, **payload})
         comment = {"id": 12, "user": {"login": "github-actions[bot]"}, **payload}
         state["comments"].append(comment)
     else:

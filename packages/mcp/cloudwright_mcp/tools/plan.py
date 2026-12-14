@@ -5,6 +5,8 @@ from typing import Annotated
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
+_MAX_TIMEOUT_SECONDS = 180
+
 
 def register(mcp: FastMCP) -> None:
     @mcp.tool()
@@ -40,7 +42,9 @@ def register(mcp: FastMCP) -> None:
         timeout: Annotated[
             int,
             Field(
-                description="Seconds before the validate/plan subprocess is aborted.",
+                description="Seconds allowed for each validation or preview subprocess.",
+                ge=1,
+                le=_MAX_TIMEOUT_SECONDS,
                 examples=[60, 180],
             ),
         ] = 60,
@@ -63,6 +67,9 @@ def register(mcp: FastMCP) -> None:
         """
         from cloudwright.planner import plan as run_plan_fn
         from cloudwright.spec import ArchSpec
+
+        if not 1 <= timeout <= _MAX_TIMEOUT_SECONDS:
+            return {"error": f"Timeout must be between 1 and {_MAX_TIMEOUT_SECONDS} seconds."}
 
         try:
             spec = ArchSpec.model_validate(spec_json)

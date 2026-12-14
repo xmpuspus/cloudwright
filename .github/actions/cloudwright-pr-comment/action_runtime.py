@@ -13,7 +13,6 @@ from pathlib import Path, PurePosixPath
 from public_report import (
     DEFAULT_MARKER,
     MARKER_RE,
-    list_or_empty,
     money,
     object_or_empty,
     project_review,
@@ -140,6 +139,41 @@ def _invoke(command, *args, allowed=(0,)):
     return data, result.returncode
 
 
+def _evaluate_policy(report, head, policy, workload, fail_on):
+    from cloudwright.cost import CostEngine
+    from cloudwright.policy import PolicyEngine
+    from cloudwright.spec import ArchSpec
+
+    try:
+        engine = PolicyEngine()
+        rules = engine.load_rules(policy)
+        current = CostEngine().price(ArchSpec.from_file(head), workload_profile=workload or None, require_known=True)
+        estimate = current.cost_estimate
+        if estimate is None:
+            raise ValueError("No current estimate is available.")
+        evaluation = engine.evaluate(current, rules, cost_estimate=estimate)
+    except Exception:
+        raise ReviewError("Custom policy could not evaluate the head specification and its current pricing.") from None
+    report["diagnostics"].append(
+        f"Baseline custom policy on current head pricing returned {evaluation.deny_count} denied and "
+        f"{evaluation.warn_count} warning rules."
+    )
+    if estimate.unpriced_components or estimate.omitted_transfer_connections:
+        pending = {
+            rule.severity
+            for rule, result in zip(rules, evaluation.results, strict=True)
+            if rule.check == "budget_monthly" and result.passed
+        }
+        if pending:
+            report["diagnostics"].append("Custom budget checks have incomplete pricing evidence.")
+            enforced = {"none": set(), "error": {"deny"}, "warning": {"deny", "warn"}}[fail_on]
+            if enforced & pending:
+                return 1
+    return int(
+        (evaluation.deny_count > 0 and fail_on != "none") or (evaluation.warn_count > 0 and fail_on == "warning")
+    )
+
+
 def _supplemental(report, checks, files, frameworks, workload, fail_on):
     """Run legacy single-spec checks that supplement or replace a paired review."""
     head, policy = files
@@ -199,14 +233,7 @@ def _supplemental(report, checks, files, frameworks, workload, fail_on):
             if fail_on != "none":
                 worst = 1
         else:
-            data, decision = _invoke("policy", head, "--rules", policy, allowed=(0, 1))
-            evaluation = data.get("evaluation")
-            if not isinstance(evaluation, dict):
-                raise ReviewError("policy did not provide a usable decision.")
-            warnings = evaluation.get("warn_count", 0)
-            diagnostics.append("Baseline custom policy completed on the head spec.")
-            if (decision and fail_on != "none") or (warnings and fail_on == "warning"):
-                worst = 1
+            worst = max(worst, _evaluate_policy(report, head, policy, workload, fail_on))
     return worst
 
 
@@ -352,11 +379,13 @@ def collect():
     body = render(report, marker)
     comment.write_text(body, encoding="utf-8")
     evidence.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    comment_mode = "enabled" if os.environ.get("CW_CAN_COMMENT") == "true" else "disabled for this run"
+    can_comment = os.environ.get("CW_CAN_COMMENT") == "true"
+    comment_mode = "enabled" if can_comment else "disabled for this run"
     _append(os.environ.get("GITHUB_STEP_SUMMARY"), body + f"PR comment delivery: {comment_mode}.\n")
     delta = report["cost_delta_monthly"]
     outputs = {
         "artifact_id": results.name,
+        "can_comment": str(can_comment).lower(),
         "comment_body_path": comment,
         "report_path": evidence,
         "cost_delta_monthly": "" if delta is None else delta,
@@ -379,33 +408,63 @@ def _gh_result(response):
     return _decode_json(response.stdout)
 
 
+def _find_comment(endpoint, marker, author):
+    # Filter each bounded page before returning its bodies to the local process.
+    prefix = json.dumps(marker + "\n")
+    match = f'(.user.login == {json.dumps(author)}) and ((.body // "") | startswith({prefix}))'
+    query = "{count: length, ids: [.[] | select(" + match + ") | .id]}"
+    for page in range(1, 101):
+        response = _gh_result(_gh(f"{endpoint}?per_page=50&page={page}&sort=created&direction=asc", "--jq", query))
+        result = object_or_empty(response)
+        ids, count = result.get("ids"), result.get("count")
+        if not isinstance(ids, list) or type(count) is not int or not 0 <= count <= 50:
+            raise ReviewError("GitHub returned an invalid comments page.")
+        if ids:
+            if any(type(value) is not int or value <= 0 for value in ids):
+                raise ReviewError("GitHub returned an invalid comment ID.")
+            return min(ids)
+        if count < 50:
+            return None
+    raise ReviewError("The bounded comment search did not finish. No new comment was created.")
+
+
+def _report_advanced_revision(repo, number, base, head):
+    latest = object_or_empty(
+        _gh_result(_gh(f"repos/{repo}/pulls/{number}", "--jq", "{base: .base.sha, head: .head.sha}"))
+    )
+    for label, expected in (("base", base), ("head", head)):
+        observed = latest.get(label)
+        if not isinstance(observed, str) or not SHA.fullmatch(observed):
+            raise ReviewError("GitHub did not provide the current PR revision.")
+        if observed != expected:
+            message = f"The PR {label} advanced. The summary and redacted artifact record the earlier comparison."
+            print(message)
+            _append(os.environ.get("GITHUB_STEP_SUMMARY"), f"\n{message}\n")
+            return True
+    return False
+
+
 def post():
     repo, number = os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("CW_PR", "")
     head = os.environ.get("CW_HEAD_SHA", "")
+    base = os.environ.get("CW_BASE_SHA", "")
     marker = os.environ.get("CW_MARKER", DEFAULT_MARKER)
     author = os.environ.get("CW_COMMENT_AUTHOR", "github-actions[bot]")
-    if not REPOSITORY.fullmatch(repo) or not re.fullmatch(r"[1-9][0-9]{0,9}", number) or not SHA.fullmatch(head):
-        raise ReviewError("Comment delivery requires a repository, PR number and current head identity.")
+    if (
+        not REPOSITORY.fullmatch(repo)
+        or not re.fullmatch(r"[1-9][0-9]{0,9}", number)
+        or not SHA.fullmatch(head)
+        or not SHA.fullmatch(base)
+    ):
+        raise ReviewError("Comment delivery requires a repository, PR number, and base and head identities.")
     body = Path(os.environ["CW_COMMENT_PATH"]).read_text(encoding="utf-8")
     if not MARKER_RE.fullmatch(marker) or not body.startswith(marker + "\n") or len(body) > 60000:
         raise ReviewError("The redacted comment was missing its marker or exceeded its size limit.")
+    if f"- Base commit `{base}`\n" not in body or f"- Head commit `{head}`\n" not in body:
+        raise ReviewError("The redacted comment describes a different pair of revisions.")
     comments = f"repos/{repo}/issues/{number}/comments"
-    pages = _gh_result(_gh(comments + "?per_page=100", "--paginate", "--slurp"))
-    existing = next(
-        (
-            item["id"]
-            for page in list_or_empty(pages)
-            for item in map(object_or_empty, list_or_empty(page))
-            if object_or_empty(item.get("user")).get("login") == author
-            and type(item.get("id")) is int
-            and isinstance(item.get("body"), str)
-            and item["body"].startswith(marker + "\n")
-        ),
-        None,
-    )
-    latest = _gh_result(_gh(f"repos/{repo}/pulls/{number}"))
-    if head != object_or_empty(object_or_empty(latest).get("head")).get("sha"):
-        print("The PR head advanced. The summary and redacted artifact record the earlier comparison.")
+    existing = _find_comment(comments, marker, author)
+    if _report_advanced_revision(repo, number, base, head):
         return
     endpoint, method = (f"repos/{repo}/issues/comments/{existing}", "PATCH") if existing else (comments, "POST")
     response = _gh(endpoint, "--method", method, "--input", "-", stdin=json.dumps({"body": body}).encode())
@@ -414,10 +473,20 @@ def post():
         print(f"::warning::{message}")
         _append(os.environ.get("GITHUB_STEP_SUMMARY"), f"\n{message}\n")
         return
-    comment_id = object_or_empty(_gh_result(response)).get("id")
-    if type(comment_id) is not int:
+    comment = object_or_empty(_gh_result(response))
+    comment_id = comment.get("id")
+    if type(comment_id) is not int or comment_id <= 0:
         raise ReviewError("The GitHub write did not return a comment ID.")
     action = "Updated" if existing else "Created"
+    if not existing and object_or_empty(comment.get("user")).get("login") == author:
+        canonical = _find_comment(comments, marker, author)
+        if canonical is not None and canonical < comment_id:
+            # Simultaneous creates converge on the oldest comment. Only remove
+            # the comment created by this invocation, whose ID GitHub returned.
+            removed = _gh(f"repos/{repo}/issues/comments/{comment_id}", "--method", "DELETE")
+            if removed.returncode:
+                _gh_result(removed)
+            action, comment_id = "Kept", canonical
     print(f"{action} Cloudwright comment {comment_id} for {head}.")
     _append(os.environ.get("GITHUB_STEP_SUMMARY"), f"\n{action} PR comment {comment_id}.\n")
 

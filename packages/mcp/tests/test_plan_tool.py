@@ -3,6 +3,7 @@ from __future__ import annotations
 import subprocess
 from unittest import mock
 
+import pytest
 from cloudwright.spec import ArchSpec, Component
 
 
@@ -26,6 +27,16 @@ def _spec_dict() -> dict:
 
 
 class TestPlanInfrastructure:
+    @pytest.mark.parametrize("seconds", [0, -1, 181, 86_400])
+    def test_timeout_is_bounded_before_calling_the_planner(self, register_tools, seconds):
+        import cloudwright_mcp.tools.plan as mod
+
+        tool = register_tools(mod)["plan_infrastructure"]
+        with mock.patch("cloudwright.planner.plan") as plan:
+            reply = tool(spec_json=_spec_dict(), timeout=seconds)
+        assert reply == {"error": "Timeout must be between 1 and 180 seconds."}
+        plan.assert_not_called()
+
     def test_missing_binary_returns_structured_not_available(self, register_tools):
         import cloudwright_mcp.tools.plan as mod
 

@@ -125,15 +125,12 @@ runs:
         retention-days: 14
 
     - name: Create or update the Cloudwright comment
-      if: >-
-        ${{ inputs.comment == 'true' && github.event_name == 'pull_request' &&
-            github.event.pull_request.head.repo.full_name == github.repository &&
-            github.actor != 'dependabot[bot]' &&
-            contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association) }}
+      if: steps.review.outputs.can_comment == 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         CW_PR: ${{ github.event.pull_request.number }}
+        CW_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         CW_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         CW_MARKER: ${{ inputs.marker }}
         CW_COMMENT_AUTHOR: ${{ inputs.comment-author }}

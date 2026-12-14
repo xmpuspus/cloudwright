@@ -5,7 +5,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "cloudwright-pr-comment" / "tests"))
 
-from action_harness import CANARY, ActionHarness  # noqa: E402
+from action_harness import ACTIONS, CANARY, ActionHarness  # noqa: E402
+
+FIXTURES = ACTIONS.parents[1] / "examples/change-review"
 
 
 def test_head_only_results_use_json_envelope(tmp_path):
@@ -24,9 +26,11 @@ def test_head_only_results_use_json_envelope(tmp_path):
 
 def test_policy_change_is_reported_and_base_rules_are_used(tmp_path):
     flow = ActionHarness(tmp_path)
-    flow.put("policy.yaml", "approved policy\n")
-    base, _ = flow.pair("with-controls", "with-controls")
-    flow.put("policy.yaml", f"proposed {CANARY}\n")
+    flow.put("policy.yaml", "rules: [{name: size, severity: deny, check: max_components, value: 100}]\n")
+    spec = "fixture: with-controls\n" + (FIXTURES / "with-controls.yaml").read_text()
+    flow.put("spec.yaml", spec)
+    base = flow.commit("Approved architecture and rules")
+    flow.put("policy.yaml", f"rules: [{{name: {CANARY}, severity: deny, check: max_components, value: 0}}]\n")
     head = flow.commit("Change policy in the proposal")
     outputs, report, markdown = flow.collect(
         "cloudwright", CW_HEAD_SHA=head, CW_BASE_SHA=base, CW_CHECKS="policy", CW_POLICY_FILE="policy.yaml"
@@ -34,6 +38,26 @@ def test_policy_change_is_reported_and_base_rules_are_used(tmp_path):
     assert report["policy"] == {"source": "base", "changed": True}
     assert "This PR changes the custom policy file" in markdown
     assert flow.gate("cloudwright", outputs).returncode == 0
+
+
+def test_budget_check_prices_the_proposal_instead_of_using_its_saved_quote(tmp_path):
+    flow = ActionHarness(tmp_path)
+    flow.put("policy.yaml", "rules: [{name: cap, severity: deny, check: budget_monthly, value: 650}]\n")
+    flow.put("spec.yaml", "fixture: base\n" + (FIXTURES / "base.yaml").read_text())
+    base = flow.commit("Approved baseline and budget")
+    flow.put("spec.yaml", "fixture: head-saved\n" + (FIXTURES / "head-saved.yaml").read_text())
+    head = flow.commit("Scale up while keeping the saved quote")
+    flow.env.update(CW_BASE_SHA=base, CW_HEAD_SHA=head)
+    outputs, report, comment = flow.collect(
+        "cloudwright",
+        CW_CHECKS="policy",
+        CW_POLICY_FILE="policy.yaml",
+        CW_FAIL_ON="error",
+    )
+    assert report["base_sha"] == base and report["head_sha"] == head
+    assert report["review"]["cost"]["head"]["monthly_total"] == 715.75
+    assert "current head pricing" in comment and "1 denied" in comment
+    assert flow.gate("cloudwright", outputs).returncode == 1
 
 
 def test_untrusted_paths_and_marker_are_never_shell(tmp_path):

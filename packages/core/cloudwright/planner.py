@@ -21,7 +21,13 @@ _PLAN_RE = re.compile(r"^Plan:\s+(\d+) to add,\s+(\d+) to change,\s+(\d+) to des
 _NO_RESOURCE_CHANGES_RE = re.compile(r"^(No changes\.|Changes to Outputs:)", re.MULTILINE)
 _INVALID_CONFIG_RE = re.compile(
     r"Argument definition required|Unsupported argument|Invalid block definition|"
-    r"Missing required argument|Unsupported block type|configuration is invalid",
+    r"Missing required argument|Unsupported block type|configuration is invalid|"
+    r"Reference to undeclared|Incorrect attribute value type|Invalid value for",
+    re.I,
+)
+_PROVIDER_SCHEMA_RE = re.compile(
+    r"Failed to load plugin schemas|Failed to obtain provider schema|Could not load the schema for provider|"
+    r"Unrecognized remote plugin message|Failed to instantiate provider|Failed to load provider",
     re.I,
 )
 _VARIABLES_RE = re.compile(r"No value for required variable|not set, and has no\s*default", re.I)
@@ -211,7 +217,11 @@ def _diagnostic(name: str, output: str, seconds: float, *, provider_mirror: bool
         return PlanStep("blocked", f"{name} needs valid provider credentials or permissions.", "credentials", seconds)
     if _NETWORK_RE.search(output):
         return PlanStep("unavailable", f"{name} could not reach a network dependency.", "network", seconds)
-    if _INVALID_CONFIG_RE.search(output) or name == "terraform validate":
+    if _PROVIDER_SCHEMA_RE.search(output):
+        return PlanStep(
+            "unavailable", f"{name} could not load the provider schemas.", "provider_schema_unavailable", seconds
+        )
+    if _INVALID_CONFIG_RE.search(output):
         return PlanStep(
             "failed", f"{name} failed: generated configuration is invalid.", "invalid_configuration", seconds
         )
@@ -239,6 +249,7 @@ def _run_step(
     env: dict[str, str],
     *,
     provider_mirror: bool = False,
+    accepted_codes: tuple[int, ...] = (0,),
 ) -> tuple[PlanStep, str]:
     started = perf_counter()
     try:
@@ -255,7 +266,7 @@ def _run_step(
 
     seconds = perf_counter() - started
     output = "\n".join((_process_text(completed.stdout), _process_text(completed.stderr)))
-    if completed.returncode:
+    if completed.returncode not in accepted_codes:
         return _diagnostic(name, output, seconds, provider_mirror=provider_mirror), output
     return PlanStep("passed", f"{name} succeeded.", seconds=seconds), output
 
@@ -356,10 +367,11 @@ def plan_terraform(
 
         preview, output = _run_step(
             "terraform plan",
-            [tf, "plan", "-no-color", "-input=false", "-lock=false", "-refresh=false"],
+            [tf, "plan", "-no-color", "-input=false", "-lock=false", "-refresh=false", "-detailed-exitcode"],
             tmp,
             timeout,
             env,
+            accepted_codes=(0, 2),
         )
         summary = None
         if preview.status == "passed":

@@ -99,6 +99,35 @@ class TestTerraformPlanParsing:
             r = plan_terraform(_spec())
         assert r.summary == {"add": 0, "change": 0, "destroy": 0}
 
+    def test_detailed_exit_code_two_is_a_completed_nonempty_plan(self):
+        with (
+            mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),
+            mock.patch(
+                "cloudwright.planner._run",
+                side_effect=self._fake_run(plan_rc=2, plan_out="Plan: 1 to add, 0 to change, 0 to destroy."),
+            ) as runner,
+        ):
+            result = plan_terraform(_spec())
+        assert "-detailed-exitcode" in runner.call_args.args[0]
+        assert result.ok and result.plan_ran and result.summary == {"add": 1, "change": 0, "destroy": 0}
+
+    def test_provider_schema_failure_does_not_claim_invalid_configuration(self):
+        def runner(cmd, cwd, timeout, env):
+            if cmd[1] == "validate":
+                return subprocess.CompletedProcess(cmd, 1, "", "Error: Failed to load plugin schemas")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with (
+            mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),
+            mock.patch("cloudwright.planner._run", side_effect=runner) as run,
+        ):
+            result = plan_terraform(_spec())
+        assert result.initialization.status == "passed"
+        assert result.validation.status == "unavailable"
+        assert result.validation.reason == "provider_schema_unavailable"
+        assert result.preview.status == "blocked"
+        assert run.call_count == 2
+
     def test_missing_credentials_blocks_requested_preview(self):
         err_out = "Error: No valid credential sources found for AWS Provider"
         with (

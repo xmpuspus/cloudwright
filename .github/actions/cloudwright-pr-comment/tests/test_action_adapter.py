@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 
 import pytest
-from action_harness import CANARY, MARKER, ActionHarness
+import yaml
+from action_harness import ACTIONS, CANARY, MARKER, ActionHarness
 
 ADAPTERS = ("cloudwright", "cloudwright-pr-comment")
 
@@ -78,6 +79,7 @@ def test_read_only_or_stale_delivery_keeps_summary(tmp_path, action):
     flow.seed_service(denied=True)
     outputs, payload, _ = flow.collect(action, CW_CAN_COMMENT="false")
     assert payload["exit"] == 0 and "delivery: disabled" in flow.summary.read_text()
+    assert flow.guarded_post(action, outputs) is None and not flow.service().get("pages")
     assert flow.service()["writes"] == []
     result = flow.post(action, outputs)
     assert result.returncode == 0 and "token is read-only" in result.stdout
@@ -89,6 +91,75 @@ def test_read_only_or_stale_delivery_keeps_summary(tmp_path, action):
     result = flow.post(action, outputs)
     assert result.returncode == 0 and "head advanced" in result.stdout
     assert flow.service()["writes"] == []
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+def test_base_change_prevents_comment_even_with_same_head(tmp_path, action):
+    flow = ActionHarness(tmp_path)
+    flow.pair()
+    flow.seed_service()
+    outputs, _, _ = flow.collect(action)
+    state = flow.service()
+    state["base_sha"] = "0" * 40
+    flow.service_path.write_text(json.dumps(state))
+    result = flow.guarded_post(action, outputs)
+    assert result.returncode == 0 and "base advanced" in result.stdout
+    assert flow.service()["writes"] == []
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+def test_racing_create_removes_only_this_invocations_duplicate(tmp_path, action):
+    flow = ActionHarness(tmp_path)
+    flow.pair()
+    flow.seed_service()
+    state = flow.service()
+    state["racing_create"] = True
+    flow.service_path.write_text(json.dumps(state))
+    outputs, _, markdown = flow.collect(action)
+    result = flow.guarded_post(action, outputs)
+    assert result.returncode == 0 and "Kept Cloudwright comment 11" in result.stdout
+    observed = flow.service()
+    assert observed["writes"] == ["POST", "DELETE"]
+    assert [item["id"] for item in observed["comments"]] == [8, 11]
+    assert observed["comments"][1]["body"] == markdown
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+def test_comment_search_stops_at_first_match_in_large_discussion(tmp_path, action):
+    flow = ActionHarness(tmp_path)
+    flow.pair()
+    flow.seed_service()
+    state = flow.service()
+    state["comments"].append({"id": 12, "user": {"login": "github-actions[bot]"}, "body": f"{MARKER}\nPrevious"})
+    state["comments"].extend(
+        {"id": number, "user": {"login": "ordinary-user"}, "body": "other discussion" * 2600}
+        for number in range(13, 85)
+    )
+    flow.service_path.write_text(json.dumps(state))
+    assert flow.service_path.stat().st_size > 2_000_000
+    outputs, _, _ = flow.collect(action)
+    result = flow.guarded_post(action, outputs)
+    assert result.returncode == 0, result.stderr
+    assert flow.service()["writes"] == ["PATCH"] and flow.service()["pages"] == [1]
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+def test_composite_wires_guard_and_upload_to_the_redacted_report(tmp_path, action):
+    flow = ActionHarness(tmp_path)
+    flow.pair()
+    definition = yaml.safe_load((ACTIONS / action / "action.yml").read_text())
+    steps = definition["runs"]["steps"]
+    collection = next(step for step in steps if step.get("id") == "review")
+    guard = collection["env"]["CW_CAN_COMMENT"]
+    assert "inputs.comment == 'true'" in guard and "github.event_name == 'pull_request'" in guard
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in guard
+    assert "dependabot[bot]" in guard and "github.event.pull_request.author_association" in guard
+    upload = next(step for step in steps if step["name"] == "Upload redacted assessment")
+    assert upload["uses"] == "actions/upload-artifact@v4"
+    assert upload["with"]["path"] == "${{ steps.review.outputs.report_path }}"
+    assert upload["with"]["if-no-files-found"] == "error"
+    outputs, _, _ = flow.collect(action, CW_CAN_COMMENT="false")
+    assert flow.guarded_post(action, outputs) is None
 
 
 @pytest.mark.parametrize("action", ADAPTERS)

@@ -3,6 +3,7 @@ import ArchitectureDiagram from "./components/ArchitectureDiagram";
 import CorrectionPanel from "./components/CorrectionPanel";
 import CostTable from "./components/CostTable";
 import { BillingReconciliation } from "./components/BillingReconciliation";
+import { InferencePanel } from "./components/InferencePanel";
 import SummaryBar from "./components/SummaryBar";
 import ValidationPanel from "./components/ValidationPanel";
 import CompliancePanel from "./components/CompliancePanel";
@@ -1015,6 +1016,7 @@ function App() {
                 )
               ) : panelPlaceholder("the cost breakdown")}
               <BillingReconciliation apiBase={API_BASE} />
+              <InferencePanel apiBase={API_BASE} />
             </section>
           )}
 

@@ -54,3 +54,20 @@ cloudwright --json inference-cost workload.json \
 ```
 
 Set `peak_multiplier` and `peak_in_flight` under `workload` when evaluating a burst. Supply the per-replica concurrency limit on the operating point or with `--max-in-flight` for the local MLPerf result. Billed hours determine the GPU charge. Busy fraction, retries, peak multiplier and replica count affect modeled capacity. Multi-replica capacity assumes linear scaling across identical replicas. The report keeps raw p99 and early-stopping p99 distinct. Hosted latency stays unknown when you supply only a GPU measurement. A price crossing is feasible only when the supplied data covers the requested limits and the quoted GPU capacity supports the load.
+
+## Run the prepared scenarios
+
+```sh
+cloudwright --json inference-cost examples/inference/synthetic.json
+cloudwright --json inference-cost examples/inference/h200-reference.json \
+  --mlperf-result packages/core/tests/fixtures/inference/h200-server.json \
+  --measurement-source 'MLPerf v6.1 H200 Llama 3.1-8B Server' --max-in-flight 500
+```
+
+The [synthetic comparison](../examples/inference/synthetic.json) uses a 700-hour period at $0.60 per GPU hour. The [H200 reference](../examples/inference/h200-reference.json) models 25 successes per second with the December 14, 2026 rate snapshots. It costs USD 1,009.152 hosted and USD 3,861.70 for the quoted GPU. The independent GPU measurement supports about 57.63 attempts per second at its observed operating point. The price crossing at about 95.67 successes per second exceeds modeled capacity. Hosted latency is unknown in this case.
+
+The quote sources are [DeepInfra](https://deepinfra.com/meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo) and [Runpod](https://www.runpod.io/pricing). The [MLPerf v6.1 H200 Server result](https://github.com/mlcommons/inference_results_v6.1/blob/6623c6c8bac460c46a8768ac261bc0889c9c7f13/closed/Naeem%20Khoshnevis/results/H200/llama3.1-8b/Server/performance/result_summary.json) is included with the [upstream license](../packages/core/tests/fixtures/inference/mlcommons-LICENSE.txt).
+
+The HTTP API accepts `POST /api/cost/inference` with a `comparison` object matching the workload file and an optional `measurement` object with `summary`, `source`, and `max_in_flight_per_replica`. Send this same object as the `request` argument to the `compare_inference_costs` MCP tool in the `cost` group.
+
+In the canvas, open Cost and use Inference costs to select the workload file and, when applicable, the MLPerf result. Open Workload assumptions and GPU operating point to see the load and measured percentiles separately. The downloadable JSON keeps the exact arithmetic and input dates.

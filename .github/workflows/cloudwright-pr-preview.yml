@@ -1,13 +1,11 @@
 name: Cloudwright PR Preview
 
-# Runs on PRs that touch infrastructure-shaped files. Posts an idempotent
-# comment summarizing architecture diff, monthly cost delta, and compliance
-# changes against the base branch.
+# Runs a read-only preview on PRs that touch infrastructure-shaped files.
+# The job summary records changes against the base branch.
 #
 # Setup:
 #   1. Copy this file into your repo at .github/workflows/cloudwright-pr-preview.yml
-#   2. Set ANTHROPIC_API_KEY (or OPENAI_API_KEY) as a repository secret
-#   3. Adjust `spec-path` and `compliance` to match your repo layout
+#   2. Adjust `spec-path` and `compliance` to match your repo layout
 #
 # Customizing the trigger paths: cost/validate only run when the spec file
 # itself changes. Add or remove globs in `paths` below to fit your project.
@@ -26,7 +24,7 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
+  pull-requests: read
 
 jobs:
   preview:
@@ -35,13 +33,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0  # full history so the action can read base spec
+          persist-credentials: false
 
-      - name: Cloudwright PR comment
+      - name: Cloudwright PR preview
+        id: preview
         uses: ./.github/actions/cloudwright-pr-comment
         with:
           spec-path: cloudwright.yaml
           compliance: soc2
+          comment: 'false'
           # workload-profile: medium
+
+      - name: Write preview summary
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          REPORT: ${{ steps.preview.outputs.comment-body }}
+        run: cat -- "$REPORT" >> "$GITHUB_STEP_SUMMARY"

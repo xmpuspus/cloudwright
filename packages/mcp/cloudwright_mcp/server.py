@@ -44,7 +44,7 @@ def create_server(tools: set[str] | None = None) -> FastMCP:
     Args:
         tools: Set of group names to register. None = all groups.
                Valid groups: design, cost, validate, analyze, export, session,
-               review, compliance, plan, migration.
+               review, compliance, plan, migration, history.
     """
     mcp = FastMCP("cloudwright", instructions="Architecture and migration intelligence for cloud engineers")
 

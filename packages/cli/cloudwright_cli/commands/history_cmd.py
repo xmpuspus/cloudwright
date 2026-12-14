@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -12,7 +13,7 @@ import typer
 from cloudwright.history import HistoryArchive, HistoryEvent, ProjectHistory
 
 from cloudwright_cli.decorators import cloudwright_command
-from cloudwright_cli.output import emit_success, is_json_mode, validate_output_path
+from cloudwright_cli.output import emit_error, emit_success, is_json_mode, should_stream, validate_output_path
 
 history_app = typer.Typer(help="Read, record and restore local project history.", no_args_is_help=True)
 
@@ -69,6 +70,30 @@ def show(ctx: typer.Context, digest: str) -> None:
     if record.event.kind == "review":
         result["status"] = store.review_status(digest)
     _report(ctx, result)
+
+
+@history_app.command("timeline")
+@cloudwright_command()
+def timeline(ctx: typer.Context, scope: Annotated[str | None, typer.Option(help="Filter by project scope.")] = None):
+    """Browse the local history timeline in an interactive terminal."""
+    if is_json_mode(ctx) or should_stream(ctx) or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        emit_error(
+            ctx, ValueError("The timeline requires an interactive terminal."), code="terminal_required", exit_code=2
+        )
+    try:
+        from cloudwright_cli.terminal_history import HistoryApp
+    except ModuleNotFoundError as exc:
+        if exc.name != "textual":
+            raise
+        emit_error(
+            ctx,
+            RuntimeError("The terminal interface is not installed."),
+            code="tui_unavailable",
+            action="Install cloudwright-ai-cli[tui] and try again.",
+            exit_code=2,
+        )
+        return
+    HistoryApp(_store(ctx, read_only=True), scope=scope).run()
 
 
 @history_app.command("design")

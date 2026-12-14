@@ -15,7 +15,7 @@ def mcp_serve(
             "-t",
             help=(
                 "Comma-separated tool groups: design,cost,validate,analyze,export,session,"
-                "review,compliance,plan,migration"
+                "review,compliance,plan,migration,history"
             ),
         ),
     ] = None,

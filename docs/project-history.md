@@ -15,6 +15,8 @@ cloudwright --json history --project payments --database .cloudwright/history.sq
 cloudwright history --project payments --database .cloudwright/history.sqlite design "$REVIEW_DIGEST"
 ```
 
+With the CLI's `tui` extra installed, run `cloudwright history --project payments timeline` to browse the same records in a terminal. Use `--scope` after `timeline` to limit the list.
+
 A review reports `matching-inputs` if the active inputs match and its timestamp follows the latest active input event. An intervening approval, policy, price, inventory or restore event keeps earlier reviews `historical`. Record a new review after replaying an earlier design. Withheld inputs produce `incomplete` evidence.
 
 ## Read the same records in the canvas, API and MCP

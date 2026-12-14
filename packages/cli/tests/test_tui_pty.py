@@ -258,3 +258,51 @@ def test_focus_reconciliation_is_visible_from_the_terminal_cost_view(width):
         terminal.record(f"{width}-columns-billing-reconciliation")
     finally:
         terminal.close()
+
+
+@pytest.mark.parametrize(("width", "reference"), [(80, False), (120, True)])
+def test_inference_cost_and_crossing_in_a_real_terminal(width, reference):
+    root = EXAMPLES.parents[1]
+    fixtures = root / "examples/inference"
+    quote = fixtures / ("h200-reference.json" if reference else "synthetic.json")
+    args = [str(EXAMPLES / "base.yaml"), "--inference-workload", str(quote), "--no-color"]
+    if reference:
+        args.extend(
+            [
+                "--inference-mlperf",
+                str(root / "packages/core/tests/fixtures/inference/h200-server.json"),
+                "--inference-source",
+                "MLPerf v6.1 H200 Llama 3.1-8B Server",
+                "--inference-max-in-flight",
+                "500",
+            ]
+        )
+    terminal = TerminalRun(args, width)
+    try:
+        terminal.expect("Saved")
+        label = "Inference price crossing: over limit" if reference else "Inference price crossing: within limits"
+        terminal.expect(label, after=terminal.send(b"3"))
+        terminal.expect("Search rows", after=terminal.send(b"/"))
+        terminal.expect(label, after=terminal.send(b"inference price crossing"))
+        terminal.send(b"\r")
+        if reference:
+            terminal.expect("Theoretical crossing: 95.67 successes/s")
+            terminal.expect("Feasible crossing: Unavailable")
+            terminal.expect("Crossing above GPU capacity.")
+        else:
+            terminal.expect("Feasible crossing: 100,000 successes")
+        terminal.expect(label, after=terminal.send(b"\x1b"))
+        if reference:
+            terminal.send(b"\x1b")
+            terminal.expect("Search rows", after=terminal.send(b"/"))
+            terminal.expect("Inference GPU operating point", after=terminal.send(b"inference gpu operating point"))
+            terminal.send(b"\r")
+            terminal.expect("Measured requests/s: 57.63")
+            terminal.expect("Raw latency:")
+        else:
+            terminal.expect("Feasible crossing: 100,000 successes", after=terminal.send(b"\r"))
+        terminal.send(b"q")
+        assert terminal.wait_for_exit() == 0
+        terminal.record(f"{width}-columns-inference-cost")
+    finally:
+        terminal.close()

@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-from cloudwright.inference_cost import InferenceComparison, InferenceRequest, MLPerfMeasurement
+from cloudwright.inference_cost import InferenceComparison, InferenceCosts, InferenceRequest, MLPerfMeasurement
 from rich.console import Console
 from rich.table import Table
 
@@ -24,6 +24,28 @@ def _read_object(path: Path) -> dict:
     return value
 
 
+def load_inference_files(
+    workload: Path,
+    mlperf_result: Path | None,
+    measurement_source: str | None,
+    max_in_flight: int | None,
+) -> InferenceCosts:
+    source = InferenceComparison.model_validate(_read_object(workload))
+    measurement = None
+    if mlperf_result:
+        if not measurement_source:
+            raise ValueError("Provide --measurement-source with --mlperf-result")
+        measurement = MLPerfMeasurement(
+            summary=_read_object(mlperf_result),
+            source=measurement_source,
+            max_in_flight_per_replica=max_in_flight,
+        )
+    elif measurement_source or max_in_flight is not None:
+        raise ValueError("Provide --mlperf-result with its measurement options")
+
+    return InferenceRequest(comparison=source, measurement=measurement).evaluate()
+
+
 def inference_cost(
     ctx: typer.Context,
     workload: Annotated[Path, typer.Argument(help="JSON workload and dated hosted/GPU rates")],
@@ -38,20 +60,7 @@ def inference_cost(
     ] = None,
 ) -> None:
     """Compare hosted and GPU inference pricing without running a benchmark."""
-    source = InferenceComparison.model_validate(_read_object(workload))
-    measurement = None
-    if mlperf_result:
-        if not measurement_source:
-            raise ValueError("Provide --measurement-source with --mlperf-result")
-        measurement = MLPerfMeasurement(
-            summary=_read_object(mlperf_result),
-            source=measurement_source,
-            max_in_flight_per_replica=max_in_flight,
-        )
-    elif measurement_source or max_in_flight is not None:
-        raise ValueError("Provide --mlperf-result with its measurement options")
-
-    report = InferenceRequest(comparison=source, measurement=measurement).evaluate()
+    report = load_inference_files(workload, mlperf_result, measurement_source, max_in_flight)
     if is_json_mode(ctx):
         emit_success(ctx, {"inference": report.model_dump(mode="json")})
         return
@@ -64,15 +73,15 @@ def inference_cost(
     table.add_row(
         hosted.source,
         str(hosted.as_of),
-        _amount(report.hosted_total),
-        _amount(report.hosted_cost_per_1000_successes),
+        _amount(report.hosted_total, digits=4),
+        _amount(report.hosted_cost_per_1000_successes, digits=4),
         report.hosted_feasibility.status.replace("_", " "),
     )
     table.add_row(
         gpu.source,
         str(gpu.as_of),
-        _amount(report.gpu_total),
-        _amount(report.gpu_cost_per_1000_successes),
+        _amount(report.gpu_total, digits=4),
+        _amount(report.gpu_cost_per_1000_successes, digits=4),
         report.gpu_feasibility.status.replace("_", " "),
     )
     display.print(table)
@@ -87,6 +96,16 @@ def inference_cost(
     feasible = report.feasible_crossing_successes
     crossing_text = "unavailable" if feasible is None else f"{_amount(feasible)} successes in the workload period"
     display.print(f"Feasible crossing: {crossing_text}")
+    crossing_state = report.crossing_feasibility.status.replace("_", " ")
+    display.print(f"Crossing feasibility: {crossing_state}.")
+    workload_values = report.inputs.workload
+    display.print(
+        f"Workload: {workload_values.period_hours} hours. Tokens per attempt: "
+        f"{workload_values.input_tokens_per_attempt} input and {workload_values.output_tokens_per_attempt} output. "
+        f"Cached input fraction: {workload_values.cached_input_fraction}. "
+        f"Attempts per success: {workload_values.attempts_per_success}. "
+        f"Peak multiplier: {workload_values.peak_multiplier}."
+    )
     if gpu.operating_point:
         point = gpu.operating_point
         display.print(
@@ -94,7 +113,16 @@ def inference_cost(
             f"Latency method: {point.percentile_method}.",
             markup=False,
         )
+        for label, observations in (("Operating-point latency", point.latency), ("Raw latency", point.raw_latency)):
+            if observations is not None:
+                measured = [
+                    f"{metric.removesuffix('_ms').upper().replace('_', ' ')} {value:,.2f} ms"
+                    for metric, value in observations.model_dump().items()
+                    if value is not None
+                ]
+                if measured:
+                    display.print(f"{label}: {', '.join(measured)}.", markup=False)
 
 
-def _amount(value: Decimal | None) -> str:
-    return "unavailable" if value is None else f"{value:,.2f}"
+def _amount(value: Decimal | None, *, digits: int = 2) -> str:
+    return "unavailable" if value is None else f"{value:,.{digits}f}"

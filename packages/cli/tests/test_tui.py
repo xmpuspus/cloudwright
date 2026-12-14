@@ -9,6 +9,7 @@ import pytest
 from cloudwright import ArchSpec
 from cloudwright.calm_review import CalmReviewInputs
 from cloudwright.change_review import ChangeReviewOptions
+from cloudwright_cli.commands.inference_cmd import load_inference_files
 from cloudwright_cli.commands.reconcile_cost import reconcile_files
 from cloudwright_cli.main import app
 from cloudwright_cli.terminal_review import ConfirmDiscard, SaveAs, TerminalReview
@@ -252,3 +253,39 @@ async def test_billing_frames_show_exact_focus_and_cost_context(designs, width):
         rows = terminal.query_one("#review-rows", OptionList)
         assert terminal.focused is rows
         assert rows.get_option_at_index(rows.highlighted).id == "billing:unmatched"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("width", "reference"), [(80, False), (120, True)])
+async def test_inference_terminal_artifacts_preserve_report_values(designs, width, reference):
+    base, current = designs
+    root = EXAMPLES.parents[1]
+    benchmark = root / "packages/core/tests/fixtures/inference/h200-server.json"
+    quote = root / "examples/inference" / ("h200-reference.json" if reference else "synthetic.json")
+    report = load_inference_files(quote, benchmark if reference else None, "MLPerf H200" if reference else None, None)
+    terminal = TerminalReview(
+        current,
+        base,
+        ChangeReviewOptions(compliance=["soc2"]),
+        current_path=EXAMPLES / "head-saved.yaml",
+        baseline_path=EXAMPLES / "base.yaml",
+        inference=report,
+    )
+    async with terminal.run_test(size=(width, 28)) as pilot:
+        await _wait_for_report(pilot, terminal)
+        await pilot.press("3", "slash")
+        search = terminal.query_one("#review-search", Input)
+        search.value = "inference price crossing"
+        await pilot.press("enter")
+        assert terminal.inspected == "inference:crossing"
+        rendered = str(terminal.query_one("#review-detail", Static).render())
+        if reference:
+            assert "95.67 successes/s" in rendered
+            assert "Crossing above GPU capacity." in rendered
+        else:
+            assert "Feasible crossing: 100,000 successes" in rendered
+        _record(terminal, f"{width}-columns-inference-crossing.svg")
+        await pilot.press("escape")
+        rows = terminal.query_one("#review-rows", OptionList)
+        assert terminal.focused is rows
+        assert rows.get_option_at_index(rows.highlighted).id == "inference:crossing"

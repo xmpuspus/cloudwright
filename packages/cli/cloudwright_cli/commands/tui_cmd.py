@@ -11,6 +11,7 @@ from cloudwright.calm_review import CalmReviewInputs
 from cloudwright.change_review import ChangeReviewOptions
 from cloudwright.reconciliation import ReconciliationInputError
 
+from cloudwright_cli.commands.inference_cmd import load_inference_files
 from cloudwright_cli.commands.reconcile_cost import reconcile_files
 from cloudwright_cli.output import emit_error, is_json_mode, should_stream
 
@@ -43,6 +44,12 @@ def tui(
     billing_map: Annotated[Path | None, typer.Option(help="Scoped billing reconciliation manifest")] = None,
     billing_actual: Annotated[
         list[Path] | None, typer.Option("--billing-actual", help="Local AWS FOCUS CSV. Repeat for disjoint files.")
+    ] = None,
+    inference_workload: Annotated[Path | None, typer.Option(help="JSON inference workload and dated rates")] = None,
+    inference_mlperf: Annotated[Path | None, typer.Option(help="Local MLPerf Server measurement JSON")] = None,
+    inference_source: Annotated[str | None, typer.Option(help="Label or URL of the MLPerf measurement")] = None,
+    inference_max_in_flight: Annotated[
+        int | None, typer.Option(min=1, help="Assumed concurrent requests per measured GPU")
     ] = None,
 ) -> None:
     """Review and edit an architecture in an interactive terminal."""
@@ -84,6 +91,21 @@ def tui(
             emit_error(ctx, exc, code="reconciliation_input", exit_code=2)
             return
 
+    inference = None
+    if any(
+        option is not None
+        for option in (inference_workload, inference_mlperf, inference_source, inference_max_in_flight)
+    ):
+        try:
+            if inference_workload is None:
+                raise ValueError("Provide --inference-workload with its measurement options.")
+            inference = load_inference_files(
+                inference_workload, inference_mlperf, inference_source, inference_max_in_flight
+            )
+        except (OSError, ValueError) as exc:
+            emit_error(ctx, exc, code="inference_input", exit_code=2)
+            return
+
     try:
         from cloudwright_cli.terminal_review import TerminalReview
     except ModuleNotFoundError as exc:
@@ -108,6 +130,7 @@ def tui(
         chat_enabled=not (ctx.obj and ctx.obj.get("dry_run")),
         calm_inputs=calm_inputs,
         billing=billing,
+        inference=inference,
     )
     terminal.run()
     if options.requirements and (

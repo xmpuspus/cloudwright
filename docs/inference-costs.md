@@ -2,6 +2,8 @@
 
 `cloudwright inference-cost workload.json` compares dated prices for a common workload. Add `--json` before the command for exact decimal values and the input assumptions used. The comparison reads local files and performs arithmetic offline.
 
+## CLI example
+
 This example models 100,000 successful requests, including 20,000 retries, with half of input tokens served from a free cache. The GPU rate and capacity are synthetic. Save the following as `workload.json`.
 
 ```json
@@ -52,6 +54,21 @@ cloudwright --json inference-cost workload.json \
   --mlperf-result h200-server.json \
   --measurement-source 'MLPerf v6.1 H200 Llama 3.1 8B Server'
 ```
+
+## Inspect inference costs in the terminal
+
+Open an architecture with `--inference-workload`, then press `3` for Cost. Inspect the Inference rows for the two quotes, price crossing, and GPU operating point.
+
+```sh
+cloudwright tui examples/change-review/base.yaml \
+  --inference-workload examples/inference/h200-reference.json \
+  --inference-mlperf packages/core/tests/fixtures/inference/h200-server.json \
+  --inference-source 'MLPerf v6.1 H200 Llama 3.1-8B Server' --inference-max-in-flight 500
+```
+
+Use only `--inference-workload examples/inference/synthetic.json` for the synthetic comparison. The supplied inference workload is independent of the selected architecture's cloud estimate.
+
+## Capacity inputs
 
 Set `peak_multiplier` and `peak_in_flight` under `workload` when evaluating a burst. Supply the per-replica concurrency limit on the operating point or with `--max-in-flight` for the local MLPerf result. Billed hours determine the GPU charge. Busy fraction, retries, peak multiplier and replica count affect modeled capacity. Multi-replica capacity assumes linear scaling across identical replicas. The report keeps raw p99 and early-stopping p99 distinct. Hosted latency stays unknown when you supply only a GPU measurement. A price crossing is feasible only when the supplied data covers the requested limits and the quoted GPU capacity supports the load.
 

@@ -108,6 +108,21 @@ Workload profiles (`small`, `medium`, `large`, `enterprise`) set realistic defau
 
 ---
 
+
+## Review actual billing and inference rates
+
+Use the checkout's public billing fixture to try reconciliation with your installed CLI. Use
+the synthetic inference case to see a feasible crossing under the supplied assumptions.
+
+```bash
+cloudwright reconcile-cost examples/finops-reconciliation/aws-mapping.json \
+  --actual examples/finops-reconciliation/aws-four.csv
+cloudwright inference-cost examples/inference/synthetic.json
+```
+
+Both commands use local inputs. In the canvas, open Cost to load the same files and download the
+reports. [Billing reconciliation](finops-reconciliation.md) · [Inference costs](inference-costs.md)
+
 ## Validate against a compliance framework
 
 ```bash

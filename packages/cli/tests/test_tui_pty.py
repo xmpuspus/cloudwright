@@ -292,3 +292,69 @@ def test_calm_import_view_shows_retained_deployment_relationship():
         terminal.record("calm-import-deployment")
     finally:
         terminal.close()
+
+
+@pytest.mark.parametrize("width", [80, 120])
+def test_focus_reconciliation_is_visible_from_the_terminal_cost_view(width):
+    billing = EXAMPLES.parent / "finops-reconciliation"
+    terminal = TerminalRun(
+        [
+            str(EXAMPLES / "base.yaml"),
+            "--billing-map",
+            str(billing / "aws-mapping.json"),
+            "--billing-actual",
+            str(billing / "aws-four.csv"),
+            "--no-color",
+        ],
+        width,
+    )
+    try:
+        terminal.expect("Saved")
+        terminal.expect("FOCUS total charges: 2.6343 USD", after=terminal.send(b"3"))
+        terminal.expect("FOCUS unmatched charges: -0.9897 USD")
+        terminal.expect("Search rows", after=terminal.send(b"/"))
+        terminal.expect("Effective actual: -1 USD", after=terminal.send(b"focus unmatched charges\r"))
+        terminal.expect("Forecast: 1.25 USD")
+        terminal.expect("Selected FOCUS unmatched charges: -0.9897 USD", after=terminal.send(b"\x1b"))
+        terminal.expect("Effective actual: -1 USD", after=terminal.send(b"\r"))
+        terminal.send(b"q")
+        assert terminal.wait_for_exit() == 0
+        terminal.record(f"{width}-columns-billing-reconciliation")
+    finally:
+        terminal.close()
+
+
+@pytest.mark.parametrize(("width", "reference"), [(80, False), (120, True)])
+def test_inference_cost_and_crossing_in_a_real_terminal(width, reference):
+    root = EXAMPLES.parents[1]
+    fixtures = root / "examples/inference"
+    quote = fixtures / ("h200-reference.json" if reference else "synthetic.json")
+    args = [str(EXAMPLES / "base.yaml"), "--inference-workload", str(quote), "--no-color"]
+    if reference:
+        args.extend(
+            [
+                "--inference-mlperf",
+                str(root / "packages/core/tests/fixtures/inference/h200-server.json"),
+                "--inference-source",
+                "MLPerf v6.1 H200 Llama 3.1-8B Server",
+                "--inference-max-in-flight",
+                "500",
+            ]
+        )
+    terminal = TerminalRun(args, width)
+    try:
+        terminal.expect("Saved")
+        start = terminal.send(b"3")
+        if reference:
+            terminal.expect("Inference hosted: 1,009.152 USD", after=start)
+            terminal.expect("Inference GPU: 3,861.7 USD", after=start)
+            terminal.expect("Inference price crossing: 95.67/s above GPU capacity", after=start)
+        else:
+            terminal.expect("Inference hosted: 420 USD", after=start)
+            terminal.expect("Inference GPU: 420 USD", after=start)
+            terminal.expect("Inference price crossing: 100,000 feasible successes", after=start)
+        terminal.send(b"q")
+        assert terminal.wait_for_exit() == 0
+        terminal.record(f"{width}-columns-inference-cost")
+    finally:
+        terminal.close()

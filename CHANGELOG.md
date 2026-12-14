@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.0]
+
+### Added
+
+- Reconcile local AWS FOCUS extracts with scoped forecasts from the CLI, terminal, canvas, API,
+  or MCP. Reports keep billed and effective charges separate, retain signed credits and show matched
+  and unmatched amounts. A GitHub workflow verifies both public examples and retains redacted receipts.
+- Report benchmark forecast error using comparable mapped actual charges. Include signed variance,
+  absolute error, sample size, coverage and per-component error alongside the separate budget result.
+- Compare dated hosted and GPU rates for the same inference workload from the CLI, terminal, canvas,
+  API, or MCP. Check throughput, concurrency and latency using supplied operating data. Keep a
+  theoretical price crossing separate from a crossing that the supplied capacity can support.
+
+### Changed
+
+- Label architecture quotes and the legacy FOCUS-style forecast CSV as forecasts. The AWS actuals
+  reader rejects current and legacy Cloudwright projections.
+
+### Documentation
+
+- Added the [billing reconciliation](docs/finops-reconciliation.md),
+  [forecast accuracy](docs/forecast-accuracy.md), and [inference costs](docs/inference-costs.md) guides.
+
 ## [1.13.0] - 2026-12-14
 
 ### Added

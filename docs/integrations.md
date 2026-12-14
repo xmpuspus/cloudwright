@@ -76,6 +76,15 @@ message pointing at the live successor instead.
 infrastructure work through cloudwright:
 
 ```
+
+## Offline cost tools
+
+Launch `cloudwright mcp --tools cost` when the client needs architecture forecasts, AWS FOCUS
+reconciliation, or inference cost comparisons. `reconcile_aws_focus` takes the manifest and
+explicit local CSV contents. `compare_inference_costs` takes the worked comparison and optional
+MLPerf measurement. Outputs include their coverage or capacity verdicts.
+[Cost tool reference](mcp-reference.md#cost-4-tools)
+
 ## Cloudwright gate
 
 Before proposing, generating, or applying cloud infrastructure or Terraform, Pulumi, or

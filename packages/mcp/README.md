@@ -36,7 +36,9 @@ Or add to your MCP client configuration:
 ## Available Tools
 
 - **design**: Generate cloud architecture from natural language
-- **cost**: Estimate monthly infrastructure costs
+- **cost**: Forecast architecture charges and compare providers
+- **reconcile_aws_focus**: Match explicitly supplied AWS FOCUS charges to a scoped forecast and return a redacted report
+- **compare_inference_costs**: Compare hosted and GPU rates and assess the supplied capacity and latency limits
 - **validate**: Check compliance against HIPAA, PCI-DSS, SOC 2, FedRAMP, GDPR
 - **export**: Export to Terraform, CloudFormation, Mermaid, D2, C4, SBOM, or import a FINOS CALM architecture with a mapping report and recoverable input
 - **compare**: Compare architectures across cloud providers

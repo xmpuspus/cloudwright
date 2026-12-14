@@ -10,7 +10,10 @@ from cloudwright import ArchSpec
 from cloudwright.calm_review import CalmReviewInputs
 from cloudwright.change_review import ChangeReviewOptions
 from cloudwright.importer.calm import import_calm
+from cloudwright.reconciliation import ReconciliationInputError
 
+from cloudwright_cli.commands.inference_cmd import load_inference_files
+from cloudwright_cli.commands.reconcile_cost import reconcile_files
 from cloudwright_cli.output import emit_error, is_json_mode, should_stream
 
 
@@ -44,6 +47,16 @@ def tui(
     import_calm_file: Annotated[bool, typer.Option("--import-calm", help="Open a FINOS CALM input")] = False,
     mapping: Annotated[Path | None, typer.Option(help="CALM deployment and SKU mapping JSON")] = None,
     schema_map: Annotated[Path | None, typer.Option(help="Local CALM schema URI map")] = None,
+    billing_map: Annotated[Path | None, typer.Option(help="Scoped billing reconciliation manifest")] = None,
+    billing_actual: Annotated[
+        list[Path] | None, typer.Option("--billing-actual", help="Local AWS FOCUS CSV. Repeat for disjoint files.")
+    ] = None,
+    inference_workload: Annotated[Path | None, typer.Option(help="JSON inference workload and dated rates")] = None,
+    inference_mlperf: Annotated[Path | None, typer.Option(help="Local MLPerf Server measurement JSON")] = None,
+    inference_source: Annotated[str | None, typer.Option(help="Label or URL of the MLPerf measurement")] = None,
+    inference_max_in_flight: Annotated[
+        int | None, typer.Option(min=1, help="Assumed concurrent requests per measured GPU")
+    ] = None,
 ) -> None:
     """Review and edit an architecture in an interactive terminal."""
     if is_json_mode(ctx) or should_stream(ctx) or not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -86,6 +99,31 @@ def tui(
             emit_error(ctx, exc, code="invalid_calm_input", exit_code=2)
             return
 
+    billing = None
+    if billing_map is not None or billing_actual:
+        try:
+            if billing_map is None or not billing_actual:
+                raise ReconciliationInputError("Supply both --billing-map and --billing-actual.")
+            billing = reconcile_files(billing_map, billing_actual)
+        except ReconciliationInputError as exc:
+            emit_error(ctx, exc, code="reconciliation_input", exit_code=2)
+            return
+
+    inference = None
+    if any(
+        option is not None
+        for option in (inference_workload, inference_mlperf, inference_source, inference_max_in_flight)
+    ):
+        try:
+            if inference_workload is None:
+                raise ValueError("Provide --inference-workload with its measurement options.")
+            inference = load_inference_files(
+                inference_workload, inference_mlperf, inference_source, inference_max_in_flight
+            )
+        except (OSError, ValueError) as exc:
+            emit_error(ctx, exc, code="inference_input", exit_code=2)
+            return
+
     try:
         from cloudwright_cli.terminal_review import TerminalReview
     except ModuleNotFoundError as exc:
@@ -110,6 +148,8 @@ def tui(
         chat_enabled=not (ctx.obj and ctx.obj.get("dry_run")),
         calm_inputs=calm_inputs,
         calm_import=imported,
+        billing=billing,
+        inference=inference,
     )
     terminal.run()
     if options.requirements and (

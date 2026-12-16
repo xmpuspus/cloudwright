@@ -18,7 +18,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = ROOT / "packages/web/frontend"
 PACKAGES = ("core", "cli", "web", "mcp")
-VERSION = "1.11.0"
+VERSION = "1.12.0"
 ACTION_CASES = (
     "test_actual_composite_steps_create_and_update_once",
     "test_read_only_or_stale_delivery_keeps_summary",

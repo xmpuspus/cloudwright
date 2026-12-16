@@ -267,7 +267,7 @@ def test_missing_head_cannot_pass_selected_enforcement(tmp_path, checks, fail_on
 
 
 @pytest.mark.parametrize("action", ADAPTERS)
-@pytest.mark.parametrize("filename", ["main.tf", "terraform.tfstate.backup"])
+@pytest.mark.parametrize("filename", ["main.tf", "main.tf.json", "terraform.tfstate.backup"])
 def test_terraform_change_is_visible_without_preview_evidence(tmp_path, action, filename):
     flow = ActionHarness(tmp_path)
     base, _ = flow.pair("with-controls", "with-controls")
@@ -375,9 +375,10 @@ def test_discovery_distinguishes_terraform_json_from_architecture_json(tmp_path,
     flow.put("infra/architecture.tf.json", '{"resource": {"aws_s3_bucket": {"store": {}}}}\n')
     head = flow.commit("Update Terraform without editing an architecture")
     outputs, report, body = flow.collect(
-        action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_SPEC="default.yaml", CW_DISCOVER_SPEC="true"
+        action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_SPEC="default.yaml", CW_DISCOVER_SPEC="true", CW_CALM="true"
     )
     assert report["head_spec"] == ("cloudwright.yaml" if legacy_default else "default.yaml")
+    assert report["review"] is not None
     assert report["terraform_changes"] == 1
     assert "Terraform coverage is unavailable" in body
     assert flow.gate(action, outputs).returncode == 0

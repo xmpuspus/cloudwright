@@ -65,7 +65,8 @@ def test_dispatch_assesses_an_uncommitted_generated_spec(tmp_path):
     )
     assert report["scope"] == "single head architecture" and report["head_from_workspace"] is True
     assert f"Workspace commit `{commit}`" in body
-    assert "Head-only validation:" in body and "Head-only monthly estimate:" in body and "Head lint:" in body
+    assert "Head-only validation:" in body and "Head lint:" in body
+    assert "Head-only monthly estimate unavailable" in body and "Head-only priced subtotal:" in body
     assert not flow.git("ls-files", "generated.json")
     assert flow.gate(action, outputs).returncode == 0
 
@@ -195,3 +196,81 @@ def test_trusted_publisher_accepts_a_real_candidate_artifact(tmp_path):
     assert "`.cloudwright/spec.json`" in body
     assert "`web.config.count` updated" in body and "Introduced blockers: 0" in body
     assert report["source_run_id"] == 987 and report["source_run_attempt"] == 2
+
+
+def test_custom_budget_uses_the_paired_workload_profile(tmp_path):
+    flow = ActionHarness(tmp_path, live=True)
+    flow.put("policy.yaml", "rules:\n  - name: cap\n    check: budget_monthly\n    value: 650\n    severity: deny\n")
+    _candidate_pair(flow)
+    proposal = yaml.safe_load((flow.workspace / "spec.yaml").read_text())
+    next(row for row in proposal["components"] if row["id"] == "web")["config"].pop("count")
+    proposal.setdefault("metadata", {})["workload_profile"] = "large"
+    for connection in proposal["connections"]:
+        connection["estimated_monthly_gb"] = 0
+    flow.put("spec.yaml", yaml.safe_dump(proposal))
+    head = flow.commit("Apply the proposal's workload profile")
+    action = "cloudwright"
+    outputs, report, body = flow.collect(
+        action, CW_HEAD_SHA=head, CW_CHECKS="policy", CW_POLICY_FILE="policy.yaml", CW_FAIL_ON="error"
+    )
+    assert report["review"]["cost"]["head"]["monthly_total"] == pytest.approx(855.91)
+    assert "returned 1 denied" in body
+    assert flow.gate(action, outputs).returncode == 1
+
+
+def test_dispatch_uses_tracked_policy_with_a_local_comparison_spec(tmp_path):
+    flow = ActionHarness(tmp_path, live=True)
+    flow.put("policy.yaml", "rules:\n  - name: cap\n    check: budget_monthly\n    value: 1500\n    severity: deny\n")
+    base = yaml.safe_load((FIXTURES / "base.yaml").read_text())
+    proposal = yaml.safe_load((FIXTURES / "head-saved.yaml").read_text())
+    for spec in (base, proposal):
+        for connection in spec["connections"]:
+            connection["estimated_monthly_gb"] = 0
+    flow.put("spec.yaml", yaml.safe_dump(base))
+    flow.commit("Approve the custom policy at the baseline commit")
+    flow.put("spec.yaml", yaml.safe_dump(proposal))
+    flow.commit("Check out the proposal")
+    flow.put("old.yaml", yaml.safe_dump(base))
+    action = "cloudwright"
+    outputs, report, body = flow.collect(
+        action,
+        CW_EVENT="workflow_dispatch",
+        CW_OLD_SPEC="old.yaml",
+        CW_CHECKS="policy",
+        CW_POLICY_FILE="policy.yaml",
+        CW_FAIL_ON="error",
+        CW_CAN_COMMENT="false",
+    )
+    assert report["manual_baseline"] and report["base_sha"] is None
+    assert report["review"]["cost"]["delta_monthly"] == pytest.approx(140.16)
+    assert report["policy"] == {"source": "base", "changed": False, "evaluated": True}
+    assert "returned 0 denied" in body
+    assert flow.gate(action, outputs).returncode == 0
+
+
+@pytest.mark.parametrize("condition", ["complete", "unknown-transfer", "unknown-price"])
+def test_head_only_cost_distinguishes_a_complete_total_and_a_partial_subtotal(tmp_path, condition):
+    flow = ActionHarness(tmp_path, live=True)
+    base = flow.commit("Before any architecture")
+    proposal = yaml.safe_load((FIXTURES / "base.yaml").read_text())
+    if condition == "unknown-price":
+        proposal["components"][0]["service"] = "unknown-cloud-service"
+    if condition == "complete":
+        for connection in proposal["connections"]:
+            connection["estimated_monthly_gb"] = 0
+    flow.put("spec.yaml", yaml.safe_dump(proposal))
+    head = flow.commit("Add an architecture with incomplete price evidence")
+    outputs, report, body = flow.collect(
+        "cloudwright", CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_CHECKS="cost", CW_CAN_COMMENT="false"
+    )
+    assert report["scope"] == "single head architecture"
+    if condition == "complete":
+        assert "Head-only monthly estimate: USD 575.59." in body
+        assert "priced subtotal" not in body
+    else:
+        assert "Head-only monthly estimate unavailable" in body
+        assert "Head-only priced subtotal:" in body
+        assert "Omitted transfer estimates: 3." in body
+        if condition == "unknown-transfer":
+            assert "Head-only priced subtotal: USD 575.59." in body
+    assert flow.gate("cloudwright", outputs).returncode == 0

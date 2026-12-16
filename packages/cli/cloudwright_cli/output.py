@@ -78,10 +78,13 @@ def emit_dry_run(ctx: typer.Context, info: dict) -> None:
             err_console.print(f"  Template: {info['template']}")
         if info.get("model"):
             err_console.print(f"  Model: {info['model']}")
+        elif info.get("stages"):
+            err_console.print("  Model provider: unavailable")
         for stage in info.get("stages", [])[1:]:
-            err_console.print(
-                f"  {stage['name'].capitalize()}: {stage['model']} ({stage['max_tokens']:,} output tokens)"
-            )
+            if stage["model"]:
+                err_console.print(
+                    f"  {stage['name'].capitalize()}: {stage['model']} ({stage['max_tokens']:,} output tokens)"
+                )
         if info.get("estimated_tokens"):
             err_console.print(f"  Estimated input tokens: ~{info['estimated_tokens']:,}")
         if info.get("max_tokens"):

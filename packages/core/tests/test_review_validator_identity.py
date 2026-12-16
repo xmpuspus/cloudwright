@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 from cloudwright.change_review import ChangeReviewOptions, review_change
-from cloudwright.spec import ArchSpec, Component, Constraints
+from cloudwright.spec import ArchSpec, Component, Connection, Constraints
+from cloudwright.validator import Validator
 
 FIXTURE = Path(__file__).parents[3] / "examples/change-review/with-controls.yaml"
 
@@ -147,3 +148,165 @@ def test_hipaa_baa_findings_keep_distinct_component_ids():
         for row in review.findings
         if row.after and row.after.code == "HIPAA:baa_eligible"
     } == {("baseline", "existing", False), ("added", "introduced", True)}
+
+
+@pytest.mark.parametrize(
+    ("kinds", "labels"),
+    [
+        (("sync_request", "async_event"), ("", "")),
+        (("sync_request", "sync_request"), ("API", "Events")),
+    ],
+)
+def test_parallel_connection_policy_distinguishes_links_on_the_same_port(kinds, labels):
+    base = ArchSpec.from_file(FIXTURE)
+    base.connections = [
+        Connection(source="web", target="db", protocol=protocol, port=8080, kind=kind, label=label)
+        for protocol, kind, label in zip(("HTTP", "HTTPS"), kinds, labels, strict=True)
+    ]
+    head = base.model_copy(deep=True)
+    head.connections[0].protocol = "HTTPS"
+    head.connections[1].protocol = "HTTP"
+    head.connections.reverse()
+
+    report = review_change(
+        base, head, ChangeReviewOptions(compliance=["hipaa"], requirements=["no-introduced-blockers"])
+    )
+    rows = [row for row in report.findings if (row.after or row.before).code == "HIPAA:encryption_in_transit"]
+    assert report.decision == "violated"
+    assert {(row.disposition, row.introduced_blocker) for row in rows} == {("resolved", False), ("introduced", True)}
+    assert len({row.id for row in rows}) == 2
+    assert {(row.after or row.before).connection for row in rows} == {("web", "db", 8080)}
+
+
+def test_adding_a_parallel_secure_link_preserves_the_existing_cleartext_finding():
+    base = ArchSpec.from_file(FIXTURE)
+    base.connections = [
+        Connection(source="web", target="db", protocol="HTTP", port=8080, label="API", kind="sync_request")
+    ]
+    head = base.model_copy(deep=True)
+    head.connections.insert(
+        0, Connection(source="web", target="db", protocol="HTTPS", port=8080, label="Events", kind="async_event")
+    )
+    options = ChangeReviewOptions(compliance=["hipaa"], requirements=["no-introduced-blockers"])
+    ordinary = review_change(base, base, options)
+    original = next(
+        row.after for row in ordinary.findings if row.after and row.after.code == "HIPAA:encryption_in_transit"
+    )
+    assert original.connection == ("web", "db", 8080)
+    assert original.rule_id is None
+
+    report = review_change(base, head, options)
+    [result] = [row for row in report.findings if (row.after or row.before).code == "HIPAA:encryption_in_transit"]
+    assert result.disposition == "existing"
+    assert not result.introduced_blocker
+
+
+def test_fedramp_uses_the_allowlist_of_each_deployment_provider():
+    spec = ArchSpec.from_file(FIXTURE)
+    spec.constraints = Constraints(regions=["us-east-1", "us-central1"])
+    spec.components.append(
+        Component(
+            id="worker",
+            provider="gcp",
+            service="compute_engine",
+            label="Worker",
+            config={"zone": "us-central1-a"},
+        )
+    )
+    [result] = Validator().validate(spec, compliance=["fedramp"])
+    check = next(item for item in result.checks if item.name == "authorized_regions")
+    assert check.passed
+
+    head = spec.model_copy(deep=True)
+    head.components[-1].config["zone"] = "europe-west1-a"
+    review = review_change(
+        spec, head, ChangeReviewOptions(compliance=["fedramp"], requirements=["no-introduced-blockers"])
+    )
+    assert {
+        row.after.rule_id
+        for row in review.findings
+        if row.after and row.after.code == "FedRAMP Moderate:authorized_regions" and row.introduced_blocker
+    } == {"FedRAMP Moderate:authorized_regions:europe-west1"}
+
+    wrong_provider = spec.model_copy(deep=True)
+    wrong_provider.components[0].config["region"] = "us-central1"
+    [result] = Validator().validate(wrong_provider, compliance=["fedramp"])
+    check = next(item for item in result.checks if item.name == "authorized_regions")
+    assert not check.passed and check.subjects == ["us-central1"]
+
+
+@pytest.mark.parametrize(
+    ("framework", "region", "test_zone", "control"),
+    [
+        ("gdpr", "europe-west1", "europe-west1-a", "data_residency"),
+        ("fedramp", "us-central1", "us-central1-a", "authorized_regions"),
+    ],
+)
+def test_missing_exported_gcp_zone_cannot_pass_regional_policy(framework, region, test_zone, control):
+    base = ArchSpec(
+        name="Scoped regional design",
+        provider="gcp",
+        region=region,
+        constraints=Constraints(regions=[region]),
+        components=[
+            Component(id="vm", provider="gcp", service="compute_engine", label="VM", config={"zone": test_zone}),
+        ],
+    )
+    [valid] = Validator().validate(base, compliance=[framework])
+    assert next(item for item in valid.checks if item.name == control).passed
+
+    head = base.model_copy(deep=True)
+    head.components[0].config["zone"] = None
+    [unresolved] = Validator().validate(head, compliance=[framework])
+    check = next(item for item in unresolved.checks if item.name == control)
+    assert not check.passed
+    assert check.detail == "Deployment location is unknown for: gcp"
+    review = review_change(
+        base, head, ChangeReviewOptions(compliance=[framework], requirements=["no-introduced-blockers"])
+    )
+    assert review.decision == "violated"
+    assert any(
+        row.introduced_blocker
+        and row.after.code == f"{unresolved.framework}:{control}"
+        and row.after.message == check.detail
+        for row in review.findings
+    )
+
+
+def test_parallel_label_only_rename_keeps_the_existing_policy_finding():
+    base = ArchSpec.from_file(FIXTURE)
+    base.connections = [
+        Connection(source="web", target="db", protocol=protocol, port=8080, kind="sync_request", label=label)
+        for protocol, label in [("HTTP", "API"), ("HTTPS", "Events")]
+    ]
+    head = base.model_copy(deep=True)
+    head.connections[0].label = "API main route"
+    head.connections.reverse()
+
+    options = ChangeReviewOptions(compliance=["hipaa"], requirements=["no-introduced-blockers"])
+    report = review_change(base, head, options)
+    rows = [row for row in report.findings if (row.after or row.before).code == "HIPAA:encryption_in_transit"]
+    assert report.decision == "satisfied"
+    assert [(row.disposition, row.introduced_blocker) for row in rows] == [("existing", False)]
+    [finding] = rows
+    assert finding.after.connection == finding.before.connection == ("web", "db", 8080)
+
+
+def test_duplicate_parallel_labels_preserve_occurrences_without_claiming_identity():
+    base = ArchSpec.from_file(FIXTURE)
+    base.connections = [
+        Connection(source="web", target="db", protocol=protocol, port=8080, kind="sync_request", label="API")
+        for protocol in ("HTTP", "HTTPS")
+    ]
+    head = base.model_copy(deep=True)
+    head.connections[0].protocol = "HTTPS"
+    head.connections[1].protocol = "HTTP"
+    options = ChangeReviewOptions(compliance=["hipaa"], requirements=["no-introduced-blockers"])
+    unchanged = review_change(base, head, options)
+    assert unchanged.introduced_blockers == 0
+
+    head.connections[0].protocol = "HTTP"
+    changed = review_change(base, head, options)
+    rows = [row for row in changed.findings if (row.after or row.before).code == "HIPAA:encryption_in_transit"]
+    assert changed.decision == "violated"
+    assert {(row.disposition, row.introduced_blocker) for row in rows} == {("existing", False), ("introduced", True)}

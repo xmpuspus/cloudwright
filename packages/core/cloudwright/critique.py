@@ -12,12 +12,14 @@ LLM) and is the engine behind two things:
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from cloudwright.linter import lint
 from cloudwright.scorer import Scorer
-from cloudwright.validator import Validator
+from cloudwright.validator import ConnectionReviewScope, Validator, connection_review_scope
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec
@@ -80,9 +82,11 @@ def critique(
     *,
     compliance: list[str] | None = None,
     well_architected: bool = False,
+    connection_scope: ConnectionReviewScope | None = None,
 ) -> CritiqueReport:
     """Run scorer + linter + validator and merge into one severity-ranked report."""
     result = Scorer().score(spec)
+    scope = connection_scope or connection_review_scope(spec)
     findings: list[CritiqueFinding] = []
 
     for w in lint(spec):
@@ -104,20 +108,32 @@ def critique(
     for vr in validation:
         for ch in vr.checks:
             if not ch.passed:
-                subjects = [(subject, None) for subject in ch.subjects]
-                subjects.extend((None, edge) for edge in ch.connection_subjects)
-                for subject, connection in subjects or [(None, None)]:
+                subjects = [(subject, None, None) for subject in ch.subjects]
+                subjects.extend(
+                    (None, edge, qualifier)
+                    for edge, qualifier in zip(ch.connection_subjects, ch.connection_qualifiers, strict=True)
+                )
+                for subject, connection, qualifier in subjects or [(None, None, None)]:
                     region = subject if ch.subject_kind == "region" else None
                     code = f"{vr.framework}:{ch.name}"
+                    rule_id = f"{code}:{region}" if region else None
+                    if connection in scope.parallel and qualifier is not None:
+                        kind, label = qualifier
+                        if scope.stable_labels is not None and (connection, kind, label) not in scope.stable_labels:
+                            label = ""
+                        digest = hashlib.sha256(json.dumps((kind, label)).encode()).hexdigest()
+                        rule_id = f"{code}:parallel:{digest}"
                     findings.append(
                         CritiqueFinding(
                             severity=_norm_severity(ch.severity),
                             source="validator",
                             code=code,
-                            message=f"Unauthorized region: {region}" if region else ch.detail or ch.name,
+                            message=f"Unauthorized region: {region}"
+                            if region and not region.endswith(" (location unknown)")
+                            else ch.detail or ch.name,
                             recommendation=ch.recommendation,
                             component=None if region else subject,
-                            rule_id=f"{code}:{region}" if region else None,
+                            rule_id=rule_id,
                             connection=connection,
                         )
                     )

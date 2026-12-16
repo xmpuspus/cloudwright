@@ -44,6 +44,13 @@ def availability_fraction(value: float) -> float:
     return value / 100 if value > 1 else value
 
 
+def validate_design_pricing(pricing_tier: str, workload_profile: str | None) -> None:
+    if pricing_tier not in PRICING_TIERS:
+        raise ValueError(f"Unsupported pricing tier: {pricing_tier}.")
+    if workload_profile is not None and workload_profile not in VALID_WORKLOAD_PROFILES:
+        raise ValueError(f"Unsupported workload profile: {workload_profile}.")
+
+
 def design_options(
     spec: ArchSpec,
     *,
@@ -180,7 +187,12 @@ def _availability(spec: ArchSpec, constraints: Constraints) -> RequirementResult
             name=name, status="violated", reason="The availability target is outside its valid range."
         )
     if target >= HIGH_AVAILABILITY_TARGET and any(
-        c.service in DATABASE_SERVICES and c.config.get("multi_az") is False for c in spec.components
+        c.service in DATABASE_SERVICES
+        and (
+            c.config.get("multi_az") is False
+            or (c.service == "cloud_sql" and str(c.config.get("availability_type", "")).strip().upper() == "ZONAL")
+        )
+        for c in spec.components
     ):
         return RequirementResult(
             name=name,

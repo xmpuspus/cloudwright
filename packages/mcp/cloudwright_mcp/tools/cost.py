@@ -75,8 +75,8 @@ def register(mcp: FastMCP) -> None:
     ) -> list[dict]:
         """Compare the monthly **cost totals** of an architecture across cloud providers.
 
-        Returns one numeric cost summary per provider (monthly total, per-component
-        breakdown, currency). Use this for cost-focused provider selection.
+        Returns one cost summary per provider. Incomplete prices have an unknown
+        monthly total and retain the known subtotal.
 
         When to use vs `compare_providers`: This tool returns only **cost numbers**.
         `compare_providers` returns full alternative **architectures** (components,
@@ -92,4 +92,4 @@ def register(mcp: FastMCP) -> None:
 
         spec = ArchSpec.model_validate(spec_json)
         comparisons = CostEngine().compare_providers(spec, providers)
-        return [c.model_dump(exclude_none=True) for c in comparisons]
+        return [c.model_dump(exclude_none=True) | {"monthly_total": c.monthly_total} for c in comparisons]

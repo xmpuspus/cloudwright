@@ -14,9 +14,9 @@ from pathlib import Path, PurePosixPath
 from public_report import (
     DEFAULT_MARKER,
     MARKER_RE,
-    money,
     object_or_empty,
     project_calm,
+    project_expense,
     project_plan,
     project_review,
     public_path,
@@ -29,6 +29,7 @@ REPOSITORY = re.compile(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+")
 KNOWN_CHECKS = {"validate", "cost", "score", "analyze", "lint", "diff", "policy"}
 POLICY_REQUIREMENTS = {"no-introduced-blockers", "preview", "calm-pattern"}
 LIMIT = 2_000_000
+DEFAULT_ARCHITECTURE = "cloudwright.yaml"
 
 
 class ReviewError(ValueError):
@@ -85,8 +86,9 @@ def _blob(revision, name):
     return result.stdout
 
 
-def _changed_paths(base, head):
-    result = _git("diff", "--name-status", "-z", "--find-renames", base, head, "--")
+def _changed_paths(base, head, *, pr):
+    options = ("--merge-base",) if pr else ()
+    result = _git("diff", "--name-status", "-z", "--find-renames", *options, base, head, "--")
     if result.returncode or len(result.stdout) > LIMIT:
         raise ReviewError("Git could not provide a bounded base-to-head change list.")
     fields = iter(result.stdout.decode("utf-8", errors="surrogateescape").split("\0")[:-1])
@@ -171,14 +173,21 @@ def _invoke(command, *args, allowed=(0,)):
 
 
 def _evaluate_policy(report, head, policy, workload, fail_on):
-    from cloudwright.cost import CostEngine
-    from cloudwright.policy import PolicyEngine
-    from cloudwright.spec import ArchSpec
-
     try:
+        from cloudwright.cost import CostEngine
+        from cloudwright.design_constraints import design_options
+        from cloudwright.policy import PolicyEngine
+        from cloudwright.spec import ArchSpec
+
         engine = PolicyEngine()
         rules = engine.load_rules(policy)
-        current = CostEngine().price(ArchSpec.from_file(head), workload_profile=workload or None, require_known=True)
+        spec = ArchSpec.from_file(head)
+        pricing = design_options(spec, workload_profile=workload or None)
+        if workload and pricing.workload_profile is None:
+            raise ValueError("Unsupported workload profile.")
+        current = CostEngine().price(
+            spec, pricing_tier=pricing.pricing_tier, workload_profile=pricing.workload_profile, require_known=True
+        )
         estimate = current.cost_estimate
         if estimate is None:
             raise ValueError("No current estimate is available.")
@@ -245,12 +254,26 @@ def _supplemental(report, checks, files, frameworks, workload, fail_on):
     if "cost" in checks and not report["review"]:
         args = ["--workload-profile", workload] if workload else []
         data, _ = _invoke("cost", head, *args)
-        amount = money(object_or_empty(data.get("estimate")).get("monthly_total"))
-        diagnostics.append(
-            f"Head-only monthly estimate: {amount:,.2f}."
-            if amount is not None
-            else "Head-only monthly estimate unavailable."
+        estimate = object_or_empty(data.get("estimate"))
+        coverage = project_expense(estimate)
+        currency = estimate.get("currency")
+        unit = f"{currency} " if isinstance(currency, str) and re.fullmatch(r"[A-Z]{3}", currency) else ""
+        total = coverage["monthly_total"]
+        subtotal = coverage["priced_subtotal"]
+        incomplete = (
+            estimate.get("total_complete") is False or coverage["unpriced_count"] or coverage["omitted_transfers"]
         )
+        if incomplete or total is None:
+            diagnostics.append("Head-only monthly estimate unavailable.")
+            if incomplete:
+                if subtotal is not None:
+                    diagnostics.append(f"Head-only priced subtotal: {unit}{subtotal:,.2f}.")
+                diagnostics.append(
+                    f"Unpriced components: {coverage['unpriced_count']}. "
+                    f"Omitted transfer estimates: {coverage['omitted_transfers']}."
+                )
+        else:
+            diagnostics.append(f"Head-only monthly estimate: {unit}{total:,.2f}.")
     if "score" in checks:
         data, _ = _invoke("score", head)
         grade = object_or_empty(data.get("score")).get("grade")
@@ -283,12 +306,22 @@ def _supplemental(report, checks, files, frameworks, workload, fail_on):
     return worst
 
 
+def _terraform_path(path):
+    return path.lower().endswith((".tf", ".tf.json", ".tfstate", ".tfstate.backup"))
+
+
 def _candidate_architecture(path):
     location = PurePosixPath(path)
-    if location.suffix.lower() not in (".yaml", ".yml", ".json") or path.startswith(".github/"):
+    if (
+        location.suffix.lower() not in (".yaml", ".yml", ".json")
+        or path.startswith(".github/")
+        or _terraform_path(path)
+    ):
         return False
-    return path.startswith("examples/change-review/") or bool(
-        re.search(r"(?:^|[-_.])(?:arch|architecture|spec|archspec)(?:$|[-_.])", location.stem.lower())
+    return (
+        path == DEFAULT_ARCHITECTURE
+        or path.startswith("examples/change-review/")
+        or bool(re.search(r"(?:^|[-_.])(?:arch|architecture|spec|archspec)(?:$|[-_.])", location.stem.lower()))
     )
 
 
@@ -298,39 +331,43 @@ def _inputs(report, scratch, opts):
     if pr and (not SHA.fullmatch(base_input) or not SHA.fullmatch(head_input)):
         raise ReviewError("The PR event did not supply full base and head commit identities.")
     head = _commit(head_input or "HEAD")
+    manual_baseline = opts.get("CW_OLD_SPEC") if not pr else None
     base_ref = base_input or opts.get("CW_BASE_REF")
     if base_ref:
         base = _commit(base_ref)
-    elif not pr and opts.get("CW_OLD_SPEC"):
+    elif manual_baseline and not opts.get("CW_POLICY_FILE"):
         base = None
     else:
-        parent = _git("rev-parse", "--verify", "HEAD~1")
+        parent = _git("rev-parse", "--verify", f"{head}^1")
         if parent.returncode == 0:
-            base = _commit("HEAD~1")
+            base = _commit(f"{head}^1")
         else:
-            current = _git("cat-file", "commit", "HEAD")
+            current = _git("cat-file", "commit", head)
             headers = current.stdout.split(b"\n\n", 1)[0].splitlines()
-            if current.returncode or any(header.startswith(b"parent ") for header in headers):
+            if not manual_baseline and (current.returncode or any(header.startswith(b"parent ") for header in headers)):
                 raise ReviewError(
                     "The baseline revision is unavailable. Check out the repository with its base history."
                 )
             base = None
-    report.update(base_sha=base, head_sha=head)
-    renames, paths = _changed_paths(base, head) if base else ({}, set())
-    report["terraform_changes"] = sum(
-        path.endswith(
-            (".tf", ".tf.json", ".tfstate", ".tfstate.backup", ".tfvars", ".tfvars.json", ".terraform.lock.hcl")
-        )
-        for path in paths
-    )
+    report.update(base_sha=None if manual_baseline else base, head_sha=head)
+    renames, paths = _changed_paths(base, head, pr=pr) if base and not manual_baseline else ({}, set())
+    report["terraform_changes"] = sum(map(_terraform_path, paths))
 
     path = _path(opts.get("CW_SPEC", ""))
     if pr and opts.get("CW_DISCOVER_SPEC") == "true":
-        candidates = sorted({renames.get(item, item) for item in paths if _candidate_architecture(item)})
+        candidates = sorted(
+            {
+                renames.get(item, item)
+                for item in paths
+                if _candidate_architecture(item) and not _terraform_path(renames.get(item, item))
+            }
+        )
         if candidates:
             path = candidates[0]
             report["diagnostics"].append(f"Selected one of {len(candidates)} changed architecture paths.")
         else:
+            if _blob(head, DEFAULT_ARCHITECTURE) is not None:
+                path = DEFAULT_ARCHITECTURE
             report["diagnostics"].append("Used the default architecture because no changed path matched discovery.")
     old_path = next((old for old, new in renames.items() if new == path), path)
     new_path = renames.get(path, path)
@@ -344,11 +381,12 @@ def _inputs(report, scratch, opts):
         if not current.resolve().is_relative_to(workspace):
             raise ReviewError("The generated architecture input must stay inside the workspace.")
         head_blob = _read_local_input(current, missing_ok=True)
-    base_blob = _blob(base, old_path) if base else None
-    if not pr and opts.get("CW_OLD_SPEC"):
-        old_path = opts["CW_OLD_SPEC"]
+    if manual_baseline:
+        old_path = manual_baseline
         base_blob = _read_local_input(Path(old_path))
         report["manual_baseline"] = True
+    else:
+        base_blob = _blob(base, old_path) if base else None
     report["architecture_changed"] = old_path != new_path or base_blob != head_blob
     before = _materialize_spec(scratch, "before", old_path, base_blob)
     after = _materialize_spec(scratch, "after", new_path, head_blob)
@@ -708,13 +746,6 @@ def post():
         still_current = False
         message = "GitHub did not confirm the current PR revisions after delivery."
     if not still_current:
-        if not existing:
-            _discard_owned_create(repo, comment_id, author, body)
-        elif _comment_matches(repo, comment_id, author, body):
-            pending = (
-                f"{marker}\n## Cloudwright architecture review\n\nA review for the current revisions is pending.\n"
-            )
-            _gh_result(_gh(endpoint, "--method", "PATCH", "--input", "-", stdin=json.dumps({"body": pending}).encode()))
         _append(os.environ.get("GITHUB_STEP_SUMMARY"), f"\n{message}\n")
         raise ReviewError(message)
     action = "Updated" if existing else "Created"

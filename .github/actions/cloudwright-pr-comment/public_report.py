@@ -67,7 +67,7 @@ def _hash(value):
     return value if isinstance(value, str) and SAFE_HASH.fullmatch(value) else None
 
 
-def _expense(cost):
+def project_expense(cost):
     estimate = object_or_empty(cost)
     rows = list_or_empty(estimate.get("breakdown"))
     priced = sum(
@@ -222,8 +222,8 @@ def project_review(review: dict) -> dict:
     decision = review.get("decision")
     if isinstance(decision, dict):
         decision = decision.get("verdict", decision.get("status"))
-    base = _expense(cost.get("base"))
-    head = _expense(cost.get("head"))
+    base = project_expense(cost.get("base"))
+    head = project_expense(cost.get("head"))
     currency = object_or_empty(cost.get("head")).get("currency") or object_or_empty(cost.get("base")).get("currency")
     return {
         "fingerprint": _hash(review.get("fingerprint")),

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from cloudwright.spec import ArchSpec, ValidationCheck, ValidationResult
+from collections import Counter
+from dataclasses import dataclass
+
+from cloudwright.spec import ArchSpec, Connection, ValidationCheck, ValidationResult
 
 # Services that qualify for BAA / regulated workloads per provider
 _BAA_ELIGIBLE = {
@@ -247,14 +250,50 @@ def _services(spec: ArchSpec) -> set[str]:
     return {c.service for c in spec.components}
 
 
-def _unencrypted_connections(spec: ArchSpec) -> list[tuple[str, str, int | None]]:
+ConnectionSubject = tuple[str, str, int | None]
+LabelledConnectionSubject = tuple[ConnectionSubject, str, str]
+
+
+@dataclass(frozen=True)
+class ConnectionReviewScope:
+    parallel: frozenset[ConnectionSubject]
+    stable_labels: frozenset[LabelledConnectionSubject] | None = None
+
+
+def _connection_subject(connection: Connection) -> ConnectionSubject:
+    return connection.source, connection.target, connection.port
+
+
+def _parallel_connection_subjects(spec: ArchSpec) -> frozenset[ConnectionSubject]:
+    counts = Counter(_connection_subject(connection) for connection in spec.connections)
+    return frozenset(subject for subject, count in counts.items() if count > 1)
+
+
+def _unique_connection_labels(spec: ArchSpec, parallel: frozenset[ConnectionSubject]) -> set[LabelledConnectionSubject]:
+    counts = Counter(
+        (subject, connection.kind or "sync_request", connection.label)
+        for connection in spec.connections
+        if (subject := _connection_subject(connection)) in parallel and connection.label
+    )
+    return {identity for identity, count in counts.items() if count == 1}
+
+
+def connection_review_scope(head: ArchSpec, base: ArchSpec | None = None) -> ConnectionReviewScope:
+    """Qualify parallel links using only labels that uniquely match across both revisions."""
+    parallel = _parallel_connection_subjects(head)
+    if base is None:
+        return ConnectionReviewScope(parallel)
+    parallel |= _parallel_connection_subjects(base)
+    if not parallel:
+        return ConnectionReviewScope(parallel)
+    stable = frozenset(_unique_connection_labels(base, parallel) & _unique_connection_labels(head, parallel))
+    return ConnectionReviewScope(parallel, stable)
+
+
+def _unencrypted_connections(spec: ArchSpec) -> list[Connection]:
     """Identify each connection using a known cleartext protocol."""
     insecure = {"HTTP", "PLAIN", "FTP"}
-    return [
-        (conn.source, conn.target, conn.port)
-        for conn in spec.connections
-        if (conn.protocol or "").strip().upper() in insecure
-    ]
+    return [conn for conn in spec.connections if (conn.protocol or "").strip().upper() in insecure]
 
 
 def _stores_encrypted(spec: ArchSpec) -> list[str]:
@@ -305,7 +344,8 @@ def _check_hipaa(spec: ArchSpec) -> ValidationResult:
             name="encryption_in_transit",
             category="data_protection",
             passed=not unencrypted_edges,
-            connection_subjects=unencrypted_edges,
+            connection_subjects=[_connection_subject(edge) for edge in unencrypted_edges],
+            connection_qualifiers=[(edge.kind or "sync_request", edge.label) for edge in unencrypted_edges],
             severity="critical",
             detail=(
                 "All connections use encrypted protocols"
@@ -428,7 +468,8 @@ def _check_pci_dss(spec: ArchSpec) -> ValidationResult:
             name="encryption_in_transit",
             category="data_protection",
             passed=not unencrypted_edges,
-            connection_subjects=unencrypted_edges,
+            connection_subjects=[_connection_subject(edge) for edge in unencrypted_edges],
+            connection_qualifiers=[(edge.kind or "sync_request", edge.label) for edge in unencrypted_edges],
             severity="critical",
             detail=("Connections use TLS/HTTPS" if not unencrypted_edges else "Unencrypted connections present"),
             recommendation="Enforce TLS 1.2+ on all service connections.",
@@ -697,12 +738,36 @@ def _check_well_architected(spec: ArchSpec) -> ValidationResult:
     )
 
 
-def _get_regions(spec: ArchSpec) -> list[str]:
-    """Include the deployment region and every region declared in constraints."""
+def _get_locations(spec: ArchSpec) -> set[tuple[str, str | None]]:
+    """Keep the cloud provider and any unresolved location in deployment evidence."""
     from cloudwright.deployment_regions import deployment_locations
 
+    locations = {
+        (provider.lower(), region if region and region.strip() else None)
+        for provider, region in deployment_locations(spec)
+    }
+    actual_regions = {region for _, region in locations}
+    providers = sorted({provider for provider, _ in locations})
     declared = spec.constraints.regions if spec.constraints else []
-    return sorted({*declared, *(region for _, region in deployment_locations(spec) if region is not None)})
+    # A region listed only as a design constraint has no resource provider.
+    # Attribute it to a provider in scope that recognizes it, when one exists.
+    for region in declared:
+        if region not in actual_regions:
+            owner = next(
+                (provider for provider in providers if region in _FEDRAMP_REGIONS.get(provider, ())),
+                spec.provider.lower(),
+            )
+            locations.add((owner, region if region.strip() else None))
+    return locations
+
+
+def _location_issues(unauthorized: set[str], unresolved: set[str], failure: str, success: str) -> str:
+    issues = []
+    if unauthorized:
+        issues.append(f"{failure}: {', '.join(sorted(unauthorized))}")
+    if unresolved:
+        issues.append(f"Deployment location is unknown for: {', '.join(sorted(unresolved))}")
+    return ". ".join(issues) or success
 
 
 def _check_fedramp(spec: ArchSpec) -> ValidationResult:
@@ -730,21 +795,23 @@ def _check_fedramp(spec: ArchSpec) -> ValidationResult:
     # Authorized regions — must be in the FedRAMP allowlist for this provider.
     # NOTE: a startswith("us-") heuristic is incorrect (e.g. us-iso-* and
     # us-west-1 are NOT FedRAMP-authorized). We use explicit allowlists.
-    regions = _get_regions(spec)
-    allowed = _FEDRAMP_REGIONS.get(spec.provider.lower(), set())
-    unauthorized = [r for r in regions if r not in allowed]
+    locations = _get_locations(spec)
+    unresolved = {provider for provider, region in locations if region is None}
+    unauthorized = {
+        region
+        for provider, region in locations
+        if region is not None and region not in _FEDRAMP_REGIONS.get(provider, set())
+    }
     checks.append(
         ValidationCheck(
             name="authorized_regions",
             category="compliance",
-            passed=len(unauthorized) == 0,
-            subjects=sorted(set(unauthorized)),
+            passed=not (unauthorized or unresolved),
+            subjects=sorted(unauthorized | {f"{provider} (location unknown)" for provider in unresolved}),
             subject_kind="region",
             severity="critical",
-            detail=(
-                "All regions are FedRAMP-authorized for this provider"
-                if not unauthorized
-                else f"Unauthorized regions: {', '.join(unauthorized)}"
+            detail=_location_issues(
+                unauthorized, unresolved, "Unauthorized regions", "All deployment regions are FedRAMP-authorized"
             ),
             recommendation=(
                 "Deploy only in FedRAMP-authorized regions for the chosen provider "
@@ -831,7 +898,7 @@ def _check_gdpr(spec: ArchSpec) -> ValidationResult:
     checks = []
 
     # Data residency — regions must be EU (across all providers)
-    regions = _get_regions(spec)
+    locations = _get_locations(spec)
     _eu_prefixes = (
         "eu-",
         "europe-",
@@ -844,16 +911,21 @@ def _check_gdpr(spec: ArchSpec) -> ValidationResult:
         "switzerlandnorth",
         "norwayeast",
     )
-    non_eu = [r for r in regions if not any(r.startswith(p) for p in _eu_prefixes)]
+    unresolved = {provider for provider, region in locations if region is None}
+    non_eu = {
+        region
+        for provider, region in locations
+        if region is not None and not (region.startswith(_eu_prefixes) or (provider == "gcp" and region == "EU"))
+    }
     checks.append(
         ValidationCheck(
             name="data_residency",
             category="data_protection",
-            passed=len(non_eu) == 0,
-            subjects=non_eu,
+            passed=not (non_eu or unresolved),
+            subjects=sorted(non_eu | {f"{provider} (location unknown)" for provider in unresolved}),
             subject_kind="region",
             severity="critical",
-            detail=("All regions are within the EU" if not non_eu else f"Non-EU regions detected: {', '.join(non_eu)}"),
+            detail=_location_issues(non_eu, unresolved, "Non-EU regions detected", "All regions are within the EU"),
             recommendation="Deploy all components in EU regions (eu-west-1, eu-central-1, etc.).",
         )
     )
@@ -883,7 +955,8 @@ def _check_gdpr(spec: ArchSpec) -> ValidationResult:
             name="encryption_in_transit",
             category="data_protection",
             passed=not unencrypted_edges,
-            connection_subjects=unencrypted_edges,
+            connection_subjects=[_connection_subject(edge) for edge in unencrypted_edges],
+            connection_qualifiers=[(edge.kind or "sync_request", edge.label) for edge in unencrypted_edges],
             severity="critical",
             detail=(
                 "All connections use encrypted protocols"

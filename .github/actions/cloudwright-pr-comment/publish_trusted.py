@@ -333,11 +333,13 @@ def render(report, repository, run_id, pair):
             )
             lines.append(f"- `{identifier(check.get('name'))}`: `{check_status}`")
     label = ("completed", "required check failed", "execution failed")[outcome]
+    attempt = report.get("source_run_attempt")
+    attempt_label = f" · attempt {positive_id(attempt)}" if attempt is not None else ""
     lines.extend(
         (
             "",
             f"Review outcome: **{label}**.",
-            f"[Candidate assessment](https://github.com/{repository}/actions/runs/{run_id})",
+            f"[Candidate assessment](https://github.com/{repository}/actions/runs/{run_id}){attempt_label}",
             "",
         )
     )

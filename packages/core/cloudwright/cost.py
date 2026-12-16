@@ -370,6 +370,7 @@ class CostEngine:
         workload_profile: str | None = None,
         *,
         require_known: bool = False,
+        _unmapped: frozenset[str] = frozenset(),
     ) -> CostEstimate:
         """Price every component in an ArchSpec and return a full breakdown.
 
@@ -389,6 +390,9 @@ class CostEngine:
         rmult = _region_multiplier(region)
 
         for comp in spec.components:
+            if comp.id in _unmapped:
+                unpriced_components.append(comp.id)
+                continue
             effective = _apply_profile(comp, workload_profile) if workload_profile else comp
             component_region = region
             if (effective.provider or spec.provider) == "gcp":
@@ -419,7 +423,9 @@ class CostEngine:
             )
 
         component_total = round(sum(c.monthly for c in breakdown), 2)
-        data_transfer, omitted, defaulted = self._estimate_data_transfer(spec, workload_profile=workload_profile)
+        data_transfer, omitted, defaulted = self._estimate_data_transfer(
+            spec, workload_profile=workload_profile, _unmapped=_unmapped
+        )
         total = round(component_total + data_transfer, 2)
 
         # Aggregate confidence: "high" only when every billed line item is catalog-backed
@@ -496,6 +502,7 @@ class CostEngine:
 
             mapped_components: list[Component] = []
             differences: list[str] = []
+            unmapped = set()
 
             for comp in spec.components:
                 equiv_service = get_equivalent(comp.service, comp.provider, target_provider)
@@ -515,6 +522,8 @@ class CostEngine:
                 else:
                     mapped_components.append(comp.model_copy(update={"provider": target_provider}))
                     differences.append(f"No direct equivalent for {comp.service}")
+                    if require_known and self.registry.get(target_provider, comp.service) is None:
+                        unmapped.add(comp.id)
 
             alt_spec = spec.model_copy(
                 update={
@@ -523,7 +532,11 @@ class CostEngine:
                 }
             )
             alt_estimate = self.estimate(
-                alt_spec, pricing_tier=pricing_tier, workload_profile=workload_profile, require_known=require_known
+                alt_spec,
+                pricing_tier=pricing_tier,
+                workload_profile=workload_profile,
+                require_known=require_known,
+                _unmapped=frozenset(unmapped),
             )
             complete = not (alt_estimate.unpriced_components or alt_estimate.omitted_transfer_connections)
 
@@ -687,7 +700,7 @@ class CostEngine:
         return round(base, 2), confidence, is_estimated
 
     def _estimate_data_transfer(
-        self, spec: ArchSpec, workload_profile: str | None = None
+        self, spec: ArchSpec, workload_profile: str | None = None, *, _unmapped: frozenset[str] = frozenset()
     ) -> tuple[float, list[int], list[int]]:
         """Estimate monthly data transfer (egress) costs from connections."""
         total = 0.0
@@ -698,6 +711,9 @@ class CostEngine:
         defaulted = []
         for index, conn in enumerate(spec.connections):
             gb = conn.estimated_monthly_gb
+            if gb != 0 and (conn.source in _unmapped or conn.target in _unmapped):
+                omitted.append(index)
+                continue
             if gb is None:
                 if not profile_default_gb:
                     omitted.append(index)

@@ -44,6 +44,14 @@ REPORT = {
 }
 
 
+def test_comment_body_identifies_the_exact_run_attempt():
+    first = publisher.render({**REPORT, "source_run_attempt": 1}, REPO, RUN, PAIR)
+    next_run = publisher.render({**REPORT, "source_run_attempt": 2}, REPO, RUN, PAIR)
+    assert first != next_run
+    assert f"/actions/runs/{RUN}) · attempt 1" in first
+    assert f"/actions/runs/{RUN}) · attempt 2" in next_run
+
+
 def archive(text, *, name="review.json", mode=stat.S_IFREG):
     output = io.BytesIO()
     entry = zipfile.ZipInfo(name)

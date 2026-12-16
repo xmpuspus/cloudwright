@@ -124,6 +124,16 @@ class TestPricesAsOfReflectsCatalogRefresh:
 
 
 class TestAlternativeCarriesConfidence:
+    def test_strict_comparison_leaves_an_unmapped_service_unpriced(self):
+        source = ArchSpec(
+            name="DNS service",
+            components=[Component(id="dns", service="route53", provider="aws", label="DNS")],
+        )
+        engine = CostEngine()
+        [alternative] = engine.compare_providers(source, ["databricks"], require_known=True)
+        assert alternative.spec.cost_estimate.unpriced_components == ["dns"]
+        assert alternative.monthly_total is None and alternative.priced_subtotal == 0
+
     def test_partial_alternative_keeps_the_subtotal_and_drops_the_old_quote(self):
         from cloudwright.spec import CostEstimate
 

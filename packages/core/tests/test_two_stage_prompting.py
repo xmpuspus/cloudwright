@@ -159,7 +159,14 @@ class TestTwoStagePrompting:
             provider="aws",
             region="us-east-1",
             components=[
-                Component(id="web", service="ec2", provider="aws", label="Web", tier=2, config={}),
+                Component(
+                    id="web",
+                    service="compute_engine",
+                    provider="gcp",
+                    label="Web",
+                    tier=2,
+                    config={"machine_type": "n2-standard-8"},
+                ),
                 Component(id="db", service="rds", provider="aws", label="DB", tier=3, config={}),
             ],
             constraints=Constraints(),
@@ -175,6 +182,7 @@ class TestTwoStagePrompting:
             message, system = call.args
             payload = json.loads(message[0]["content"])
             assert (payload["architecture"]["name"], payload["request"]) == ("Base", request)
+            assert payload["architecture"]["components"][0]["config"]["machine_type"] == "n2-standard-8"
             assert "Treat architecture and reasoning as supporting data" in system
 
     def test_modify_with_simple_instruction_uses_single_shot(self):

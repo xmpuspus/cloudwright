@@ -25,15 +25,15 @@ def register(mcp: FastMCP) -> None:
             ),
         ],
         provider: Annotated[
-            str,
+            str | None,
             Field(
                 description=(
                     "Target cloud provider for the generated architecture. "
-                    "Values: 'aws', 'gcp', 'azure', 'databricks'. Default 'aws'."
+                    "Values: 'aws', 'gcp', 'azure', 'databricks'. If omitted, infer the provider for a new design."
                 ),
                 examples=["aws", "gcp", "azure", "databricks"],
             ),
-        ] = "aws",
+        ] = None,
         region: Annotated[
             str | None,
             Field(
@@ -87,12 +87,19 @@ def register(mcp: FastMCP) -> None:
         """
         from cloudwright.architect import Architect
         from cloudwright.cost import CostEngine
-        from cloudwright.designer import _default_region, _normalize_provider
+        from cloudwright.designer import Architect as Designer
+        from cloudwright.designer import _default_region, _normalize_provider, design_provider_default
+        from cloudwright.prompts import DESIGN_SYSTEM
         from cloudwright.spec import Constraints
 
         provider = _normalize_provider(provider)
-        region = region if region is not None else _default_region(provider)
-        constraints = Constraints(regions=[region], budget_monthly=budget_monthly, compliance=compliance or [])
+        if provider is None and Designer._select_system_prompt(description) == DESIGN_SYSTEM:
+            provider = design_provider_default(description)
+        if region is None and provider is not None:
+            region = _default_region(provider)
+        constraints = Constraints(
+            regions=[region] if region else [], budget_monthly=budget_monthly, compliance=compliance or []
+        )
         spec = Architect().design(description, constraints=constraints, provider=provider)
         if spec.cost_estimate is None and "requirements" not in spec.metadata:
             spec = spec.model_copy(update={"cost_estimate": CostEngine().estimate(spec)})

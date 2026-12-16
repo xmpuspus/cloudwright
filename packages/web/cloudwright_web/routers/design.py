@@ -210,8 +210,10 @@ async def modify_stream(req: ModifyRequest, request: Request):
 
         yield sse_event("costing", message="Estimating cost...")
         try:
-            cost_estimate = await asyncio.to_thread(_singletons.get_cost_engine().estimate, updated)
-            updated = updated.model_copy(update={"cost_estimate": cost_estimate})
+            cost_estimate = updated.cost_estimate
+            if cost_estimate is None and "requirements" not in updated.metadata:
+                cost_estimate = await asyncio.to_thread(_singletons.get_cost_engine().estimate, updated)
+                updated = updated.model_copy(update={"cost_estimate": cost_estimate})
             yield sse_event("costed", cost_estimate=cost_estimate.model_dump() if cost_estimate else None)
         except Exception:
             log.warning("Cost estimation failed in modify stream", exc_info=True)

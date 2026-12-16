@@ -398,14 +398,30 @@ def _omitted_edges(spec: ArchSpec, price: ReviewPrice) -> Counter | None:
     return exposure
 
 
+def _saved_pricing_inputs(spec: ArchSpec) -> tuple[object, object]:
+    estimate = spec.cost_estimate
+    if estimate is not None and estimate.pricing_tier is not None:
+        return estimate.pricing_tier, estimate.workload_profile
+    previous = spec.metadata.get("design_pricing")
+    if isinstance(previous, dict):
+        return previous.get("pricing_tier"), previous.get("workload_profile")
+    return None, None
+
+
 def _paired_cost(
-    base_spec: ArchSpec | None, head_spec: ArchSpec, base: ReviewPrice | None, head: ReviewPrice
+    base_spec: ArchSpec | None, head_spec: ArchSpec, base: ReviewPrice | None, head: ReviewPrice, *, saved: bool
 ) -> ReviewCosts:
     delta = None
     if base_spec and base and base.monthly_total is not None and head.monthly_total is not None:
         base_coverage = _omitted_edges(base_spec, base)
         head_coverage = _omitted_edges(head_spec, head)
-        if base.currency == head.currency and base_coverage is not None and base_coverage == head_coverage:
+        same_assumptions = not saved or _saved_pricing_inputs(base_spec) == _saved_pricing_inputs(head_spec)
+        if (
+            same_assumptions
+            and base.currency == head.currency
+            and base_coverage is not None
+            and base_coverage == head_coverage
+        ):
             delta = round(head.monthly_total - base.monthly_total, 2)
     return ReviewCosts(base=base, head=head, delta_monthly=delta)
 
@@ -543,7 +559,7 @@ def review_change(
     )
     introduced = sum(row.introduced_blocker for row in findings) if base else None
     policy_digest = _digest(options.model_dump(include={"compliance", "well_architected", "requirements"}))
-    costs = _paired_cost(base, head, base_cost, head_cost)
+    costs = _paired_cost(base, head, base_cost, head_cost, saved=options.saved)
     return ChangeReview(
         generated_at=datetime.now(UTC),
         fingerprint=_digest(

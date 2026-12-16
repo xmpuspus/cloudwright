@@ -884,7 +884,11 @@ def _check_gdpr(spec: ArchSpec) -> ValidationResult:
         "norwayeast",
     )
     unresolved = {provider for provider, region in locations if region is None}
-    non_eu = {region for _, region in locations if region is not None and not region.startswith(_eu_prefixes)}
+    non_eu = {
+        region
+        for provider, region in locations
+        if region is not None and not (region.startswith(_eu_prefixes) or (provider == "gcp" and region == "EU"))
+    }
     checks.append(
         ValidationCheck(
             name="data_residency",

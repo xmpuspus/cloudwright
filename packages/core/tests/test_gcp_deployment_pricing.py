@@ -12,6 +12,51 @@ from cloudwright.spec import ArchSpec, Component, Constraints
 from cloudwright.validator import Validator
 
 
+def test_export_treats_instance_sku_as_a_literal_string():
+    spec = ArchSpec(
+        name="Quoted input",
+        provider="gcp",
+        region="us-central1",
+        components=[
+            Component(
+                id="vm",
+                label="VM",
+                provider="gcp",
+                service="compute_engine",
+                config={"instance_type": "family-${label}-%{literal}"},
+            )
+        ],
+    )
+    assert 'machine_type = "family-$${label}-%%{literal}"' in render(spec)
+
+
+def test_azure_region_evidence_matches_the_resource_group():
+    spec = ArchSpec(
+        name="Azure regional design",
+        provider="azure",
+        region="westeurope",
+        constraints=Constraints(regions=["westeurope"]),
+        components=[Component(id="account", label="Account", provider="azure", service="storage")],
+    )
+    assert 'location = "West Europe"' in render(spec)
+    [result] = Validator().validate(spec, compliance=["gdpr"])
+    assert next(check.passed for check in result.checks if check.name == "data_residency")
+
+
+def test_gdpr_recognizes_the_bigquery_eu_location():
+    spec = ArchSpec(
+        name="EU warehouse",
+        provider="gcp",
+        region="europe-west1",
+        components=[
+            Component(id="warehouse", label="Warehouse", provider="gcp", service="bigquery", config={"location": "EU"})
+        ],
+    )
+    assert 'location   = "EU"' in render(spec)
+    [result] = Validator().validate(spec, compliance=["gdpr"])
+    assert next(check.passed for check in result.checks if check.name == "data_residency")
+
+
 @pytest.mark.parametrize(
     ("service", "config", "field", "exported_location", "approved"),
     [

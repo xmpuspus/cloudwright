@@ -458,6 +458,8 @@ class CostEngine:
             breakdown=breakdown,
             data_transfer_monthly=data_transfer,
             currency="USD",
+            pricing_tier=pricing_tier,
+            workload_profile=workload_profile,
             as_of=refresh_date or today,
             prices_as_of=refresh_date,
             estimated_on=today,

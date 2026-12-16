@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from cloudwright.deployment_regions import gcp_provider_region
+from cloudwright.catalog.store import REGION_MAP
+from cloudwright.deployment_regions import azure_resource_group_region, gcp_provider_region
 from cloudwright.exporter.terraform import aws, azure, databricks, gcp
 from cloudwright.exporter.terraform.common import _REQUIRED_PROVIDERS, _hcl_quote
 
@@ -144,9 +145,10 @@ def render(spec: "ArchSpec") -> str:
         parts.append("")
 
     if "azure" in providers:
+        _, location = REGION_MAP["azure"][azure_resource_group_region(spec)]
         parts.append('resource "azurerm_resource_group" "main" {')
         parts.append('  name     = "rg-cloudwright"')
-        parts.append('  location = "East US"')
+        parts.append(f"  location = {_hcl_quote(location)}")
         parts.append("}")
         parts.append("")
         parts.append('resource "azurerm_virtual_network" "main" {')

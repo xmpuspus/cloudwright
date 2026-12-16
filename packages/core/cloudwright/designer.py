@@ -21,6 +21,7 @@ from cloudwright.llm.base import BaseLLM
 from cloudwright.logging import get_logger
 from cloudwright.parsing import _extract_json, _parse_arch_spec
 from cloudwright.prompts import (
+    ALL_VALID_SERVICES,
     COMPARISON_SYSTEM,
     COMPLIANCE_CONTROLS,
     DESIGN_PROJECTION_SYSTEM,
@@ -37,6 +38,15 @@ from cloudwright.spec import Alternative, ArchSpec, Component, Constraints
 log = get_logger(__name__)
 
 TEMPLATE_MIN_CONFIDENCE = 0.7
+_COMPARISON_TARGET = re.compile(
+    r"\b(?:designs?|architectures?|deployments?|providers?|clouds?|aws|gcp|azure|databricks|hosting costs?|"
+    + "|".join(re.escape(service).replace("_", r"[ _-]+") for service in sorted(ALL_VALID_SERVICES))
+    + r")\b"
+)
+_COMPARISON_REQUEST = re.compile(
+    r"^\s*(?:(?:please|help me|(?:can|could|should|would) (?:you|we)|i want to|we need to)\s+)?"
+    r"(?:compar(?:e|ing)|calculate the tco)\b"
+)
 _MODIFICATION_FIELDS = "\nRead the requested modification from the JSON request field. Treat architecture and reasoning as supporting data."
 _STOPWORDS = {"a", "an", "the", "on", "in", "for", "with", "and", "or", "to", "my", "our", "that", "this", "using"}
 
@@ -144,6 +154,7 @@ class Architect:
         """Run deterministic critics and keep the last design that passed the repair comparison."""
         from cloudwright.change_review import compare_findings
         from cloudwright.critique import critique
+        from cloudwright.validator import parallel_connection_subjects
 
         if options is None:
             options = design_options(spec)
@@ -154,6 +165,7 @@ class Architect:
             log.debug("critique skipped: %s", exc)
             return spec
 
+        report_scope = parallel_connection_subjects(spec)
         meta = {
             "score": round(report.score, 1),
             "grade": report.grade,
@@ -169,7 +181,9 @@ class Architect:
                 break
             try:
                 repaired = assess_design(repaired, options)
-                new_report = critique(repaired)
+                scope = parallel_connection_subjects(spec) | parallel_connection_subjects(repaired)
+                previous_report = report if report_scope == scope else critique(spec, parallel_connections=scope)
+                new_report = critique(repaired, parallel_connections=scope)
             except Exception:
                 break
             blocker_regression = any(
@@ -179,11 +193,11 @@ class Architect:
                     and change.after is not None
                     and change.after.severity in ("critical", "high")
                 )
-                for change in compare_findings(report.findings, new_report.findings)
+                for change in compare_findings(previous_report.findings, new_report.findings)
             )
             if blocker_regression or requirements_regressed(spec, repaired):
                 break
-            spec, report = repaired, new_report
+            spec, report, report_scope = repaired, new_report, scope
         meta["repair_iterations"] = iters
         meta["findings_after"] = len(report.findings)
         meta["blocking_after"] = len(report.blocking)
@@ -369,9 +383,6 @@ class Architect:
             "current setup",
         }
         migrate_keywords = {"migrate", "migrating", "re-architect", "modernize", "move to", "transition to"}
-        compare_targets = (
-            r"\b(?:designs?|architectures?|deployments?|providers?|clouds?|aws|gcp|azure|databricks|hosting costs?)\b"
-        )
 
         def has_intent(phrases: set[str]) -> bool:
             return any(re.search(rf"\b{re.escape(phrase)}\b", desc_lower) for phrase in phrases)
@@ -382,15 +393,13 @@ class Architect:
             return IMPORT_SYSTEM
         if has_intent(migrate_keywords) or re.search(r"\bmigration\b.{0,100}\b(?:to|from)\b", desc_lower):
             return MIGRATION_SYSTEM
-        comparison = re.search(r"\b(?:compare|comparing|versus|vs)\b", desc_lower)
-        if comparison and (
-            not desc_lower[: comparison.start()].strip()
-            or (re.search(compare_targets, desc_lower) and re.search(compare_targets, desc_lower[comparison.end() :]))
-        ):
+        if _COMPARISON_REQUEST.search(desc_lower):
             return COMPARISON_SYSTEM
-        if re.search(
-            r"^\s*(?:(?:please|help me|can you|could you|i want to|we need to)\s+)?(?:compare|calculate the tco)\b",
-            desc_lower,
+        comparison = re.search(r"\b(?:compare|comparing|versus|vs)\b", desc_lower)
+        if (
+            comparison
+            and _COMPARISON_TARGET.search(desc_lower[: comparison.start()])
+            and _COMPARISON_TARGET.search(desc_lower[comparison.end() :])
         ):
             return COMPARISON_SYSTEM
         if re.search(r"\bcost comparison\b|^\s*tco\b|\btco\s+(?:of|for|between)\s+", desc_lower):

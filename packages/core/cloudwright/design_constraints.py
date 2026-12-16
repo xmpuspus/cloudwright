@@ -178,7 +178,12 @@ def _availability(spec: ArchSpec, constraints: Constraints) -> RequirementResult
             name=name, status="violated", reason="The availability target is outside its valid range."
         )
     if target >= HIGH_AVAILABILITY_TARGET and any(
-        c.service in DATABASE_SERVICES and c.config.get("multi_az") is False for c in spec.components
+        c.service in DATABASE_SERVICES
+        and (
+            c.config.get("multi_az") is False
+            or (c.service == "cloud_sql" and str(c.config.get("availability_type", "")).strip().upper() == "ZONAL")
+        )
+        for c in spec.components
     ):
         return RequirementResult(
             name=name,

@@ -300,6 +300,48 @@ def test_reports_supported_action_counts_in_a_partial_plan():
     assert "- Planned actions: 1 create, 1 update, 1 delete, 2 replace, 0 read, 1 move." in body
 
 
+def test_terraform_only_artifact_renders_coverage_without_a_paired_review():
+    report = {**REPORT, "review": None, "terraform_changes": 1, "terraform_plan": PLAN}
+    checked = publisher.unpack_review(*archive(json.dumps(report)))
+    body = publisher.render(checked, REPO, RUN, PAIR)
+    assert "Candidate-reported Terraform plan coverage: `complete`. Preview check: `passed`." in body
+    assert "Independent saved-plan verification unavailable." in body
+    assert "Planned actions: 1 create, 1 update, 1 delete, 2 replace, 0 read, 1 move." in body
+
+
+def test_terraform_evidence_alone_marks_the_paired_verdict_as_candidate_reported():
+    review = {**REPORT["review"], "decision": "satisfied"}
+    report = {**REPORT, "review": review, "terraform_plan": PLAN}
+    body = publisher.render(report, REPO, RUN, PAIR)
+    assert "- Candidate policy verdict: `satisfied`" in body
+
+
+def test_invalid_plan_preserves_the_producer_version_if_the_head_matches():
+    plan = {
+        "status": "invalid",
+        "preview_status": "failed",
+        "source_revision": PAIR[1],
+        "digest": PLAN["digest"],
+        "revision_status": "matched",
+        "producer_version": PLAN["producer_version"],
+    }
+    body = publisher.render({**REPORT, "terraform_plan": plan}, REPO, RUN, PAIR)
+    assert "Candidate-reported Terraform plan coverage: `invalid`. Preview check: `failed`." in body
+    assert "- Terraform producer version: `1.9.8`." in body
+
+
+def test_invalid_plan_without_a_digest_cannot_publish_its_unverified_source():
+    plan = {
+        "status": "invalid",
+        "preview_status": "failed",
+        "source_revision": PAIR[0],
+        "revision_status": "unverified",
+    }
+    body = publisher.render({**REPORT, "terraform_plan": plan}, REPO, RUN, PAIR)
+    assert "Candidate-reported Terraform plan coverage: `invalid`. Preview check: `failed`." in body
+    assert "Terraform plan source:" not in body
+
+
 def test_passing_calm_publishes_pinned_digests_and_version():
     body = publisher.render({**REPORT, "calm": PASSING_CALM}, REPO, RUN, PAIR)
     assert "Candidate-reported CALM schema: `passed`. Pattern result: `passed`" in body

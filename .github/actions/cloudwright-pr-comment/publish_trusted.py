@@ -264,6 +264,7 @@ def _plan_lines(plan, changed_count, head):
     if status == "missing":
         lines.append("- Terraform plan evidence unavailable.")
     version, source, digest = (plan.get(key) for key in ("producer_version", "source_revision", "digest"))
+    revision_status = plan.get("revision_status", "unverified")
     counts = plan.get("counts")
     if version is not None:
         require(
@@ -272,10 +273,10 @@ def _plan_lines(plan, changed_count, head):
         lines.append(f"- Terraform producer version: `{version}`.")
     if source is not None:
         require(isinstance(source, str) and GIT_OBJECT.fullmatch(source), "Unexpected Terraform source revision.")
-        lines.append(f"- Terraform plan source: `{source}`.")
+        if revision_status in ("matched", "mismatch"):
+            lines.append(f"- Terraform plan source: `{source}`.")
     if digest is not None:
         lines.append(f"- Terraform plan digest: `{_digest(digest)}`.")
-    revision_status = plan.get("revision_status", "unverified")
     matched_head = source == head and digest is not None and revision_status == "matched"
     sizes = plan.get("examined_resources"), plan.get("unsupported_actions")
     if status in ("complete", "partial"):

@@ -12,7 +12,12 @@ from typing import TYPE_CHECKING
 from cloudwright.deployment_regions import gcp_resource_location
 from cloudwright.exporter.comments import line_comment
 from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote
-from cloudwright.providers.gcp import compute_machine_type
+from cloudwright.providers.gcp import (
+    cloud_sql_availability,
+    cloud_sql_recovery_setting,
+    cloud_sql_tier,
+    compute_machine_type,
+)
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -66,23 +71,14 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
     elif svc == "cloud_sql":
         db_version = cfg.get("database_version", "POSTGRES_15")
-        tier = cfg.get("tier", cfg.get("instance_class", "db-f1-micro"))
+        tier = cloud_sql_tier(cfg)
         settings = [f"    tier = {_hcl_quote(tier)}"]
-        availability = cfg.get("availability_type")
+        availability = cloud_sql_availability(cfg)
         if availability is not None:
-            availability = str(availability).strip().upper()
-            if availability not in {"ZONAL", "REGIONAL"}:
-                raise ValueError("Cloud SQL availability_type must be ZONAL or REGIONAL.")
             settings.append(f"    availability_type = {_hcl_quote(availability)}")
-            if availability == "REGIONAL":
-                recovery = (
-                    "binary_log_enabled"
-                    if str(db_version).upper().startswith("MYSQL")
-                    else "point_in_time_recovery_enabled"
-                )
-                settings.extend(
-                    ["    backup_configuration {", "      enabled = true", f"      {recovery} = true", "    }"]
-                )
+        if availability == "REGIONAL":
+            recovery = cloud_sql_recovery_setting(db_version)
+            settings.extend(["    backup_configuration {", "      enabled = true", f"      {recovery} = true", "    }"])
         lines += [
             f'resource "google_sql_database_instance" "{c.id}" {{',
             f"  name             = {_hcl_quote(safe_id)}",

@@ -559,6 +559,26 @@ test("the YAML panel cannot download another file while the current YAML is unav
   }
 });
 
+test("reject unsupported and oversized imports before replacing the open architecture", async ({ page }) => {
+  await openExample(page);
+  const file = page.getByLabel("Current architecture file");
+  let imports = 0;
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/spec/open") imports += 1;
+  });
+  await file.setInputFiles({
+    name: "readme.txt", mimeType: "text/plain", buffer: Buffer.from("Architecture notes"),
+  });
+  await expect(page.getByText("Choose a .yaml, .yml or .json architecture file.", { exact: true })).toBeVisible();
+  await file.setInputFiles({
+    name: "large.yaml", mimeType: "application/yaml", buffer: Buffer.alloc(256 * 1024 + 1, 32),
+  });
+  await expect(page.getByText("Architecture files must be at most 256 KiB.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "diagram" }).getByText("Web Servers", { exact: true })).toBeVisible();
+  await expect(page.locator(".summary")).toContainText("Subtotal $576/mo");
+  expect(imports).toBe(0);
+});
+
 test("model readiness can recover after a failed probe without reporting a missing key", async ({ page }) => {
   let attempts = 0;
   await page.route("**/api/health/catalog", async (route) => {
@@ -574,9 +594,31 @@ test("model readiness can recover after a failed probe without reporting a missi
   await expect(composer).toBeDisabled();
   await page.getByRole("button", { name: "Retry model check" }).click();
   await expect(composer).toBeEnabled();
-  await page.getByRole("button", { name: "Open example", exact: true }).click();
-  await page.getByRole("tab", { name: "modify", exact: true }).click();
-  await expect(page.getByRole("tabpanel", { name: "modify" }).getByRole("textbox")).toBeEnabled();
+  await expect(page.getByText("Model availability is unknown.", { exact: true })).toHaveCount(0);
+  let finishExample!: () => void;
+  const pendingExample = new Promise<void>((resolve) => { finishExample = resolve; });
+  await page.route("**/api/spec/example", async (route) => {
+    await pendingExample;
+    await route.continue();
+  });
+  const open = page.getByRole("button", { name: "Open example", exact: true });
+  const diagram = page.getByRole("tabpanel", { name: "diagram", exact: true });
+  try {
+    await open.click();
+    await expect(open).toBeDisabled();
+    await expect(diagram.getByText("Web Servers", { exact: true })).toHaveCount(0);
+    finishExample();
+    await expect(diagram.getByText("Web Servers", { exact: true })).toBeVisible();
+    await expect(open).toBeEnabled();
+    await expect(page.getByRole("tab", { name: "diagram", exact: true })).toBeFocused();
+  } finally {
+    finishExample();
+  }
+  const modify = page.getByRole("tab", { name: "modify", exact: true });
+  await modify.click();
+  await expect(modify).toHaveAttribute("aria-selected", "true");
+  const form = page.getByRole("tabpanel", { name: "modify", exact: true });
+  await expect(form.getByRole("textbox", { name: "Modification instruction", exact: true })).toBeEnabled();
   expect(attempts).toBe(2);
 });
 

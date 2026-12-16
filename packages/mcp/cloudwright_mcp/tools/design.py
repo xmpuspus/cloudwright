@@ -185,9 +185,9 @@ def register(mcp: FastMCP) -> None:
 
         Behavior: Uses the local service mappings and pricing catalog. Does not deploy.
         """
-        from cloudwright.architect import Architect
+        from cloudwright.cost import CostEngine
         from cloudwright.spec import ArchSpec
 
         spec = ArchSpec.model_validate(spec_json)
-        alternatives = Architect(defer_provider=True).compare(spec, providers)
+        alternatives = CostEngine().compare_providers(spec, providers, require_known=True)
         return [a.model_dump(exclude_none=True) | {"monthly_total": a.monthly_total} for a in alternatives]

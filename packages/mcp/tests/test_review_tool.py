@@ -29,6 +29,17 @@ def test_provider_comparison_preserves_an_explicitly_unknown_total(register_tool
         assert result["total_complete"] is False and result["priced_subtotal"] > 0
 
 
+def test_mcp_provider_comparison_leaves_an_unmapped_service_unpriced(register_tools):
+    from cloudwright_mcp.tools import cost, design
+
+    spec = ArchSpec(name="DNS", components=[Component(id="dns", service="route53", provider="aws", label="DNS")])
+    for module, name in ((cost, "compare_provider_costs"), (design, "compare_providers")):
+        [result] = register_tools(module)[name](spec_json=spec.model_dump(), providers=["databricks"])
+        assert result["monthly_total"] is None
+        assert result["priced_subtotal"] == 0
+        assert result["spec"]["cost_estimate"]["unpriced_components"] == ["dns"]
+
+
 class TestReviewArchitecture:
     def test_valid_spec_returns_expected_shape(self, register_tools):
         import cloudwright_mcp.tools.review as mod

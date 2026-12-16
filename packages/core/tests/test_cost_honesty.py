@@ -124,6 +124,11 @@ class TestPricesAsOfReflectsCatalogRefresh:
 
 
 class TestAlternativeCarriesConfidence:
+    def test_an_estimate_records_both_pricing_selectors(self):
+        estimate = CostEngine().estimate(_ec2_spec(), pricing_tier="reserved_1yr", workload_profile="large")
+        assert estimate.pricing_tier == "reserved_1yr"
+        assert estimate.workload_profile == "large"
+
     def test_strict_comparison_leaves_an_unmapped_service_unpriced(self):
         source = ArchSpec(
             name="DNS service",

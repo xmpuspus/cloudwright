@@ -434,6 +434,17 @@ class Architect:
 
         self.last_usage = {}
         current = {"architecture": json.loads(_slim_for_modify(spec)), "request": instruction}
+        stored_pricing = spec.metadata.get("design_pricing")
+        pricing = stored_pricing if isinstance(stored_pricing, dict) else {}
+        tier = pricing.get("pricing_tier")
+        provider = pricing.get("provider")
+        profile = pricing.get("workload_profile")
+        options = design_options(
+            spec,
+            provider=provider if isinstance(provider, str) else None,
+            pricing_tier=tier if isinstance(tier, str) and tier in PRICING_TIERS else "on_demand",
+            workload_profile=profile if isinstance(profile, str) else None,
+        )
 
         # Simple modifications (e.g. "rename db to mydb") still go through the
         # fast single-shot path — two-stage adds latency we don't need for trivial
@@ -442,9 +453,9 @@ class Architect:
         # boundaries and connection kinds explicitly.
         simple = _is_simple_modification(instruction)
         if self.two_stage and not simple:
-            updated = self._modify_two_stage(spec, current)
+            updated = self._modify_two_stage(spec, current, workload_profile=options.workload_profile)
         else:
-            updated = self._modify_single_shot(spec, current, simple=simple)
+            updated = self._modify_single_shot(spec, current, simple=simple, workload_profile=options.workload_profile)
 
         original_ids = {c.id for c in spec.components}
         updated_ids = {c.id for c in updated.components}
@@ -460,24 +471,15 @@ class Architect:
                 updated = updated.model_copy(update={"components": restored})
                 log.warning("Restored %d dropped components: %s", len(dropped), dropped)
 
-        pricing = spec.metadata.get("design_pricing")
-        if isinstance(pricing, dict):
-            tier = pricing.get("pricing_tier")
-            selected = tier if isinstance(tier, str) and tier in PRICING_TIERS else "on_demand"
-            provider = pricing.get("provider")
-            profile = pricing.get("workload_profile")
-            options = design_options(
-                spec,
-                provider=provider if isinstance(provider, str) else None,
-                pricing_tier=selected,
-                workload_profile=profile if isinstance(profile, str) else None,
-            )
+        if isinstance(stored_pricing, dict):
             return assess_design(updated, options)
         if spec.cost_estimate and not updated.cost_estimate:
             updated = updated.model_copy(update={"cost_estimate": spec.cost_estimate})
         return updated
 
-    def _modify_single_shot(self, spec: ArchSpec, current: dict[str, object], *, simple: bool) -> ArchSpec:
+    def _modify_single_shot(
+        self, spec: ArchSpec, current: dict[str, object], *, simple: bool, workload_profile: str | None = None
+    ) -> ArchSpec:
         messages = [{"role": "user", "content": json.dumps(current)}]
         system = MODIFY_SYSTEM + _MODIFICATION_FIELDS
         max_tokens = 10000
@@ -500,9 +502,11 @@ class Architect:
             text, usage = self.llm.generate(messages, system, max_tokens=max_tokens)
             data = _extract_json(text)
         self.last_usage = self._enrich_usage(usage, start)
-        return _parse_arch_spec(data, spec.constraints)
+        return _parse_arch_spec(data, spec.constraints, workload_profile=workload_profile)
 
-    def _modify_two_stage(self, spec: ArchSpec, current: dict[str, object]) -> ArchSpec:
+    def _modify_two_stage(
+        self, spec: ArchSpec, current: dict[str, object], *, workload_profile: str | None = None
+    ) -> ArchSpec:
         # Stage 1: free-text reasoning about the modification.
         stage1_messages = [{"role": "user", "content": json.dumps(current)}]
         stage1_start = time.perf_counter()
@@ -532,7 +536,7 @@ class Architect:
         stage2_enriched = self._enrich_usage(stage2_usage, stage2_start)
 
         self.last_usage = self._merge_two_stage_usage(stage1_enriched, stage2_enriched, reasoning)
-        return _parse_arch_spec(data, spec.constraints)
+        return _parse_arch_spec(data, spec.constraints, workload_profile=workload_profile)
 
     def compare(self, spec: ArchSpec, providers: list[str]) -> list[Alternative]:
         from cloudwright.cost import CostEngine

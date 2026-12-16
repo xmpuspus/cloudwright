@@ -69,7 +69,9 @@ def cost(
         from cloudwright.design_constraints import PRICING_TIERS
 
         saved_pricing = spec.metadata.get("design_pricing")
-        saved_tier = saved_pricing.get("pricing_tier") if isinstance(saved_pricing, dict) else None
+        saved_tier = spec.cost_estimate.pricing_tier
+        if saved_tier is None and isinstance(saved_pricing, dict):
+            saved_tier = saved_pricing.get("pricing_tier")
         if saved_tier in PRICING_TIERS:
             tier = saved_tier
     else:

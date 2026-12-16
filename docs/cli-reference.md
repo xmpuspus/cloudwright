@@ -290,7 +290,7 @@ cloudwright export spec.yaml --format sbom -o sbom.json
 
 For a Terraform export, Cloudwright runs `init -backend=false`, then `validate` to check configuration and provider schemas. Validation needs no cloud credentials and does not check remote state or provider APIs. Initialization can need network access to fetch providers or modules. [Terraform validation reference](https://developer.hashicorp.com/terraform/cli/commands/validate)
 
-The Terraform target uses OpenTofu or Terraform on PATH and attempts a plan by default. Pulumi targets run `pulumi preview`. A plan or preview can require credentials. Check `plan_ran` in JSON output to see whether it completed. The CLI can report `DEPLOYABLE` after validation alone. Deploying requires a separate apply or Pulumi update.
+The Terraform target uses OpenTofu or Terraform on PATH and attempts a plan by default. Pulumi targets run `pulumi preview`. A plan or preview can require credentials. The CLI reports validation and preview separately. Check `plan_ran` in JSON output to see whether preview completed. Deploying requires a separate apply or Pulumi update.
 
 ```bash
 cloudwright plan <spec.yaml> [options]

@@ -148,3 +148,27 @@ def test_modify_stream_emits_modified_and_done(client):
     assert "modifying" in stages
     assert "modified" in stages
     assert "done" in stages
+
+
+@pytest.mark.parametrize("has_quote", [False, True])
+def test_modify_stream_preserves_the_design_assessment(client, has_quote):
+    updated = _sample_spec()
+    updated.metadata = {"requirements": [{"name": "budget", "status": "unknown"}]}
+    updated.cost_estimate = _sample_cost() if has_quote else None
+    architect = MagicMock(last_usage={})
+    architect.modify.return_value = updated
+    with (
+        patch("cloudwright_web.singletons.get_architect", return_value=architect),
+        patch("cloudwright_web.singletons.get_cost_engine") as price_engine,
+    ):
+        response = client.post(
+            "/api/modify/stream", json={"spec": _sample_spec().model_dump(), "instruction": "Rename it"}
+        )
+    assert response.status_code == 200
+    stages = {
+        event["stage"]: event
+        for event in (json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:"))
+    }
+    assert stages["costed"]["cost_estimate"] == (updated.cost_estimate.model_dump() if has_quote else None)
+    assert stages["done"]["spec"]["metadata"]["requirements"] == updated.metadata["requirements"]
+    price_engine.assert_not_called()

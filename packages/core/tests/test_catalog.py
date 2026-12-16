@@ -103,3 +103,19 @@ def test_strict_compute_lookup_does_not_use_another_providers_price(tmp_path, mo
     config = {"instance_type": "test-instance"}
     assert catalog.get_service_pricing_with_match("ec2", "aws", config, require_known_sku=True) == (None, False)
     assert catalog.get_service_pricing_with_match("ec2", "aws", config) == (730.0, False)
+
+
+def test_cloud_sql_catalog_uses_the_terraform_tier_when_an_old_instance_class_is_present(tmp_path):
+    from cloudwright.catalog import Catalog
+
+    catalog = Catalog(tmp_path / "cloud-sql.db")
+    with catalog._connect() as db:
+        db.executemany(
+            "INSERT INTO managed_services (id, provider_id, service, tier_name, price_per_hour) VALUES (?, ?, ?, ?, ?)",
+            [
+                ("old", "gcp", "cloud_sql", "db-f1-micro", 0.1),
+                ("current", "gcp", "cloud_sql", "db-custom-4-16384", 1.0),
+            ],
+        )
+    config = {"instance_class": "db-f1-micro", "tier": "db-custom-4-16384", "storage_gb": 0}
+    assert catalog.get_service_pricing_with_match("cloud_sql", "gcp", config, require_known_sku=True) == (730.0, False)

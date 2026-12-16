@@ -23,6 +23,7 @@ from cloudwright.critique import CritiqueFinding, CritiqueReport, critique
 from cloudwright.design_constraints import design_options
 from cloudwright.spec import ArchSpec, ComponentCost, CostEstimate
 from cloudwright.terraform_plan import TerraformPlanReview
+from cloudwright.validator import parallel_connection_subjects
 
 log = logging.getLogger(__name__)
 _SEVERITY = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
@@ -623,12 +624,16 @@ def review_change(
         catalog_digest, catalog_date = None, None
         base_priced, base_cost = _price(base, options, None) if base else (None, None)
         head_priced, head_cost = _price(head, options, None)
-    base_critique = (
-        critique(base_priced, compliance=options.compliance, well_architected=options.well_architected)
-        if base_priced
-        else None
-    )
-    head_critique = critique(head_priced, compliance=options.compliance, well_architected=options.well_architected)
+    parallel = parallel_connection_subjects(head)
+    if base is not None:
+        parallel |= parallel_connection_subjects(base)
+    critique_options = {
+        "compliance": options.compliance,
+        "well_architected": options.well_architected,
+        "parallel_connections": parallel,
+    }
+    base_critique = critique(base_priced, **critique_options) if base_priced else None
+    head_critique = critique(head_priced, **critique_options)
     controls, missing_validators = _compliance_check(options, base_critique, head_critique)
     findings = compare_findings(
         base_critique.findings if base_critique else None, head_critique.findings, missing_validators=missing_validators

@@ -57,7 +57,7 @@ def _load_yaml(path: str | os.PathLike) -> dict[str, Any] | None:
 
 @dataclass(frozen=True)
 class CostSummary:
-    monthly_total: float
+    monthly_total: float | None
     breakdown: dict[str, float]  # component_id -> monthly cost
 
 
@@ -66,7 +66,8 @@ def _summarize_cost(env: dict[str, Any] | None) -> CostSummary | None:
     estimate = data.get("estimate") if isinstance(data, dict) else None
     if not isinstance(estimate, dict):
         return None
-    total = float(estimate.get("monthly_total") or 0.0)
+    value = estimate.get("monthly_total")
+    total = float(value) if value is not None else None
     bd_list = estimate.get("breakdown") or []
     bd: dict[str, float] = {}
     for row in bd_list:
@@ -124,7 +125,9 @@ def _summarize_compliance(env: dict[str, Any] | None) -> dict[str, dict[str, Any
     return out
 
 
-def _format_money(amount: float) -> str:
+def _format_money(amount: float | None) -> str:
+    if amount is None:
+        return "unknown"
     sign = "-" if amount < 0 else ""
     return f"{sign}${abs(amount):,.2f}"
 
@@ -155,7 +158,7 @@ def render(
 
     head_total = head_summary.monthly_total if head_summary else 0.0
     base_total = base_summary.monthly_total if base_summary else 0.0
-    monthly_delta = head_total - base_total
+    monthly_delta = head_total - base_total if head_total is not None and base_total is not None else None
 
     head_components = _summarize_components(head_spec)
     base_components = _summarize_components(base_spec)
@@ -186,6 +189,8 @@ def render(
         lines.append(f"- Spec removed — was **{_format_money(base_total)}**/mo")
     elif head_summary is None and base_summary is None:
         lines.append("- Cost data unavailable for both base and head.")
+    elif monthly_delta is None:
+        lines.append(f"- Monthly: {_format_money(base_total)} → **{_format_money(head_total)}**. The difference is unknown.")
     else:
         annual_delta = monthly_delta * 12
         lines.append(
@@ -257,9 +262,9 @@ def render(
     )
 
     delta = {
-        "monthly_delta": round(monthly_delta, 2),
-        "head_monthly": round(head_total, 2),
-        "base_monthly": round(base_total, 2),
+        "monthly_delta": round(monthly_delta, 2) if monthly_delta is not None else None,
+        "head_monthly": round(head_total, 2) if head_total is not None else None,
+        "base_monthly": round(base_total, 2) if base_total is not None else None,
         "components_added": added_ids,
         "components_removed": removed_ids,
         "components_changed": changed_ids,

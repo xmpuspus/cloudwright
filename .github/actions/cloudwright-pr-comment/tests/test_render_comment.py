@@ -32,6 +32,27 @@ def _wrap_data(payload):
     return {"data": payload}
 
 
+def test_legacy_cost_renderers_keep_an_unknown_monthly_total():
+    from importlib.util import module_from_spec, spec_from_file_location
+
+    unknown = {"estimate": {"monthly_total": None, "priced_subtotal": 8.50}}
+    body, delta = render(
+        head_cost=unknown,
+        base_cost={"estimate": {"monthly_total": 10}},
+        head_validate=None,
+        base_validate=None,
+        head_spec=None,
+        base_spec=None,
+    )
+    assert delta["monthly_delta"] is None and delta["head_monthly"] is None
+    assert "The difference is unknown" in body
+    module_spec = spec_from_file_location("format_comment", ACTION_DIR.parent / "cloudwright" / "format-comment.py")
+    formatter = module_from_spec(module_spec)
+    module_spec.loader.exec_module(formatter)
+    formatted = formatter._format_cost(unknown)
+    assert "Monthly Total: unknown" in formatted and "Priced subtotal: $8.50 USD" in formatted
+
+
 @pytest.fixture
 def base_spec():
     return {

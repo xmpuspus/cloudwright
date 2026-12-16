@@ -25,6 +25,17 @@ def test_mcp_design_uses_the_selected_providers_default_region(register_tools, m
     assert "cost_estimate" not in result
 
 
+def test_mcp_migration_does_not_inherit_aws_when_provider_is_omitted(register_tools, monkeypatch):
+    def generate(description, *, constraints, provider):
+        assert provider is None
+        assert constraints.regions == []
+        return ArchSpec(name="Migration", provider="gcp", region="us-central1", metadata={"requirements": []})
+
+    monkeypatch.setattr("cloudwright.architect.Architect", lambda: SimpleNamespace(design=generate))
+    tool = register_tools(design)["design_architecture"]
+    assert tool(description="Migrate our EC2 workload to GCP")["provider"] == "gcp"
+
+
 @pytest.mark.asyncio
 async def test_mcp_design_schema_allows_omitting_or_nulling_the_region():
     server = FastMCP("design-test")

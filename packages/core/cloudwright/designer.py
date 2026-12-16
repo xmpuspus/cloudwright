@@ -360,6 +360,8 @@ class Architect:
     @staticmethod
     def _select_system_prompt(description: str) -> str:
         desc_lower = description.lower()
+        if desc_lower.startswith("i need to "):
+            desc_lower = desc_lower.removeprefix("i need to ").lstrip()
         import_keywords = {
             "terraform state",
             "cloudformation template",
@@ -602,6 +604,23 @@ def _design_input(description: str, constraints: Constraints | None) -> str:
     return (
         f"{description}\n\nRequested locations and compliance scopes:\n{json.dumps(values)}" if values else description
     )
+
+
+def design_provider_default(description: str) -> str | None:
+    aliases = {
+        "aws": r"aws|amazon web services",
+        "gcp": r"gcp|google cloud(?: platform)?",
+        "azure": r"(?:microsoft )?azure",
+        "databricks": r"databricks",
+    }
+    matched = [
+        provider
+        for provider, names in aliases.items()
+        if re.search(rf"\b(?:{names})\b", description, flags=re.IGNORECASE)
+    ]
+    if not matched:
+        return "aws"
+    return matched[0] if len(matched) == 1 else None
 
 
 def _build_constraint_prompt(

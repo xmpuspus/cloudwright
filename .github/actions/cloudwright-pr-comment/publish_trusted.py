@@ -483,11 +483,13 @@ def render(report, repository, run_id, pair):
         verdict_label = "Candidate policy verdict" if candidate_verdict else "Policy verdict"
         lines.extend((f"- {verdict_label}: `{decision}`", *checks))
     label = ("completed", "required check failed", "execution failed")[outcome]
+    attempt = report.get("source_run_attempt")
+    attempt_label = f" · attempt {positive_id(attempt)}" if attempt is not None else ""
     lines.extend(
         (
             "",
             f"Review outcome: **{label}**.",
-            f"[Candidate assessment](https://github.com/{repository}/actions/runs/{run_id})",
+            f"[Candidate assessment](https://github.com/{repository}/actions/runs/{run_id}){attempt_label}",
             "",
         )
     )

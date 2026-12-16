@@ -179,6 +179,19 @@ def test_dry_run_reports_the_configured_openai_model(monkeypatch):
     ]
 
 
+def test_dry_run_without_model_configuration_leaves_the_model_unknown(monkeypatch):
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    for key in ("CLOUDWRIGHT_LLM_PROVIDER", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr("cloudwright_cli.commands.design._match_template_for_design", lambda *_: None)
+    result = CliRunner().invoke(app, ["--json", "--dry-run", "design", "AWS web app"])
+    assert result.exit_code == 0, result.output
+    dry_run = json.loads(result.stdout)["data"]["dry_run"]
+    assert dry_run["model"] is None and all(stage["model"] is None for stage in dry_run["stages"])
+
+
 def test_compare_exposes_priced_subtotals_without_a_model(tmp_path):
     file = FIXTURES / "head-saved.yaml"
     args = ("compare", file, "--providers", "gcp")
@@ -235,3 +248,26 @@ def test_design_dry_run_discloses_requirements_and_pricing_inputs(tmp_path):
     assert request["constraints"]["regions"] == ["us-central1"]
     assert request["pricing_tier"] == "reserved_1yr"
     assert request["workload_profile"] == "large"
+
+
+def test_multicloud_cost_uses_the_requested_tier_for_the_alternative_column(tmp_path):
+    spec = ArchSpec.from_file(FIXTURES / "base.yaml")
+    web = next(component for component in spec.components if component.id == "web")
+    web.config = {"instance_type": "t3.medium"}
+    spec.components = [web]
+    spec.connections = []
+    filename = tmp_path / "compare.yaml"
+    filename.write_text(spec.to_yaml())
+
+    engine = CostEngine()
+    [selected] = engine.compare_providers(
+        spec, ["gcp"], pricing_tier="reserved_1yr", workload_profile="large", require_known=True
+    )
+    [default] = engine.compare_providers(spec, ["gcp"])
+    assert selected.monthly_total is not None
+    assert selected.monthly_total != default.monthly_total
+    result = _run(
+        tmp_path, "cost", filename, "--compare", "gcp", "--pricing-tier", "reserved_1yr", "--workload-profile", "large"
+    )
+    total = next(line for line in result.splitlines() if "TOTAL" in line)
+    assert f"${selected.monthly_total:,.2f}" in total

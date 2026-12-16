@@ -6,6 +6,7 @@ import pytest
 from cloudwright.catalog import Catalog
 from cloudwright.cost import CostEngine
 from cloudwright.design_constraints import DesignOptions, assess_design
+from cloudwright.exporter.pulumi import render_pulumi_python, render_pulumi_ts
 from cloudwright.exporter.terraform import render
 from cloudwright.parsing import _parse_arch_spec
 from cloudwright.spec import ArchSpec, Component, Constraints
@@ -169,6 +170,8 @@ def test_generated_compute_price_uses_the_exported_machine_type(regional_catalog
     )
     assert spec.components[0].config.get("instance_type") == legacy_alias
     assert 'machine_type="n2-standard-8"' in render(spec).replace(" ", "")
+    assert 'machine_type="n2-standard-8"' in render_pulumi_python(spec)
+    assert 'machineType: "n2-standard-8"' in render_pulumi_ts(spec)
     quote = CostEngine(catalog=regional_catalog).estimate(spec, require_known=True)
     assert quote.unpriced_components == []
     assert quote.monthly_total == 1460.0
@@ -191,6 +194,8 @@ def test_legacy_compute_instance_alias_remains_exportable_and_priceable(regional
         ],
     )
     assert 'machine_type="n2-standard-8"' in render(spec).replace(" ", "")
+    assert 'machine_type="n2-standard-8"' in render_pulumi_python(spec)
+    assert 'machineType: "n2-standard-8"' in render_pulumi_ts(spec)
     quote = CostEngine(catalog=regional_catalog).estimate(spec, require_known=True)
     assert quote.unpriced_components == []
     assert quote.monthly_total == 1460.0
@@ -212,3 +217,33 @@ def test_cloud_sql_exports_a_nondefault_legacy_instance_class_without_a_tier():
         ],
     )
     assert 'tier="db-custom-4-16384"' in render(spec).replace(" ", "")
+
+
+@pytest.mark.parametrize(
+    ("availability", "engine", "recovery"),
+    [
+        ("REGIONAL", "POSTGRES_15", "point_in_time_recovery_enabled"),
+        ("regional", "MYSQL_8_0", "binary_log_enabled"),
+        ("REGIONAL", "SQLSERVER_2019_STANDARD", "point_in_time_recovery_enabled"),
+        (" ZONAL ", "POSTGRES_15", None),
+        (None, "POSTGRES_15", None),
+    ],
+)
+def test_cloud_sql_export_carries_explicit_availability(availability, engine, recovery):
+    config = {"tier": "db-custom-2-7680", "database_version": engine}
+    if availability is not None:
+        config["availability_type"] = availability
+    spec = ArchSpec(
+        name="Cloud SQL availability",
+        provider="gcp",
+        region="us-central1",
+        components=[Component(id="db", label="DB", service="cloud_sql", provider="gcp", config=config)],
+    )
+    hcl = render(spec)
+    if availability is None:
+        assert "availability_type" not in hcl
+        return
+    assert f'availability_type = "{availability.strip().upper()}"' in hcl
+    if recovery:
+        assert "backup_configuration {" in hcl and "enabled = true" in hcl
+        assert f"{recovery} = true" in hcl

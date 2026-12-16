@@ -5,11 +5,14 @@ interface CostEstimate {
   breakdown: { component_id: string; service: string; monthly: number; notes: string }[];
   currency: string;
   unpriced_components?: string[];
+  omitted_transfer_connections?: number[];
 }
 
 function CostTable({ estimate }: { estimate: CostEstimate }) {
   const largest = estimate.breakdown.reduce((max, item) => Math.max(max, item.monthly), 0);
   const unpriced = estimate.unpriced_components ?? [];
+  const omitted = estimate.omitted_transfer_connections?.length ?? 0;
+  const incomplete = unpriced.length > 0 || omitted > 0;
 
   return (
     <div className="panel__body">
@@ -18,7 +21,8 @@ function CostTable({ estimate }: { estimate: CostEstimate }) {
         Per-component monthly price from the built-in catalog, at the region on the spec. The bar
         shows each line item against the largest one.
       </p>
-      {unpriced.length > 0 && <p className="callout" role="status">Total cost unknown. The subtotal includes only priced components.</p>}
+      {unpriced.length > 0 && <p className="callout" role="status">Total cost unknown. Some components have no price.</p>}
+      {omitted > 0 && <p className="callout" role="status">The subtotal excludes transfer charges for {omitted} {omitted === 1 ? "connection" : "connections"}.</p>}
       <div className="table-wrap">
         <table className="data">
           <thead>
@@ -63,7 +67,7 @@ function CostTable({ estimate }: { estimate: CostEstimate }) {
           </tbody>
           <tfoot>
             <tr>
-              <td colSpan={2}>{unpriced.length > 0 ? "Priced subtotal" : "Total"}</td>
+              <td colSpan={2}>{incomplete ? "Priced subtotal" : "Total"}</td>
               <td className="num" style={{ color: "var(--accent-text)" }}>
                 ${estimate.monthly_total.toFixed(2)}
               </td>

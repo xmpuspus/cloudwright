@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import ArchitectureDiagram from "./components/ArchitectureDiagram";
 import CostTable from "./components/CostTable";
 import SummaryBar from "./components/SummaryBar";
@@ -63,6 +63,7 @@ interface CostEstimate {
   breakdown: { component_id: string; service: string; monthly: number; notes: string }[];
   currency: string;
   unpriced_components?: string[];
+  omitted_transfer_connections?: number[];
 }
 
 interface UsageInfo {
@@ -78,7 +79,6 @@ interface Message {
   content: string;
   isError?: boolean;
   spec?: ArchSpec;
-  yaml?: string;
   suggestions?: string[];
 }
 
@@ -294,6 +294,8 @@ function App() {
   const [baselineSpec, setBaselineSpec] = useState<ArchSpec | null>(null);
   const [baselineName, setBaselineName] = useState("");
   const [generationConfigured, setGenerationConfigured] = useState<boolean | null>(null);
+  const [generationProbeFailed, setGenerationProbeFailed] = useState(false);
+  const [generationProbeAttempt, setGenerationProbeAttempt] = useState(0);
   const [catalogReady, setCatalogReady] = useState<boolean | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
@@ -337,18 +339,28 @@ function App() {
   useEffect(() => {
     const controller = new AbortController();
     fetch(`${API_BASE}/health/catalog`, { signal: controller.signal })
-      .then((response) => response.json())
+      .then((response) => {
+        if (!response.ok) throw new Error("Health check failed");
+        return response.json();
+      })
       .then((body) => {
-        if (!controller.signal.aborted) {
-          setGenerationConfigured(body.capabilities?.generation_configured === true);
-          setCatalogReady(body.capabilities?.catalog_ready === true);
-        }
+        if (controller.signal.aborted) return;
+        const ready = body?.capabilities?.catalog_ready;
+        const configured = body?.capabilities?.generation_configured;
+        if (typeof ready === "boolean") setCatalogReady(ready);
+        if (typeof configured !== "boolean") throw new Error("Missing generation status");
+        setGenerationConfigured(configured);
       })
       .catch(() => {
-        if (!controller.signal.aborted) setGenerationConfigured(false);
+        if (!controller.signal.aborted) setGenerationProbeFailed(true);
       });
     return () => controller.abort();
-  }, []);
+  }, [generationProbeAttempt]);
+
+  const retryGenerationProbe = () => {
+    setGenerationProbeFailed(false);
+    setGenerationProbeAttempt((attempt) => attempt + 1);
+  };
 
   const syncSpec = useCallback((spec: ArchSpec | null) => {
     currentSpecRef.current = spec;
@@ -438,7 +450,6 @@ function App() {
       setLoadingStage(isModify ? "modifying" : "generating");
 
       let finalSpec: ArchSpec | null = null;
-      let finalYaml = "";
       let streamFailed = false;
       let streamError: unknown = null;
 
@@ -463,10 +474,9 @@ function App() {
         onValidation: (passed, total) => {
           if (isCurrent() && passed !== null) setValidationSummary({ passed, total: total ?? 0 });
         },
-        onDone: (spec, yaml) => {
+        onDone: (spec) => {
           if (!isCurrent()) return;
           finalSpec = spec;
-          finalYaml = yaml;
         },
         onUsage: (usage) => { if (isCurrent()) setLastUsage(usage); },
       };
@@ -498,7 +508,6 @@ function App() {
           const data = await res.json();
           if (!isCurrent()) return;
           if (!res.ok) throw new Error(formatApiError(data));
-          finalYaml = data.yaml;
           if (data.usage) setLastUsage(data.usage as UsageInfo);
           finalSpec = data.spec as ArchSpec;
         }
@@ -516,16 +525,16 @@ function App() {
         setLoadingStage("done");
 
         const verb = isModify ? "Modified" : "Designed";
+        const subtotal = spec.cost_estimate?.omitted_transfer_connections?.length;
         const cost = !spec.cost_estimate || spec.cost_estimate.unpriced_components?.length
           ? " Total cost unknown."
-          : ` Estimated cost: $${spec.cost_estimate.monthly_total.toFixed(2)}/mo.`;
+          : ` ${subtotal ? "Priced subtotal" : "Estimated cost"}: $${spec.cost_estimate.monthly_total.toFixed(2)}/mo.`;
         setMessages((prev) => [
           ...prev,
           {
             role: "assistant",
             content: `${verb} **${spec.name}** with ${spec.components.length} components on ${spec.provider.toUpperCase()}.${cost}`,
             spec,
-            yaml: finalYaml,
             suggestions: pickSuggestions(spec),
           },
         ]);
@@ -738,11 +747,6 @@ function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [selectTab, undo]);
 
-  const lastYaml = useMemo(
-    () => messages.filter((m) => m.yaml).pop()?.yaml ?? "",
-    [messages],
-  );
-
   const specRecord = currentSpec as unknown as Record<string, unknown>;
   const reviewSpecRecord = (analysisTarget?.reviewSpec ?? currentSpec) as unknown as Record<string, unknown>;
   const reviewActive = activeTab === "review" && currentSpec !== null;
@@ -874,6 +878,12 @@ function App() {
         </div>
 
         <div className="composer">
+          {generationProbeFailed && (
+            <div className="composer__hint" role="status">
+              <span>Model availability is unknown.</span>
+              <button className="btn btn--sm" onClick={retryGenerationProbe}>Retry model check</button>
+            </div>
+          )}
           <div className="composer__box">
             <textarea
               ref={inputRef}
@@ -1033,7 +1043,7 @@ function App() {
 
           {visited.has("plan") && (
             <section className="panel" id="panel-plan" role="tabpanel" aria-labelledby="tab-plan" hidden={activeTab !== "plan"}>
-              {currentSpec ? <PlanPanel spec={specRecord} apiBase={API_BASE} /> : panelPlaceholder("the deploy check")}
+              {currentSpec ? <PlanPanel spec={specRecord} apiBase={API_BASE} revision={revision} /> : panelPlaceholder("the deploy check")}
             </section>
           )}
 
@@ -1106,7 +1116,7 @@ function App() {
           {visited.has("spec") && (
             <section className="panel" id="panel-spec" role="tabpanel" aria-labelledby="tab-spec" hidden={activeTab !== "spec"}>
               {currentSpec
-                ? <SpecPanel spec={currentSpec as ArchSpec & { boundaries?: { id: string; kind: string; label?: string; component_ids: string[] }[] }} yaml={lastYaml} apiBase={API_BASE} />
+                ? <SpecPanel spec={currentSpec as ArchSpec & { boundaries?: { id: string; kind: string; label?: string; component_ids: string[] }[] }} apiBase={API_BASE} />
                 : panelPlaceholder("the spec view")}
             </section>
           )}
@@ -1117,9 +1127,11 @@ function App() {
                 <div className="panel__body">
                   <h2 className="panel__title">Change this architecture in one sentence</h2>
                   <p className="panel__lede">
-                    {generationConfigured ? "Cost and validation refresh after each change."
-                      : "Prompt-based changes require a configured model key. You can edit directly in the diagram."}
+                    {generationConfigured === true ? "Cost and validation refresh after each change." :
+                      generationConfigured === false ? "Prompt-based changes require a configured model key. You can edit directly in the diagram." :
+                        generationProbeFailed ? "Model availability is unknown." : "Checking model availability…"}
                   </p>
+                  {generationProbeFailed && <button className="btn btn--sm" onClick={retryGenerationProbe}>Retry model check</button>}
                   <div style={{ display: "flex", gap: "var(--space-2)", maxWidth: 640 }}>
                     <input
                       className="field"

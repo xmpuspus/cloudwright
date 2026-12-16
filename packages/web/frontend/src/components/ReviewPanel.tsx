@@ -90,6 +90,7 @@ interface ReviewPanelProps {
   inspection: ReviewSelection | null;
   onInspect: (selection: ReviewSelection) => void;
   onCloseInspection: () => void;
+  onClearInspection: () => void;
   returnToFinding: ReviewSelection | null;
   onRestoredFocus: () => void;
 }
@@ -206,7 +207,7 @@ function ChangeSummary({ report }: { report: ChangeReview }) {
 
 export default function ReviewPanel({
   spec, pairedHead, baseline, apiBase, revision, disabled, inspection, onInspect,
-  onCloseInspection, returnToFinding, onRestoredFocus,
+  onCloseInspection, onClearInspection, returnToFinding, onRestoredFocus,
 }: ReviewPanelProps) {
   const [wellArchitected, setWellArchitected] = useState(false);
   const [framework, setFramework] = useState("soc2");
@@ -328,7 +329,10 @@ export default function ReviewPanel({
       {baseline ? (
         <label className="review-options">
           Policy
-          <select value={framework} className="field" onChange={(event) => setFramework(event.target.value)}>
+          <select value={framework} className="field" onChange={(event) => {
+            onClearInspection();
+            setFramework(event.target.value);
+          }}>
             <option value="soc2">SOC 2</option>
             <option value="hipaa">HIPAA</option>
             <option value="pci-dss">PCI DSS</option>
@@ -338,10 +342,16 @@ export default function ReviewPanel({
         </label>
       ) : <p className="panel__lede">Review the current architecture. Open a baseline to compare revisions.</p>}
       <label className="checkbox review-options">
-        <input type="checkbox" checked={wellArchitected} onChange={(event) => setWellArchitected(event.target.checked)} />
+        <input type="checkbox" checked={wellArchitected} onChange={(event) => {
+          onClearInspection();
+          setWellArchitected(event.target.checked);
+        }} />
         Include Well-Architected checks
       </label>
-      <button ref={runButton} className="btn btn--primary" onClick={() => requestReview((count) => count + 1)} disabled={loading || disabled}>
+      <button ref={runButton} className="btn btn--primary" onClick={() => {
+        onClearInspection();
+        requestReview((count) => count + 1);
+      }} disabled={loading || disabled}>
         {loading ? "Reviewing..." : "Run review"}
       </button>
 

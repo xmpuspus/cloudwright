@@ -200,6 +200,20 @@ function applyFreshAnalysis(spec: ArchSpec, analysis: Analysis): ArchSpec {
   };
 }
 
+function preserveModifyPricing(spec: ArchSpec, previous: ArchSpec | null): ArchSpec {
+  const previousMetadata = previous?.metadata;
+  if (!previousMetadata) return spec;
+  const { design_pricing, workload_profile, requirements } = previousMetadata;
+  if (!design_pricing && !workload_profile && !Array.isArray(requirements)) return spec;
+  const metadata = {
+    ...spec.metadata,
+    ...(design_pricing ? { design_pricing } : {}),
+    ...(workload_profile ? { workload_profile } : {}),
+    ...(Array.isArray(requirements) ? { requirements } : {}),
+  };
+  return { ...spec, metadata };
+}
+
 function downloadFilename(disposition: string, format: string): string {
   const unicode = disposition.match(/\bfilename\*=UTF-8''([^;]+)/i)?.[1];
   if (unicode) {
@@ -305,6 +319,7 @@ function App() {
     spec: ArchSpec;
     reviewSpec: ArchSpec;
     revision: number;
+    fallback?: ArchSpec;
   } | null>(null);
   const [inspection, setInspection] = useState<ReviewSelection | null>(null);
   const [returnToFinding, setReturnToFinding] = useState<ReviewSelection | null>(null);
@@ -340,7 +355,7 @@ function App() {
     const controller = new AbortController();
     fetch(`${API_BASE}/health/catalog`, { signal: controller.signal })
       .then((response) => {
-        if (!response.ok) throw new Error("Health check failed");
+        if (!response.ok && response.status !== 503) throw new Error("Health check failed");
         return response.json();
       })
       .then((body) => {
@@ -379,6 +394,12 @@ function App() {
     }
   }, []);
 
+  const advanceRevision = useCallback(() => {
+    const next = ++revisionRef.current;
+    setRevision(next);
+    return next;
+  }, []);
+
   const beginRevision = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
@@ -391,20 +412,18 @@ function App() {
     setValidationSummary(null);
     setAnalysisTarget(null);
     setAnalysisPending(false);
-    const nextRevision = ++revisionRef.current;
-    setRevision(nextRevision);
-    return nextRevision;
-  }, []);
+    return advanceRevision();
+  }, [advanceRevision]);
 
   useEffect(() => {
     if (!analysisTarget) return;
-    const { spec, revision: requestedRevision } = analysisTarget;
+    const { spec, revision: requestedRevision, fallback } = analysisTarget;
     const controller = new AbortController();
     analysisAbortRef.current = controller;
     const timeout = window.setTimeout(async () => {
       const analysis = await analyzeSpec(spec, controller.signal);
       if (controller.signal.aborted || requestedRevision !== revisionRef.current) return;
-      syncSpec(applyFreshAnalysis(spec, analysis));
+      syncSpec(!analysis.estimate && fallback ? fallback : applyFreshAnalysis(spec, analysis));
       setValidationSummary(analysis.validation ?? null);
       setAnalysisPending(false);
     }, 180);
@@ -429,6 +448,11 @@ function App() {
     setMobilePane("workspace");
   }, []);
 
+  const clearReviewInspection = useCallback(() => {
+    setInspection(null);
+    setReturnToFinding(null);
+  }, []);
+
   // Grow the composer with its content, up to the CSS max-height.
   useEffect(() => {
     const node = inputRef.current;
@@ -442,7 +466,7 @@ function App() {
       if (!generationConfigured) return;
       const previousSpec = currentSpecRef.current;
       const isModify = previousSpec !== null;
-      const turnRevision = beginRevision();
+      let turnRevision = beginRevision();
       const controller = new AbortController();
       abortRef.current = controller;
       const isCurrent = () => turnRevision === revisionRef.current && !controller.signal.aborted;
@@ -450,6 +474,7 @@ function App() {
       setLoadingStage(isModify ? "modifying" : "generating");
 
       let finalSpec: ArchSpec | null = null;
+      let renderedDraft: string | undefined;
       let streamFailed = false;
       let streamError: unknown = null;
 
@@ -465,9 +490,13 @@ function App() {
         },
         onSpec: (spec) => {
           if (!isCurrent()) return;
+          turnRevision = advanceRevision();
+          clearReviewInspection();
           // Early render, so the diagram appears before pricing finishes.
+          const draft = { ...spec, cost_estimate: undefined };
+          renderedDraft = JSON.stringify(draft);
           authoredSpecRef.current = spec;
-          syncSpec({ ...spec, cost_estimate: undefined });
+          syncSpec(draft);
           finalSpec = spec;
           setLoadingStage("costing");
         },
@@ -512,13 +541,20 @@ function App() {
           finalSpec = data.spec as ArchSpec;
         }
 
-        const authored = finalSpec as ArchSpec | null;
-        if (!authored) throw new Error("The server returned no architecture.");
+        const completed = finalSpec as ArchSpec | null;
+        if (!completed) throw new Error("The server returned no architecture.");
+        const authored = isModify ? preserveModifyPricing(completed, previousSpec) : completed;
         setLoadingStage("costing");
         const preserveAssessment = !isModify && Array.isArray(authored.metadata?.requirements);
         const analysis = await analyzeSpec({ ...authored, cost_estimate: undefined }, controller.signal, !preserveAssessment);
         if (!isCurrent()) return;
         const spec = preserveAssessment ? authored : applyFreshAnalysis(authored, analysis);
+        // A check can start while the earlier draft is visible. Only a quote
+        // change can share the draft's check revision.
+        if (renderedDraft !== JSON.stringify({ ...authored, cost_estimate: undefined })) {
+          turnRevision = advanceRevision();
+          clearReviewInspection();
+        }
         authoredSpecRef.current = spec;
         syncSpec(spec);
         setValidationSummary(analysis.validation ?? null);
@@ -556,7 +592,7 @@ function App() {
         }
       }
     },
-    [beginRevision, generationConfigured, notify, rememberDraft, selectTab, syncSpec],
+    [advanceRevision, beginRevision, clearReviewInspection, generationConfigured, notify, rememberDraft, selectTab, syncSpec],
   );
 
   const sendMessage = useCallback(() => {
@@ -644,9 +680,18 @@ function App() {
   }, [commitSpec, syncFileName]);
 
   const recheck = useCallback(() => {
-    const spec = analysisTarget?.reviewSpec ?? currentSpecRef.current;
-    if (spec) commitSpec(spec, true);
-  }, [analysisTarget, commitSpec]);
+    const displayed = currentSpecRef.current;
+    if (!displayed) return;
+    const reviewSpec = analysisTarget?.reviewSpec ?? displayed;
+    const nextRevision = beginRevision();
+    setAnalysisPending(true);
+    setAnalysisTarget({
+      spec: { ...reviewSpec, cost_estimate: undefined },
+      reviewSpec,
+      revision: nextRevision,
+      fallback: displayed,
+    });
+  }, [analysisTarget, beginRevision]);
 
   const closeReviewInspection = useCallback(() => {
     if (!inspection) return;
@@ -682,11 +727,11 @@ function App() {
       const { spec } = await result.json() as { spec: ArchSpec };
       if (controller.signal.aborted) return;
       if (target === "baseline") {
+        clearReviewInspection();
         setBaselineSpec(spec);
         setBaselineName(file?.name ?? spec.name);
       } else {
-        setInspection(null);
-        setReturnToFinding(null);
+        clearReviewInspection();
         handleSpecChange(spec, true, file?.name ?? "");
         selectTab("diagram");
         tabRefs.current.diagram?.focus();
@@ -699,7 +744,7 @@ function App() {
         setOpening(false);
       }
     }
-  }, [handleSpecChange, selectTab]);
+  }, [clearReviewInspection, handleSpecChange, selectTab]);
 
   // Arrow-key roving focus across the tab list, per the WAI-ARIA tabs pattern.
   const onTabKeyDown = useCallback(
@@ -1065,7 +1110,11 @@ function App() {
                       Open baseline file
                     </button>
                     {baselineSpec && (
-                      <button className="btn btn--sm" onClick={() => { setBaselineSpec(null); setBaselineName(""); }}>
+                      <button className="btn btn--sm" onClick={() => {
+                        clearReviewInspection();
+                        setBaselineSpec(null);
+                        setBaselineName("");
+                      }}>
                         Remove baseline
                       </button>
                     )}
@@ -1099,6 +1148,7 @@ function App() {
                     inspection={inspection}
                     onInspect={setInspection}
                     onCloseInspection={closeReviewInspection}
+                    onClearInspection={clearReviewInspection}
                     returnToFinding={returnToFinding}
                     onRestoredFocus={() => setReturnToFinding(null)}
                   />

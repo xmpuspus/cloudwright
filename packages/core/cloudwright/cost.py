@@ -20,6 +20,14 @@ log = logging.getLogger(__name__)
 ProviderComparisonTarget = Literal["aws", "gcp", "azure", "databricks"]
 MAX_COMPARISON_PROVIDERS = 16
 
+# These zones cover the four GCP regions in the bundled comparison catalog.
+# https://docs.cloud.google.com/compute/docs/regions-zones
+_GCP_COMPARISON_ZONES = {
+    "us-central1": "us-central1-a",
+    "us-west1": "us-west1-a",
+    "europe-west1": "europe-west1-b",
+    "asia-southeast1": "asia-southeast1-a",
+}
 _GCP_COMPARISON_LOCATION_FIELDS = {
     "compute_engine": "zone",
     "gke": "location",
@@ -568,7 +576,7 @@ class CostEngine:
                 if target_provider == "gcp":
                     field = _GCP_COMPARISON_LOCATION_FIELDS.get(service)
                     if field:
-                        config[field] = f"{region}-a" if field == "zone" else region
+                        config[field] = _GCP_COMPARISON_ZONES[region] if field == "zone" else region
                 mapped_components.append(
                     comp.model_copy(update={"service": service, "provider": target_provider, "config": config})
                 )

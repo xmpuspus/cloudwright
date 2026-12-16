@@ -346,29 +346,34 @@ def test_default_comparison_keeps_numeric_subtotals_and_strict_reports_unknown()
 
 
 @pytest.mark.parametrize(
-    ("target", "target_region", "rendered_location"),
+    ("source_region", "target", "target_region", "rendered_location"),
     [
-        ("gcp", "europe-west1", 'zone="europe-west1-a"'),
-        ("azure", "westeurope", 'location="WestEurope"'),
+        ("us-east-1", "gcp", "us-central1", 'zone="us-central1-a"'),
+        ("us-west-2", "gcp", "us-west1", 'zone="us-west1-a"'),
+        ("eu-west-1", "gcp", "europe-west1", 'zone="europe-west1-b"'),
+        ("ap-southeast-1", "gcp", "asia-southeast1", 'zone="asia-southeast1-a"'),
+        ("eu-west-1", "azure", "westeurope", 'location="WestEurope"'),
     ],
 )
-def test_comparison_quotes_the_catalog_equivalent_region_used_by_terraform(target, target_region, rendered_location):
+def test_comparison_quotes_the_catalog_equivalent_region_used_by_terraform(
+    source_region, target, target_region, rendered_location
+):
     from cloudwright.exporter.terraform import render
 
-    spec = _ec2_spec("eu-west-1")
+    spec = _ec2_spec(source_region)
     spec.metadata["gcp_region"] = "us-east-1"
-    spec.components[0].config.update(zone="eu-west-1a", region="eu-west-1", location="eu-west-1")
+    spec.components[0].config.update(zone=f"{source_region}a", region=source_region, location=source_region)
     engine = CostEngine()
     [alternative] = engine.compare_providers(spec, [target], require_known=True)
     projected = alternative.spec
     assert alternative.total_complete
     assert projected.region == projected.cost_estimate.region == target_region
     hcl = render(projected).replace(" ", "")
-    assert "eu-west-1" not in hcl and "us-east-1" not in hcl
+    assert source_region not in hcl and "us-east-1" not in hcl
     assert rendered_location in hcl
     if target == "gcp":
         assert f'region="{target_region}"' in hcl
-    assert spec.region == "eu-west-1" and spec.components[0].config["zone"] == "eu-west-1a"
+    assert spec.region == source_region and spec.components[0].config["zone"] == f"{source_region}a"
     assert spec.metadata["gcp_region"] == "us-east-1"
 
 
@@ -391,7 +396,7 @@ def test_comparison_keeps_a_valid_target_override_and_placement_already_on_targe
     assert projected.components[1].config == other.config
     hcl = render(projected).replace(" ", "")
     assert 'region="europe-west1"' in hcl
-    assert 'zone="europe-west1-a"' in hcl
+    assert 'zone="europe-west1-b"' in hcl
     assert 'zone="us-west1-a"' in hcl
 
 

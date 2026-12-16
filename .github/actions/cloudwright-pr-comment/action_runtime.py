@@ -291,7 +291,16 @@ def _inputs(report, scratch, opts):
         base = _commit(base_ref)
     else:
         parent = _git("rev-parse", "--verify", "HEAD~1")
-        base = _commit("HEAD~1") if parent.returncode == 0 else None
+        if parent.returncode == 0:
+            base = _commit("HEAD~1")
+        else:
+            current = _git("cat-file", "commit", "HEAD")
+            headers = current.stdout.split(b"\n\n", 1)[0].splitlines()
+            if current.returncode or any(header.startswith(b"parent ") for header in headers):
+                raise ReviewError(
+                    "The baseline revision is unavailable. Check out the repository with its base history."
+                )
+            base = None
     report.update(base_sha=base, head_sha=head)
     renames, paths = _changed_paths(base, head) if base else ({}, set())
     report["terraform_changes"] = sum(
@@ -362,6 +371,12 @@ def assess(scratch: Path, opts: dict[str, str]) -> tuple[dict, int]:
                 report["diagnostics"].append(
                     f"The {absent} architecture spec is absent. Paired results are unavailable."
                 )
+            checks_read_head = any(name in checks for name in ("cost", "score", "analyze", "lint")) or (
+                "validate" in checks and bool(frameworks)
+            )
+            if head and not checks_read_head:
+                _invoke("lint", head, allowed=(0, 1))
+                report["diagnostics"].append("The head architecture spec is readable.")
             if requirements:
                 report["diagnostics"].append("Required paired evidence is missing.")
                 decision = 1
@@ -499,17 +514,21 @@ def _live_pair(repo, number):
     return base, head
 
 
-def _discard_owned_create(repo, comment_id, author, body):
-    """Remove our own create only while it still contains the response we wrote."""
+def _comment_matches(repo, comment_id, author, body):
     endpoint = f"repos/{repo}/issues/comments/{comment_id}"
     response = _gh(endpoint, "--jq", "{id, user: {login: .user.login}, body}")
     if response.returncode and b"HTTP 404" in response.stderr:
-        return
+        return False
     current = object_or_empty(_gh_result(response))
     if current.get("id") != comment_id or object_or_empty(current.get("user")).get("login") != author:
-        raise ReviewError("GitHub did not confirm ownership of the newly created comment.")
-    if current.get("body") == body:
-        removed = _gh(endpoint, "--method", "DELETE")
+        raise ReviewError("GitHub did not confirm ownership of the comment.")
+    return current.get("body") == body
+
+
+def _discard_owned_create(repo, comment_id, author, body):
+    """Remove our own create only while it still contains the response we wrote."""
+    if _comment_matches(repo, comment_id, author, body):
+        removed = _gh(f"repos/{repo}/issues/comments/{comment_id}", "--method", "DELETE")
         if removed.returncode and b"HTTP 404" not in removed.stderr:
             _gh_result(removed)
 
@@ -558,10 +577,20 @@ def post():
         or object_or_empty(comment.get("user")).get("login") != author
     ):
         raise ReviewError("GitHub did not acknowledge the expected comment, author and body.")
-    if _live_pair(repo, number) != (base, head):
+    try:
+        still_current = _live_pair(repo, number) == (base, head)
+        message = "The PR base or head advanced during delivery. A current comment could not be verified."
+    except ReviewError:
+        still_current = False
+        message = "GitHub did not confirm the current PR revisions after delivery."
+    if not still_current:
         if not existing:
             _discard_owned_create(repo, comment_id, author, body)
-        message = "The PR base or head advanced during delivery. A current comment could not be verified."
+        elif _comment_matches(repo, comment_id, author, body):
+            pending = (
+                f"{marker}\n## Cloudwright architecture review\n\nA review for the current revisions is pending.\n"
+            )
+            _gh_result(_gh(endpoint, "--method", "PATCH", "--input", "-", stdin=json.dumps({"body": pending}).encode()))
         _append(os.environ.get("GITHUB_STEP_SUMMARY"), f"\n{message}\n")
         raise ReviewError(message)
     action = "Updated" if existing else "Created"

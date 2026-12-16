@@ -8,6 +8,7 @@ on:
       - '**/*.json'
       - '**/*.tf'
       - '**/*.tfstate'
+      - '**/*.tfstate.backup'
       - '.cloudwright/**'
       - '.github/actions/cloudwright*/**'
       - '.github/workflows/cloudwright-pr-preview.yml'

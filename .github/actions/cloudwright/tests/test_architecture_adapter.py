@@ -33,10 +33,16 @@ def test_policy_change_is_reported_and_base_rules_are_used(tmp_path):
     flow.put("policy.yaml", f"rules: [{{name: {CANARY}, severity: deny, check: max_components, value: 0}}]\n")
     head = flow.commit("Change policy in the proposal")
     outputs, report, markdown = flow.collect(
-        "cloudwright", CW_HEAD_SHA=head, CW_BASE_SHA=base, CW_CHECKS="policy", CW_POLICY_FILE="policy.yaml"
+        "cloudwright",
+        CW_HEAD_SHA=head,
+        CW_BASE_SHA=base,
+        CW_CHECKS="policy",
+        CW_POLICY_FILE="policy.yaml",
+        CW_FAIL_ON="error",
     )
     assert report["policy"] == {"source": "base", "changed": True}
     assert "This PR changes the custom policy file" in markdown
+    assert "0 denied" in markdown and CANARY not in markdown
     assert flow.gate("cloudwright", outputs).returncode == 0
 
 

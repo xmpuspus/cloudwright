@@ -71,6 +71,38 @@ def test_dispatch_assesses_an_uncommitted_generated_spec(tmp_path):
 
 
 @pytest.mark.parametrize("action", ADAPTERS)
+@pytest.mark.parametrize("valid", [True, False])
+def test_head_only_advisory_checks_the_new_architecture(tmp_path, action, valid):
+    flow = ActionHarness(tmp_path, live=True)
+    base = flow.commit("Before the architecture was added")
+    spec = (FIXTURES / "base.yaml").read_text() if valid else "PRIVATE_INVALID_SPEC: [unterminated\n"
+    flow.put("spec.yaml", spec)
+    head = flow.commit("Add architecture")
+    outputs, report, body = flow.collect(action, CW_BASE_SHA=base, CW_HEAD_SHA=head)
+    assert report["scope"] == "single head architecture" and report["review"] is None
+    assert "Paired results are unavailable" in body and "PRIVATE_INVALID_SPEC" not in body
+    assert ("head architecture spec is readable" in body) == valid
+    assert flow.gate(action, outputs).returncode == (0 if valid else 2)
+
+
+def test_dispatch_distinguishes_shallow_history_from_a_root_commit(tmp_path):
+    flow = ActionHarness(tmp_path, live=True)
+    _candidate_pair(flow)
+    shallow = tmp_path / "shallow"
+    flow.git("clone", "-q", "--depth=1", flow.workspace.as_uri(), str(shallow))
+    flow.workspace = shallow
+    outputs, report, body = flow.collect(
+        "cloudwright",
+        CW_EVENT="workflow_dispatch",
+        CW_BASE_SHA="",
+        CW_HEAD_SHA="",
+        GITHUB_WORKSPACE=str(shallow),
+    )
+    assert report["review"] is None and "Check out the repository with its base history" in body
+    assert flow.gate("cloudwright", outputs).returncode == 2
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
 def test_candidate_preserves_redacted_review_when_pricing_fails(tmp_path, action):
     flow = ActionHarness(tmp_path, live=True)
     _candidate_pair(flow)

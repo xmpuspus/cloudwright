@@ -150,7 +150,26 @@ def test_comment_delivery_detects_advancement_during_write(tmp_path, revision, e
     result = flow.guarded_post(action, outputs)
     assert result.returncode == 2 and "advanced during delivery" in result.stderr
     assert "current comment could not be verified" in flow.summary.read_text()
-    assert flow.service()["writes"] == (["POST", "PATCH"] if existing else ["POST", "DELETE"])
+    state = flow.service()
+    assert state["writes"] == (["POST", "PATCH", "PATCH"] if existing else ["POST", "DELETE"])
+    if existing:
+        body = state["comments"][-1]["body"]
+        assert "current revisions is pending" in body and "Base commit" not in body
+
+
+def test_stale_update_leaves_the_current_comment_intact(tmp_path):
+    flow = ActionHarness(tmp_path)
+    base, _ = flow.pair()
+    flow.seed_service()
+    action = "cloudwright-pr-comment"
+    outputs, _, old_body = flow.collect(action)
+    assert flow.guarded_post(action, outputs).returncode == 0
+    current_body = old_body.replace(f"Base commit `{base}`", f"Base commit `{'0' * 40}`")
+    state = {**flow.service(), "advance_during_write": "base_sha", "current_comment_after_advance": current_body}
+    flow.service_path.write_text(json.dumps(state))
+    assert flow.guarded_post(action, outputs).returncode == 2
+    assert flow.service()["writes"] == ["POST", "PATCH"]
+    assert flow.service()["comments"][-1]["body"] == current_body
 
 
 def test_comment_write_requires_matching_acknowledgment(tmp_path):
@@ -250,10 +269,11 @@ def test_missing_head_cannot_pass_selected_enforcement(tmp_path, checks, fail_on
 
 
 @pytest.mark.parametrize("action", ADAPTERS)
-def test_terraform_change_is_visible_without_preview_evidence(tmp_path, action):
+@pytest.mark.parametrize("filename", ["main.tf", "terraform.tfstate.backup"])
+def test_terraform_change_is_visible_without_preview_evidence(tmp_path, action, filename):
     flow = ActionHarness(tmp_path)
     base, _ = flow.pair("with-controls", "with-controls")
-    flow.put("module/main.tf", f"# {CANARY}\n")
+    flow.put(f"module/{filename}", f"# {CANARY}\n")
     head = flow.commit("Terraform-only change")
     outputs, report, markdown = flow.collect(action, CW_BASE_SHA=base, CW_HEAD_SHA=head)
     assert report["terraform_changes"] == 1 and "Terraform plan evidence unavailable" in markdown
@@ -293,6 +313,7 @@ def test_candidate_workflows_assess_json_with_read_only_tokens():
     architecture = yaml.load((workflows / "architecture-review.yml").read_text(), Loader=yaml.BaseLoader)
     for definition in (preview, architecture):
         assert "**/*.json" in definition["on"]["pull_request"]["paths"]
+        assert "**/*.tfstate.backup" in definition["on"]["pull_request"]["paths"]
     assert set(preview["permissions"].values()) == {"read"}
     assert set(architecture["jobs"]["review"]["permissions"].values()) == {"read"}
     inputs = preview["jobs"]["preview"]["steps"][-1]["with"]

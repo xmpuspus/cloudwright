@@ -93,3 +93,13 @@ def test_existing_catalog_read_does_not_change_journal_mode(tmp_path):
         assert Catalog(path).get_stats()["instance_count"] == 0
     with closing(sqlite3.connect(path)) as reopened:
         assert reopened.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+
+
+def test_strict_compute_lookup_does_not_use_another_providers_price(tmp_path, monkeypatch):
+    from cloudwright.catalog import Catalog
+
+    catalog = Catalog(tmp_path / "empty.db")
+    monkeypatch.setattr(catalog, "find_instance", lambda _: {"provider_id": "gcp", "price_per_hour": 1.0})
+    config = {"instance_type": "test-instance"}
+    assert catalog.get_service_pricing_with_match("ec2", "aws", config, require_known_sku=True) == (None, False)
+    assert catalog.get_service_pricing_with_match("ec2", "aws", config) == (730.0, False)

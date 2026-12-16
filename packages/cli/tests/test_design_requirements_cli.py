@@ -10,7 +10,8 @@ import pytest
 from cloudwright.cost import CostEngine
 from cloudwright.spec import ArchSpec
 
-FIXTURES = Path(__file__).resolve().parents[3] / "examples/change-review"
+ROOT = Path(__file__).resolve().parents[3]
+FIXTURES = ROOT / "examples/change-review"
 
 
 def _run(directory, *args):
@@ -164,3 +165,29 @@ def test_dry_run_reports_the_configured_openai_model(monkeypatch):
     result = CliRunner().invoke(app, ["--json", "--dry-run", "design", "AWS web app"])
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["data"]["dry_run"]["model"] == GENERATE_MODEL
+
+
+@pytest.mark.parametrize("missing_sku", [False, True])
+def test_single_cloud_cost_discloses_transfer_and_unpriced_items(tmp_path, missing_sku):
+    proposal = ArchSpec.from_file(FIXTURES / "base.yaml")
+    if missing_sku:
+        next(component for component in proposal.components if component.id == "web").config["instance_type"] = (
+            "m5.unlisted"
+        )
+    filename = tmp_path / "proposal.yaml"
+    filename.write_text(proposal.to_yaml())
+
+    estimate = json.loads(_run(tmp_path, "--json", "cost", filename))["data"]["estimate"]
+    assert estimate["total_complete"] is False
+    assert estimate["omitted_transfer_connections"]
+    assert estimate["unpriced_components"] == (["web"] if missing_sku else [])
+    if missing_sku:
+        assert estimate["monthly_total"] is None
+        assert estimate["priced_subtotal"] == 435.43
+    else:
+        assert estimate["priced_subtotal"] == estimate["monthly_total"]
+
+    output = _run(tmp_path, "cost", filename)
+    assert "priced subtotal" in output
+    assert "Transfer volumes were unavailable" in output
+    assert ("Total unknown. No price for web." in output) is missing_sku

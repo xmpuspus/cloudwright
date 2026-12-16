@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import ArchitectureDiagram from "./components/ArchitectureDiagram";
 import CalmImportPanel from "./components/CalmImportPanel";
 import CorrectionPanel from "./components/CorrectionPanel";
@@ -18,6 +18,7 @@ import ConfirmDialog from "./components/ConfirmDialog";
 import EmptyState from "./components/EmptyState";
 import Icon, { type IconName } from "./components/Icon";
 import { parseApiError, formatApiError } from "./lib/apiError";
+import { pricingOptions } from "./lib/pricingOptions";
 import { useTheme } from "./lib/theme";
 import { useToast } from "./lib/toast";
 
@@ -67,6 +68,7 @@ interface CostEstimate {
   breakdown: { component_id: string; service: string; monthly: number; notes: string }[];
   currency: string;
   unpriced_components?: string[];
+  omitted_transfer_connections?: number[];
 }
 
 interface UsageInfo {
@@ -82,7 +84,6 @@ interface Message {
   content: string;
   isError?: boolean;
   spec?: ArchSpec;
-  yaml?: string;
   suggestions?: string[];
 }
 
@@ -164,10 +165,6 @@ function renderMarkdown(text: string): React.ReactNode[] {
 }
 
 async function analyzeSpec(spec: ArchSpec, signal: AbortSignal, refreshPrice = true): Promise<Analysis> {
-  const pricing = spec.metadata?.design_pricing as {
-    pricing_tier?: string;
-    workload_profile?: string | null;
-  } | undefined;
   const [costResult, valResult] = await Promise.all([
     refreshPrice ? fetch(`${API_BASE}/cost`, {
       method: "POST",
@@ -175,9 +172,8 @@ async function analyzeSpec(spec: ArchSpec, signal: AbortSignal, refreshPrice = t
       body: JSON.stringify({
         spec,
         require_known: true,
-        pricing_tier: pricing?.pricing_tier,
-        workload_profile: pricing ? pricing.workload_profile : spec.metadata?.workload_profile,
-        assess_requirements: Boolean(pricing) || Array.isArray(spec.metadata?.requirements),
+        ...pricingOptions(spec.metadata),
+        assess_requirements: Boolean(spec.metadata?.design_pricing) || Array.isArray(spec.metadata?.requirements),
       }),
       signal,
     }).then(r => r.ok ? r.json() : null).catch(() => null) : null,
@@ -208,6 +204,33 @@ function applyFreshAnalysis(spec: ArchSpec, analysis: Analysis): ArchSpec {
     cost_estimate: analysis.estimate,
     metadata: { ...metadata, requirements: analysis.requirements },
   };
+}
+
+function preserveModifyPricing(spec: ArchSpec, previous: ArchSpec | null): ArchSpec {
+  const previousMetadata = previous?.metadata;
+  if (!previousMetadata) return spec;
+  const { design_pricing, workload_profile, requirements } = previousMetadata;
+  if (!design_pricing && !workload_profile && !Array.isArray(requirements)) return spec;
+  const metadata = {
+    ...spec.metadata,
+    ...(design_pricing ? { design_pricing } : {}),
+    ...(workload_profile ? { workload_profile } : {}),
+    ...(Array.isArray(requirements) ? { requirements } : {}),
+  };
+  return { ...spec, metadata };
+}
+
+function downloadFilename(disposition: string, format: string): string {
+  const unicode = disposition.match(/\bfilename\*=UTF-8''([^;]+)/i)?.[1];
+  if (unicode) {
+    try {
+      return decodeURIComponent(unicode);
+    } catch {
+      // An invalid UTF-8 value falls back to the ASCII filename.
+    }
+  }
+  return disposition.match(/\bfilename=([^\s;]+)/)?.[1] ||
+    `architecture.${format === "terraform" ? "tf" : "yaml"}`;
 }
 
 interface StreamCallbacks {
@@ -291,6 +314,8 @@ function App() {
   const [baselineSpec, setBaselineSpec] = useState<ArchSpec | null>(null);
   const [baselineName, setBaselineName] = useState("");
   const [generationConfigured, setGenerationConfigured] = useState<boolean | null>(null);
+  const [generationProbeFailed, setGenerationProbeFailed] = useState(false);
+  const [generationProbeAttempt, setGenerationProbeAttempt] = useState(0);
   const [catalogReady, setCatalogReady] = useState<boolean | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
@@ -300,6 +325,7 @@ function App() {
     spec: ArchSpec;
     reviewSpec: ArchSpec;
     revision: number;
+    fallback?: ArchSpec;
   } | null>(null);
   const [inspection, setInspection] = useState<ReviewSelection | null>(null);
   const [returnToFinding, setReturnToFinding] = useState<ReviewSelection | null>(null);
@@ -334,18 +360,28 @@ function App() {
   useEffect(() => {
     const controller = new AbortController();
     fetch(`${API_BASE}/health/catalog`, { signal: controller.signal })
-      .then((response) => response.json())
+      .then((response) => {
+        if (!response.ok && response.status !== 503) throw new Error("Health check failed");
+        return response.json();
+      })
       .then((body) => {
-        if (!controller.signal.aborted) {
-          setGenerationConfigured(body.capabilities?.generation_configured === true);
-          setCatalogReady(body.capabilities?.catalog_ready === true);
-        }
+        if (controller.signal.aborted) return;
+        const ready = body?.capabilities?.catalog_ready;
+        const configured = body?.capabilities?.generation_configured;
+        if (typeof ready === "boolean") setCatalogReady(ready);
+        if (typeof configured !== "boolean") throw new Error("Missing generation status");
+        setGenerationConfigured(configured);
       })
       .catch(() => {
-        if (!controller.signal.aborted) setGenerationConfigured(false);
+        if (!controller.signal.aborted) setGenerationProbeFailed(true);
       });
     return () => controller.abort();
-  }, []);
+  }, [generationProbeAttempt]);
+
+  const retryGenerationProbe = () => {
+    setGenerationProbeFailed(false);
+    setGenerationProbeAttempt((attempt) => attempt + 1);
+  };
 
   const syncSpec = useCallback((spec: ArchSpec | null) => {
     currentSpecRef.current = spec;
@@ -364,6 +400,12 @@ function App() {
     }
   }, []);
 
+  const advanceRevision = useCallback(() => {
+    const next = ++revisionRef.current;
+    setRevision(next);
+    return next;
+  }, []);
+
   const beginRevision = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
@@ -376,20 +418,18 @@ function App() {
     setValidationSummary(null);
     setAnalysisTarget(null);
     setAnalysisPending(false);
-    const nextRevision = ++revisionRef.current;
-    setRevision(nextRevision);
-    return nextRevision;
-  }, []);
+    return advanceRevision();
+  }, [advanceRevision]);
 
   useEffect(() => {
     if (!analysisTarget) return;
-    const { spec, revision: requestedRevision } = analysisTarget;
+    const { spec, revision: requestedRevision, fallback } = analysisTarget;
     const controller = new AbortController();
     analysisAbortRef.current = controller;
     const timeout = window.setTimeout(async () => {
       const analysis = await analyzeSpec(spec, controller.signal);
       if (controller.signal.aborted || requestedRevision !== revisionRef.current) return;
-      syncSpec(applyFreshAnalysis(spec, analysis));
+      syncSpec(!analysis.estimate && fallback ? fallback : applyFreshAnalysis(spec, analysis));
       setValidationSummary(analysis.validation ?? null);
       setAnalysisPending(false);
     }, 180);
@@ -414,6 +454,11 @@ function App() {
     setMobilePane("workspace");
   }, []);
 
+  const clearReviewInspection = useCallback(() => {
+    setInspection(null);
+    setReturnToFinding(null);
+  }, []);
+
   // Grow the composer with its content, up to the CSS max-height.
   useEffect(() => {
     const node = inputRef.current;
@@ -427,7 +472,7 @@ function App() {
       if (!generationConfigured) return;
       const previousSpec = currentSpecRef.current;
       const isModify = previousSpec !== null;
-      const turnRevision = beginRevision();
+      let turnRevision = beginRevision();
       const controller = new AbortController();
       abortRef.current = controller;
       const isCurrent = () => turnRevision === revisionRef.current && !controller.signal.aborted;
@@ -435,7 +480,7 @@ function App() {
       setLoadingStage(isModify ? "modifying" : "generating");
 
       let finalSpec: ArchSpec | null = null;
-      let finalYaml = "";
+      let renderedDraft: string | undefined;
       let streamFailed = false;
       let streamError: unknown = null;
 
@@ -451,19 +496,22 @@ function App() {
         },
         onSpec: (spec) => {
           if (!isCurrent()) return;
+          turnRevision = advanceRevision();
+          clearReviewInspection();
           // Early render, so the diagram appears before pricing finishes.
+          const draft = { ...spec, cost_estimate: undefined };
+          renderedDraft = JSON.stringify(draft);
           authoredSpecRef.current = spec;
-          syncSpec({ ...spec, cost_estimate: undefined });
+          syncSpec(draft);
           finalSpec = spec;
           setLoadingStage("costing");
         },
         onValidation: (passed, total) => {
           if (isCurrent() && passed !== null) setValidationSummary({ passed, total: total ?? 0 });
         },
-        onDone: (spec, yaml) => {
+        onDone: (spec) => {
           if (!isCurrent()) return;
           finalSpec = spec;
-          finalYaml = yaml;
         },
         onUsage: (usage) => { if (isCurrent()) setLastUsage(usage); },
       };
@@ -495,34 +543,40 @@ function App() {
           const data = await res.json();
           if (!isCurrent()) return;
           if (!res.ok) throw new Error(formatApiError(data));
-          finalYaml = data.yaml;
           if (data.usage) setLastUsage(data.usage as UsageInfo);
           finalSpec = data.spec as ArchSpec;
         }
 
-        const authored = finalSpec as ArchSpec | null;
-        if (!authored) throw new Error("The server returned no architecture.");
+        const completed = finalSpec as ArchSpec | null;
+        if (!completed) throw new Error("The server returned no architecture.");
+        const authored = isModify ? preserveModifyPricing(completed, previousSpec) : completed;
         setLoadingStage("costing");
         const preserveAssessment = !isModify && Array.isArray(authored.metadata?.requirements);
         const analysis = await analyzeSpec({ ...authored, cost_estimate: undefined }, controller.signal, !preserveAssessment);
         if (!isCurrent()) return;
         const spec = preserveAssessment ? authored : applyFreshAnalysis(authored, analysis);
+        // A check can start while the earlier draft is visible. Only a quote
+        // change can share the draft's check revision.
+        if (renderedDraft !== JSON.stringify({ ...authored, cost_estimate: undefined })) {
+          turnRevision = advanceRevision();
+          clearReviewInspection();
+        }
         authoredSpecRef.current = spec;
         syncSpec(spec);
         setValidationSummary(analysis.validation ?? null);
         setLoadingStage("done");
 
         const verb = isModify ? "Modified" : "Designed";
+        const subtotal = spec.cost_estimate?.omitted_transfer_connections?.length;
         const cost = !spec.cost_estimate || spec.cost_estimate.unpriced_components?.length
           ? " Total cost unknown."
-          : ` Estimated cost: $${spec.cost_estimate.monthly_total.toFixed(2)}/mo.`;
+          : ` ${subtotal ? "Priced subtotal" : "Estimated cost"}: $${spec.cost_estimate.monthly_total.toFixed(2)}/mo.`;
         setMessages((prev) => [
           ...prev,
           {
             role: "assistant",
             content: `${verb} **${spec.name}** with ${spec.components.length} components on ${spec.provider.toUpperCase()}.${cost}`,
             spec,
-            yaml: finalYaml,
             suggestions: pickSuggestions(spec),
           },
         ]);
@@ -544,7 +598,7 @@ function App() {
         }
       }
     },
-    [beginRevision, generationConfigured, notify, rememberDraft, selectTab, syncSpec],
+    [advanceRevision, beginRevision, clearReviewInspection, generationConfigured, notify, rememberDraft, selectTab, syncSpec],
   );
 
   const sendMessage = useCallback(() => {
@@ -593,12 +647,10 @@ function App() {
         }
         const blob = await res.blob();
         const disposition = res.headers.get("Content-Disposition") || "";
-        const match = disposition.match(/filename=([^\s;]+)/);
-        const filename = match ? match[1] : `architecture.${format === "terraform" ? "tf" : "yaml"}`;
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = filename;
+        a.download = downloadFilename(disposition, format);
         a.click();
         URL.revokeObjectURL(url);
       } catch {
@@ -634,9 +686,18 @@ function App() {
   }, [commitSpec, syncFileName]);
 
   const recheck = useCallback(() => {
-    const spec = analysisTarget?.reviewSpec ?? currentSpecRef.current;
-    if (spec) commitSpec(spec, true);
-  }, [analysisTarget, commitSpec]);
+    const displayed = currentSpecRef.current;
+    if (!displayed) return;
+    const reviewSpec = analysisTarget?.reviewSpec ?? displayed;
+    const nextRevision = beginRevision();
+    setAnalysisPending(true);
+    setAnalysisTarget({
+      spec: { ...reviewSpec, cost_estimate: undefined },
+      reviewSpec,
+      revision: nextRevision,
+      fallback: displayed,
+    });
+  }, [analysisTarget, beginRevision]);
 
   const closeReviewInspection = useCallback(() => {
     if (!inspection) return;
@@ -672,11 +733,11 @@ function App() {
       const { spec } = await result.json() as { spec: ArchSpec };
       if (controller.signal.aborted) return;
       if (target === "baseline") {
+        clearReviewInspection();
         setBaselineSpec(spec);
         setBaselineName(file?.name ?? spec.name);
       } else {
-        setInspection(null);
-        setReturnToFinding(null);
+        clearReviewInspection();
         handleSpecChange(spec, true, file?.name ?? "");
         selectTab("diagram");
         tabRefs.current.diagram?.focus();
@@ -689,7 +750,7 @@ function App() {
         setOpening(false);
       }
     }
-  }, [handleSpecChange, selectTab]);
+  }, [clearReviewInspection, handleSpecChange, selectTab]);
 
   // Arrow-key roving focus across the tab list, per the WAI-ARIA tabs pattern.
   const onTabKeyDown = useCallback(
@@ -736,11 +797,6 @@ function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [selectTab, undo]);
-
-  const lastYaml = useMemo(
-    () => messages.filter((m) => m.yaml).pop()?.yaml ?? "",
-    [messages],
-  );
 
   const specRecord = currentSpec as unknown as Record<string, unknown>;
   const reviewSpecRecord = (analysisTarget?.reviewSpec ?? currentSpec) as unknown as Record<string, unknown>;
@@ -874,6 +930,12 @@ function App() {
         </div>
 
         <div className="composer">
+          {generationProbeFailed && (
+            <div className="composer__hint" role="status">
+              <span>Model availability is unknown.</span>
+              <button className="btn btn--sm" onClick={retryGenerationProbe}>Retry model check</button>
+            </div>
+          )}
           <div className="composer__box">
             <textarea
               ref={inputRef}
@@ -1031,13 +1093,13 @@ function App() {
 
           {visited.has("compliance") && (
             <section className="panel" id="panel-compliance" role="tabpanel" aria-labelledby="tab-compliance" hidden={activeTab !== "compliance"}>
-              {currentSpec ? <CompliancePanel spec={specRecord} apiBase={API_BASE} /> : panelPlaceholder("the control mapping")}
+              {currentSpec ? <CompliancePanel spec={specRecord} apiBase={API_BASE} revision={revision} /> : panelPlaceholder("the control mapping")}
             </section>
           )}
 
           {visited.has("plan") && (
             <section className="panel" id="panel-plan" role="tabpanel" aria-labelledby="tab-plan" hidden={activeTab !== "plan"}>
-              {currentSpec ? <PlanPanel spec={specRecord} apiBase={API_BASE} /> : panelPlaceholder("the deploy check")}
+              {currentSpec ? <PlanPanel spec={specRecord} apiBase={API_BASE} revision={revision} /> : panelPlaceholder("the deploy check")}
             </section>
           )}
 
@@ -1065,7 +1127,11 @@ function App() {
                       Open baseline file
                     </button>
                     {baselineSpec && (
-                      <button className="btn btn--sm" onClick={() => { setBaselineSpec(null); setBaselineName(""); }}>
+                      <button className="btn btn--sm" onClick={() => {
+                        clearReviewInspection();
+                        setBaselineSpec(null);
+                        setBaselineName("");
+                      }}>
                         Remove baseline
                       </button>
                     )}
@@ -1105,6 +1171,7 @@ function App() {
                     inspection={inspection}
                     onInspect={setInspection}
                     onCloseInspection={closeReviewInspection}
+                    onClearInspection={clearReviewInspection}
                     returnToFinding={returnToFinding}
                     onRestoredFocus={() => setReturnToFinding(null)}
                   />
@@ -1128,7 +1195,7 @@ function App() {
                 selectTab("diagram");
               }} />
               {currentSpec
-                ? <SpecPanel spec={currentSpec as ArchSpec & { boundaries?: { id: string; kind: string; label?: string; component_ids: string[] }[] }} yaml={lastYaml} apiBase={API_BASE} />
+                ? <SpecPanel spec={currentSpec as ArchSpec & { boundaries?: { id: string; kind: string; label?: string; component_ids: string[] }[] }} apiBase={API_BASE} />
                 : panelPlaceholder("the spec view")}
             </section>
           )}
@@ -1139,9 +1206,11 @@ function App() {
                 <div className="panel__body">
                   <h2 className="panel__title">Change this architecture in one sentence</h2>
                   <p className="panel__lede">
-                    {generationConfigured ? "Cost and validation refresh after each change."
-                      : "Prompt-based changes require a configured model key. You can edit directly in the diagram."}
+                    {generationConfigured === true ? "Cost and validation refresh after each change." :
+                      generationConfigured === false ? "Prompt-based changes require a configured model key. You can edit directly in the diagram." :
+                        generationProbeFailed ? "Model availability is unknown." : "Checking model availability…"}
                   </p>
+                  {generationProbeFailed && <button className="btn btn--sm" onClick={retryGenerationProbe}>Retry model check</button>}
                   <div style={{ display: "flex", gap: "var(--space-2)", maxWidth: 640 }}>
                     <input
                       className="field"

@@ -21,6 +21,7 @@ interface PlanResult {
 interface PlanPanelProps {
   spec: Record<string, unknown>;
   apiBase: string;
+  revision: number;
 }
 
 const TARGETS = [
@@ -29,7 +30,7 @@ const TARGETS = [
   { key: "pulumi-ts", label: "Pulumi (TS)" },
 ];
 
-export default function PlanPanel({ spec, apiBase }: PlanPanelProps) {
+export default function PlanPanel({ spec, apiBase, revision }: PlanPanelProps) {
   const [target, setTarget] = useState("terraform");
   const [result, setResult] = useState<PlanResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -41,7 +42,7 @@ export default function PlanPanel({ spec, apiBase }: PlanPanelProps) {
     setError(null);
     setLoading(false);
     return () => pending.current?.abort();
-  }, [apiBase, spec, target]);
+  }, [apiBase, revision, target]);
 
   async function run(runPlan: boolean) {
     pending.current?.abort();

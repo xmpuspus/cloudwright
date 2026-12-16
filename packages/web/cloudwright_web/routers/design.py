@@ -26,10 +26,19 @@ _SSE_HEADERS = {"X-Accel-Buffering": "no", "Cache-Control": "no-cache"}
 
 class DesignRequest(BaseModel):
     description: str = Field(..., min_length=5, max_length=2000)
-    provider: str = "aws"
-    region: str = "us-east-1"
+    provider: str | None = None
+    region: str | None = None
     budget_monthly: float | None = None
     compliance: list[str] = Field(default_factory=list)
+
+    def constraints(self) -> Constraints | None:
+        if self.region is None and self.budget_monthly is None and not self.compliance:
+            return None
+        return Constraints(
+            regions=[self.region] if self.region else [],
+            budget_monthly=self.budget_monthly,
+            compliance=self.compliance,
+        )
 
 
 class ModifyRequest(BaseModel):
@@ -44,12 +53,10 @@ async def design(req: DesignRequest, request: Request):
         return err
     try:
         architect = _singletons.get_architect()
-        constraints = None
-        if req.budget_monthly is not None or req.compliance:
-            constraints = Constraints(budget_monthly=req.budget_monthly, compliance=req.compliance)
+        options = {"provider": req.provider} if req.provider is not None else {}
         try:
             spec = await asyncio.wait_for(
-                asyncio.to_thread(architect.design, req.description, constraints), timeout=120
+                asyncio.to_thread(architect.design, req.description, req.constraints(), **options), timeout=120
             )
         except asyncio.TimeoutError:
             return error_response("llm_timeout", "Request timed out", "Try a simpler architecture description", 504)
@@ -80,9 +87,7 @@ async def design_stream(req: DesignRequest, request: Request):
 
     async def event_generator():
         architect = _singletons.get_architect()
-        constraints = None
-        if req.budget_monthly is not None or req.compliance:
-            constraints = Constraints(budget_monthly=req.budget_monthly, compliance=req.compliance)
+        options = {"provider": req.provider} if req.provider is not None else {}
 
         yield sse_event("generating", message="Generating architecture...")
 
@@ -94,7 +99,7 @@ async def design_stream(req: DesignRequest, request: Request):
             # waiting on it. Once ``Architect`` exposes an async path this
             # becomes truly cancel-safe.
             spec = await asyncio.wait_for(
-                asyncio.to_thread(architect.design, req.description, constraints),
+                asyncio.to_thread(architect.design, req.description, req.constraints(), **options),
                 timeout=_LLM_DESIGN_TIMEOUT_S,
             )
         except asyncio.TimeoutError:
@@ -205,8 +210,10 @@ async def modify_stream(req: ModifyRequest, request: Request):
 
         yield sse_event("costing", message="Estimating cost...")
         try:
-            cost_estimate = await asyncio.to_thread(_singletons.get_cost_engine().estimate, updated)
-            updated = updated.model_copy(update={"cost_estimate": cost_estimate})
+            cost_estimate = updated.cost_estimate
+            if cost_estimate is None and "requirements" not in updated.metadata:
+                cost_estimate = await asyncio.to_thread(_singletons.get_cost_engine().estimate, updated)
+                updated = updated.model_copy(update={"cost_estimate": cost_estimate})
             yield sse_event("costed", cost_estimate=cost_estimate.model_dump() if cost_estimate else None)
         except Exception:
             log.warning("Cost estimation failed in modify stream", exc_info=True)

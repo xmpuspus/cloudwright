@@ -23,13 +23,6 @@ from cloudwright.spec import (
 )
 from cloudwright.validator import Validator
 
-try:
-    from dotenv import load_dotenv
-
-    load_dotenv()
-except ImportError:
-    pass
-
 HAS_LLM = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("OPENAI_API_KEY"))
 skip_no_llm = pytest.mark.skipif(not HAS_LLM, reason="No LLM API key available")
 
@@ -366,7 +359,7 @@ class TestCostEngine:
         assert "postgres" in notes
 
     def test_compare_providers_aws_to_gcp(self, cost_engine, three_tier):
-        alts = cost_engine.compare_providers(three_tier, ["gcp"])
+        alts = cost_engine.compare_providers(three_tier, ["gcp"], workload_profile="medium")
         assert len(alts) == 1
         gcp_alt = alts[0]
         assert gcp_alt.provider == "gcp"
@@ -374,7 +367,7 @@ class TestCostEngine:
         assert gcp_alt.spec is not None
 
     def test_compare_providers_aws_to_azure(self, cost_engine, three_tier):
-        alts = cost_engine.compare_providers(three_tier, ["azure"])
+        alts = cost_engine.compare_providers(three_tier, ["azure"], workload_profile="medium")
         assert len(alts) == 1
         assert alts[0].provider == "azure"
         assert alts[0].monthly_total > 0
@@ -796,8 +789,8 @@ class TestIntegrationFlows:
 
     def test_cross_cloud_pricing_consistency(self, cost_engine, three_tier):
         """All cloud providers should return non-zero pricing."""
-        aws_estimate = cost_engine.estimate(three_tier)
-        alts = cost_engine.compare_providers(three_tier, ["gcp", "azure"])
+        aws_estimate = cost_engine.estimate(three_tier, workload_profile="medium")
+        alts = cost_engine.compare_providers(three_tier, ["gcp", "azure"], workload_profile="medium")
 
         assert aws_estimate.monthly_total > 0, "AWS pricing is $0"
         for alt in alts:
@@ -935,7 +928,7 @@ class TestLLM:
         spec.cost_estimate = engine.estimate(spec)
         assert spec.cost_estimate.monthly_total > 0
 
-        alts = engine.compare_providers(spec, ["gcp", "azure"])
+        alts = engine.compare_providers(spec, ["gcp", "azure"], workload_profile="medium")
         assert len(alts) == 2
         for alt in alts:
             assert alt.monthly_total > 0

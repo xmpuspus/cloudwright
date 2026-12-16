@@ -125,6 +125,65 @@ def test_racing_create_removes_only_this_invocations_duplicate(tmp_path, action)
 
 
 @pytest.mark.parametrize("action", ADAPTERS)
+def test_stale_concurrent_create_cannot_remove_current_comment(tmp_path, action):
+    flow = ActionHarness(tmp_path)
+    flow.pair()
+    flow.seed_service()
+    flow.service_path.write_text(json.dumps({**flow.service(), "racing_stale_create": True}))
+    outputs, _, markdown = flow.collect(action)
+    result = flow.guarded_post(action, outputs)
+    assert result.returncode == 0 and "Created Cloudwright comment 12" in result.stdout
+    assert flow.service()["writes"] == ["POST"]
+    assert flow.service()["comments"][-1]["body"] == markdown
+
+
+@pytest.mark.parametrize(("revision", "existing"), [("sha", False), ("base_sha", True)])
+def test_comment_delivery_detects_advancement_during_write(tmp_path, revision, existing):
+    flow = ActionHarness(tmp_path)
+    flow.pair()
+    flow.seed_service()
+    action = "cloudwright-pr-comment"
+    outputs, _, _ = flow.collect(action)
+    if existing:
+        assert flow.guarded_post(action, outputs).returncode == 0
+    flow.service_path.write_text(json.dumps({**flow.service(), "advance_during_write": revision}))
+    result = flow.guarded_post(action, outputs)
+    assert result.returncode == 2 and "advanced during delivery" in result.stderr
+    assert "current comment could not be verified" in flow.summary.read_text()
+    state = flow.service()
+    assert state["writes"] == (["POST", "PATCH", "PATCH"] if existing else ["POST", "DELETE"])
+    if existing:
+        body = state["comments"][-1]["body"]
+        assert "current revisions is pending" in body and "Base commit" not in body
+
+
+def test_stale_update_leaves_the_current_comment_intact(tmp_path):
+    flow = ActionHarness(tmp_path)
+    base, _ = flow.pair()
+    flow.seed_service()
+    action = "cloudwright-pr-comment"
+    outputs, _, old_body = flow.collect(action)
+    assert flow.guarded_post(action, outputs).returncode == 0
+    current_body = old_body.replace(f"Base commit `{base}`", f"Base commit `{'0' * 40}`")
+    state = {**flow.service(), "advance_during_write": "base_sha", "current_comment_after_advance": current_body}
+    flow.service_path.write_text(json.dumps(state))
+    assert flow.guarded_post(action, outputs).returncode == 2
+    assert flow.service()["writes"] == ["POST", "PATCH"]
+    assert flow.service()["comments"][-1]["body"] == current_body
+
+
+def test_comment_write_requires_matching_acknowledgment(tmp_path):
+    flow = ActionHarness(tmp_path)
+    flow.pair()
+    flow.seed_service()
+    flow.service_path.write_text(json.dumps({**flow.service(), "wrong_write_body": True}))
+    outputs, _, _ = flow.collect("cloudwright-pr-comment")
+    result = flow.guarded_post("cloudwright-pr-comment", outputs)
+    assert result.returncode == 2 and "did not acknowledge" in result.stderr
+    assert "Created PR comment" not in flow.summary.read_text()
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
 def test_comment_search_stops_at_first_match_in_large_discussion(tmp_path, action):
     flow = ActionHarness(tmp_path)
     flow.pair()
@@ -196,17 +255,32 @@ def test_rename_and_missing_head_have_distinct_results(tmp_path, action):
     assert flow.gate(action, outputs).returncode == 1
 
 
+@pytest.mark.parametrize("checks", ["validate,cost,score,lint", "policy"])
+@pytest.mark.parametrize(("fail_on", "exit_status"), [("error", 1), ("none", 0)])
+def test_missing_head_cannot_pass_selected_enforcement(tmp_path, checks, fail_on, exit_status):
+    flow = ActionHarness(tmp_path)
+    flow.pair()
+    (flow.workspace / "spec.yaml").unlink()
+    head = flow.commit("Remove required architecture input")
+    flow.put("spec.yaml", "fixture: with-controls\n")
+    outputs, report, markdown = flow.collect("cloudwright", CW_HEAD_SHA=head, CW_CHECKS=checks, CW_FAIL_ON=fail_on)
+    assert report["review"] is None and "head architecture spec is absent" in markdown
+    assert flow.gate("cloudwright", outputs).returncode == exit_status
+
+
 @pytest.mark.parametrize("action", ADAPTERS)
-def test_terraform_change_is_visible_without_preview_evidence(tmp_path, action):
+@pytest.mark.parametrize("filename", ["main.tf", "terraform.tfstate.backup"])
+def test_terraform_change_is_visible_without_preview_evidence(tmp_path, action, filename):
     flow = ActionHarness(tmp_path)
     base, _ = flow.pair("with-controls", "with-controls")
-    flow.put("module/main.tf", f"# {CANARY}\n")
+    flow.put(f"module/{filename}", f"# {CANARY}\n")
     head = flow.commit("Terraform-only change")
     outputs, report, markdown = flow.collect(action, CW_BASE_SHA=base, CW_HEAD_SHA=head)
     assert report["terraform_changes"] == 1 and "Terraform plan evidence unavailable" in markdown
+    assert report["review"] is None and report["scope"] == "Terraform plan review"
     assert flow.gate(action, outputs).returncode == 0
     outputs, report, _ = flow.collect(action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_REQUIRE="preview")
-    assert report["review"]["checks"][0]["status"] == "skipped"
+    assert report["terraform_plan"]["preview_status"] == "skipped"
     assert flow.gate(action, outputs).returncode == 1
 
 
@@ -217,3 +291,59 @@ def test_unavailable_validator_cannot_pass_a_required_check(tmp_path, action):
     outputs, report, _ = flow.collect(action, TEST_MODE="no_validator", CW_REQUIRE="no-introduced-blockers")
     assert report["review"]["checks"][1]["status"] == "unavailable"
     assert flow.gate(action, outputs).returncode == 1
+
+
+@pytest.mark.parametrize("mode", ["normal", "no_validator"])
+@pytest.mark.parametrize(("fail_on", "expected"), [("error", 1), ("none", 0)])
+def test_paired_evidence_keeps_selected_head_validation(tmp_path, mode, fail_on, expected):
+    flow = ActionHarness(tmp_path)
+    flow.pair()
+    outputs, report, body = flow.collect("cloudwright", CW_CHECKS="validate", CW_FAIL_ON=fail_on, TEST_MODE=mode)
+    assert report["review"]["decision"] == "satisfied"
+    if mode == "no_validator":
+        assert "Head-only validation evidence unavailable" in body
+    else:
+        assert "Head-only validation: 1 of 1 frameworks failed" in body
+    assert [call[1] for call in flow.calls()] == ["check", "validate"]
+    assert flow.gate("cloudwright", outputs).returncode == expected
+
+
+def test_candidate_workflows_assess_json_with_read_only_tokens():
+    workflows = ACTIONS.parent / "workflows"
+    preview = yaml.load((workflows / "cloudwright-pr-preview.yml").read_text(), Loader=yaml.BaseLoader)
+    architecture = yaml.load((workflows / "architecture-review.yml").read_text(), Loader=yaml.BaseLoader)
+    for definition in (preview, architecture):
+        assert "**/*.json" in definition["on"]["pull_request"]["paths"]
+        assert "**/*.tfstate.backup" in definition["on"]["pull_request"]["paths"]
+    assert set(preview["permissions"].values()) == {"read"}
+    assert set(architecture["jobs"]["review"]["permissions"].values()) == {"read"}
+    inputs = preview["jobs"]["preview"]["steps"][-1]["with"]
+    assert inputs["install-source"] == "candidate" and inputs["comment"] == "false"
+    assert inputs["artifact-name"] == "cloudwright-pr-review-v1-${{ github.run_attempt }}"
+    assert inputs["discover-spec"] == "${{ vars.CLOUDWRIGHT_SPEC_PATH == '' }}"
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+def test_discovery_prefers_a_changed_architecture_over_the_fallback(tmp_path, action):
+    flow = ActionHarness(tmp_path)
+    flow.put("default.yaml", "fixture: with-controls\n")
+    flow.put("service-spec.yaml", "fixture: base\n")
+    base = flow.commit("Create default and service architecture")
+    flow.put("service-spec.yaml", "fixture: head-saved\n")
+    flow.put(".github/config-spec.yaml", "unrelated: true\n")
+    head = flow.commit("Resize the service architecture")
+    outputs, report, body = flow.collect(
+        action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_SPEC="default.yaml", CW_DISCOVER_SPEC="true"
+    )
+    assert report["head_spec"] == "service-spec.yaml"
+    assert report["cost_delta_monthly"] == pytest.approx(140.16)
+    assert "Selected one of 1 changed architecture paths" in body
+    assert flow.gate(action, outputs).returncode == 0
+
+
+def test_candidate_artifact_identifies_its_run_attempt(tmp_path):
+    flow = ActionHarness(tmp_path)
+    flow.pair()
+    _, report, body = flow.collect("cloudwright-pr-comment", GITHUB_RUN_ID="987", GITHUB_RUN_ATTEMPT="2")
+    assert report["source_run_id"] == 987 and report["source_run_attempt"] == 2
+    assert "source_run_id" not in body

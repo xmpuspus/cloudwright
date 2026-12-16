@@ -49,7 +49,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added the [billing reconciliation](docs/finops-reconciliation.md),
   [forecast accuracy](docs/forecast-accuracy.md), and [inference costs](docs/inference-costs.md) guides.
 
-## [1.11.0] - 2026-12-14
+## [1.13.0]
+
+### Added
+
+- Edit migration projects and evidence in the browser using YAML or JSON. Download
+  edited inputs and assessments, and recheck closure against the current revision.
+- Import timestamped inventory into a draft migration project. Review dependency
+  decisions and scope, then explicitly adopt the draft for migration planning.
+- Import FINOS CALM architectures across CLI, browser, terminal, and MCP. Recover
+  the exact source, inspect the mapping report, and use an explicit mapped-only
+  projection for supported cloud resources.
+- Inspect paired architecture revisions in a packaged MCP App with read-only graph
+  navigation and recheck. Clients can read the text and structured tool result.
+
+## [1.12.0]
+
+### Added
+
+- Review paired revisions in a keyboard-driven terminal. Search changes and findings,
+  inspect a row, return to the same selection, and save a reviewed draft as a new file.
+- Export FINOS CALM 1.3 architectures with stable relationship IDs. Report CALM
+  schema and approved-pattern checks separately, including expected and observed
+  relationship endpoints.
+- Compare priced architecture corrections against budgets, demand floors, selected
+  controls, and explicit transfer assumptions. Review proposed edits in CLI, browser,
+  terminal, API, and MCP before adopting a correction.
+- Review saved Terraform JSON plans against the exact proposed revision. Report plan
+  coverage, evidence status, and create, update, delete, and replacement counts.
+
+## [1.11.0] - 2026-12-16
 
 ### Added
 

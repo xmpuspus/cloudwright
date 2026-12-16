@@ -279,6 +279,8 @@ async def test_billing_frames_show_exact_focus_and_cost_context(designs, width):
         search.value = "focus unmatched charges"
         await pilot.press("enter")
         assert terminal.inspected == "billing:unmatched"
+        terminal._accept_review(terminal.revision, terminal.requested_review, terminal.report)
+        assert terminal.inspected == "billing:unmatched"
         detail = str(terminal.query_one("#review-detail", Static).render())
         assert "Billed actual: -0.9897 USD" in detail
         assert "Effective actual: -1 USD" in detail
@@ -313,6 +315,8 @@ async def test_inference_terminal_artifacts_preserve_report_values(designs, widt
         search = terminal.query_one("#review-search", Input)
         search.value = "inference price crossing"
         await pilot.press("enter")
+        assert terminal.inspected == "inference:crossing"
+        terminal._accept_review(terminal.revision, terminal.requested_review, terminal.report)
         assert terminal.inspected == "inference:crossing"
         rendered = str(terminal.query_one("#review-detail", Static).render())
         if reference:

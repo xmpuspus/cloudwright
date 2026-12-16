@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { parseApiError } from "../lib/apiError";
+import { pricingOptions, type PricingOptions } from "../lib/pricingOptions";
 import EmptyState from "./EmptyState";
 import FindingCard from "./FindingCard";
 
@@ -32,6 +33,7 @@ interface Price {
   status: string;
   reason?: string | null;
   monthly_total: number | null;
+  priced_subtotal?: number | null;
   breakdown: { component_id: string; monthly: number }[];
   unpriced_components: string[];
   omitted_transfer_connections: number[];
@@ -63,6 +65,7 @@ interface ChangeReview {
   changes: FieldChange[];
   findings: FindingChange[];
   cost: { base: Price | null; head: Price | null; delta_monthly: number | null };
+  pricing_inputs: PricingOptions;
   decision: string;
   checks: ReviewCheck[];
   introduced_blockers: number | null;
@@ -96,6 +99,7 @@ interface ReviewPanelProps {
   inspection: ReviewSelection | null;
   onInspect: (selection: ReviewSelection) => void;
   onCloseInspection: () => void;
+  onClearInspection: () => void;
   returnToFinding: ReviewSelection | null;
   onRestoredFocus: () => void;
 }
@@ -152,6 +156,14 @@ function ChangeSummary({ report, onInspectEdge, edgeRef }: {
         <div><dt>Change / month</dt><dd>{money(delta_monthly)}</dd></div>
         <div><dt>Policy verdict</dt><dd>{report.decision}</dd></div>
         <div><dt>Introduced blockers</dt><dd>{report.introduced_blockers ?? "Unknown"}</dd></div>
+      </dl>
+      <dl className="review-checks">
+        <div><dt>Pricing tier for both revisions</dt><dd>{report.pricing_inputs.pricing_tier.replaceAll("_", " ")}</dd></div>
+        <div><dt>Workload profile for both revisions</dt><dd>{report.pricing_inputs.workload_profile ?? "No profile"}</dd></div>
+        {([["Base", base], ["Current", head]] as const).map(([label, price]) => (
+          price?.monthly_total === null && typeof price.priced_subtotal === "number" &&
+          <div key={label}><dt>{label} priced subtotal / month</dt><dd>{money(price.priced_subtotal)}</dd></div>
+        ))}
       </dl>
       <dl className="review-checks">
         {report.checks.map(({ name, status, reason }) => (
@@ -221,7 +233,7 @@ function ChangeSummary({ report, onInspectEdge, edgeRef }: {
 
 export default function ReviewPanel({
   spec, pairedHead, baseline, apiBase, revision, disabled, inspection, onInspect,
-  onCloseInspection, returnToFinding, onRestoredFocus,
+  onCloseInspection, onClearInspection, returnToFinding, onRestoredFocus,
 }: ReviewPanelProps) {
   const [wellArchitected, setWellArchitected] = useState(false);
   const [framework, setFramework] = useState("soc2");
@@ -276,6 +288,7 @@ export default function ReviewPanel({
               base: baseline, head: reviewTarget, compliance: [framework], well_architected: wellArchitected,
               calm: calmPolicy !== "off",
               requirements: calmPolicy === "required" ? ["calm-pattern"] : [],
+              ...pricingOptions(reviewTarget.metadata),
             }
             : { spec: reviewTarget, well_architected: wellArchitected }),
           signal: controller.signal,
@@ -370,7 +383,10 @@ export default function ReviewPanel({
       {baseline ? (
         <label className="review-options">
           Policy
-          <select value={framework} className="field" onChange={(event) => setFramework(event.target.value)}>
+          <select value={framework} className="field" onChange={(event) => {
+            onClearInspection();
+            setFramework(event.target.value);
+          }}>
             <option value="soc2">SOC 2</option>
             <option value="hipaa">HIPAA</option>
             <option value="pci-dss">PCI DSS</option>
@@ -380,7 +396,10 @@ export default function ReviewPanel({
         </label>
       ) : <p className="panel__lede">Review the current architecture. Open a baseline to compare revisions.</p>}
       <label className="checkbox review-options">
-        <input type="checkbox" checked={wellArchitected} onChange={(event) => setWellArchitected(event.target.checked)} />
+        <input type="checkbox" checked={wellArchitected} onChange={(event) => {
+          onClearInspection();
+          setWellArchitected(event.target.checked);
+        }} />
         Include Well-Architected checks
       </label>
       <label className="review-options">
@@ -391,7 +410,10 @@ export default function ReviewPanel({
           <option value="required">Required</option>
         </select>
       </label>
-      <button ref={runButton} className="btn btn--primary" onClick={() => requestReview((count) => count + 1)} disabled={loading || disabled}>
+      <button ref={runButton} className="btn btn--primary" onClick={() => {
+        onClearInspection();
+        requestReview((count) => count + 1);
+      }} disabled={loading || disabled}>
         {loading ? "Reviewing..." : "Run review"}
       </button>
 

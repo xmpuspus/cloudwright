@@ -5,11 +5,15 @@ on:
     paths:
       - '**/*.yaml'
       - '**/*.yml'
+      - '**/*.json'
       - '**/*.tf'
-      - '**/*.tf.json'
+      - '**/*.tfvars'
       - '**/*.tfstate'
+      - '**/*.tfstate.backup'
+      - '**/.terraform.lock.hcl'
       - '.cloudwright/**'
       - '.github/actions/cloudwright*/**'
+      - '.github/workflows/cloudwright-pr-preview.yml'
 
 concurrency:
   group: cloudwright-pr-preview-${{ github.event.pull_request.number }}
@@ -17,7 +21,7 @@ concurrency:
 
 permissions:
   contents: read
-  pull-requests: write
+  pull-requests: read
 
 jobs:
   preview:
@@ -29,9 +33,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Advisory review and PR comment
+      - name: Advisory architecture review
         uses: ./.github/actions/cloudwright-pr-comment
         with:
           spec-path: ${{ vars.CLOUDWRIGHT_SPEC_PATH || 'packages/core/cloudwright/data/templates/three_tier_web.yaml' }}
+          discover-spec: ${{ vars.CLOUDWRIGHT_SPEC_PATH == '' }}
           compliance: soc2
           install-source: candidate
+          comment: 'false'
+          artifact-name: cloudwright-pr-review-v1-${{ github.run_attempt }}

@@ -40,12 +40,18 @@ def _validate_document_values(parsed: object) -> None:
         if len(path) > 64 or remaining == 0:
             raise HTTPException(status_code=422, detail="Architecture document is too deeply nested or complex")
         remaining -= 1
-        if isinstance(value, float) and not isfinite(value):
+        if isinstance(value, bytes):
+            location = ".".join(path) or "document"
+            raise HTTPException(status_code=422, detail=f"Binary data in ArchSpec field: {location}")
+        elif isinstance(value, float) and not isfinite(value):
             location = ".".join(path) or "document"
             raise HTTPException(status_code=422, detail=f"Nonfinite number in ArchSpec field: {location}")
         elif isinstance(value, dict):
+            if any(isinstance(key, bytes) for key in value):
+                location = ".".join(path) or "document"
+                raise HTTPException(status_code=422, detail=f"Binary key in ArchSpec field: {location}")
             queue.extend((child, (*path, str(key))) for key, child in value.items())
-        elif isinstance(value, list):
+        elif isinstance(value, (list, set, tuple, frozenset)):
             queue.extend((child, (*path, str(index))) for index, child in enumerate(value))
 
 

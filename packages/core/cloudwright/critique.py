@@ -12,12 +12,14 @@ LLM) and is the engine behind two things:
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from cloudwright.linter import lint
 from cloudwright.scorer import Scorer
-from cloudwright.validator import Validator
+from cloudwright.validator import ConnectionSubject, Validator, parallel_connection_subjects
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec
@@ -80,9 +82,11 @@ def critique(
     *,
     compliance: list[str] | None = None,
     well_architected: bool = False,
+    parallel_connections: frozenset[ConnectionSubject] | None = None,
 ) -> CritiqueReport:
     """Run scorer + linter + validator and merge into one severity-ranked report."""
     result = Scorer().score(spec)
+    parallel = parallel_connection_subjects(spec) if parallel_connections is None else parallel_connections
     findings: list[CritiqueFinding] = []
 
     for w in lint(spec):
@@ -104,17 +108,29 @@ def critique(
     for vr in validation:
         for ch in vr.checks:
             if not ch.passed:
-                subjects = [(subject, None) for subject in ch.subjects]
-                subjects.extend((None, edge) for edge in ch.connection_subjects)
-                for subject, connection in subjects or [(None, None)]:
+                subjects = [(subject, None, None) for subject in ch.subjects]
+                subjects.extend(
+                    (None, edge, qualifier)
+                    for edge, qualifier in zip(ch.connection_subjects, ch.connection_qualifiers, strict=True)
+                )
+                for subject, connection, qualifier in subjects or [(None, None, None)]:
+                    region = subject if ch.subject_kind == "region" else None
+                    code = f"{vr.framework}:{ch.name}"
+                    rule_id = f"{code}:{region}" if region else None
+                    if connection in parallel and qualifier is not None:
+                        digest = hashlib.sha256(json.dumps(qualifier).encode()).hexdigest()
+                        rule_id = f"{code}:parallel:{digest}"
                     findings.append(
                         CritiqueFinding(
                             severity=_norm_severity(ch.severity),
                             source="validator",
-                            code=f"{vr.framework}:{ch.name}",
-                            message=ch.detail or ch.name,
+                            code=code,
+                            message=f"Unauthorized region: {region}"
+                            if region and not region.endswith(" (location unknown)")
+                            else ch.detail or ch.name,
                             recommendation=ch.recommendation,
-                            component=subject,
+                            component=None if region else subject,
+                            rule_id=rule_id,
                             connection=connection,
                         )
                     )

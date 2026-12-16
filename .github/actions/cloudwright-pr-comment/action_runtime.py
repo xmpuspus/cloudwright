@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,10 @@ from public_report import (
     MARKER_RE,
     money,
     object_or_empty,
+    project_calm,
+    project_plan,
     project_review,
+    public_path,
     render,
     safe_id,
 )
@@ -23,7 +27,7 @@ from public_report import (
 SHA = re.compile(r"[0-9a-f]{40}")
 REPOSITORY = re.compile(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+")
 KNOWN_CHECKS = {"validate", "cost", "score", "analyze", "lint", "diff", "policy"}
-POLICY_REQUIREMENTS = {"no-introduced-blockers", "preview"}
+POLICY_REQUIREMENTS = {"no-introduced-blockers", "preview", "calm-pattern"}
 LIMIT = 2_000_000
 
 
@@ -98,6 +102,33 @@ def _changed_paths(base, head):
     return renames, set(paths)
 
 
+def _read_local_input(path, *, missing_ok=False, limit=LIMIT):
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        if missing_ok:
+            return None
+        raise ReviewError("The local review input is missing.") from None
+    except OSError:
+        raise ReviewError("The local review input could not be opened safely.") from None
+    with os.fdopen(descriptor, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ReviewError("The local review input must be a regular file.")
+        content = stream.read(limit + 1)
+    if len(content) > limit:
+        raise ReviewError("A local review input exceeded its size limit.")
+    return content
+
+
+def _materialize_spec(scratch, label, source_path, content):
+    if content is None:
+        return None
+    suffix = ".json" if Path(source_path).suffix.lower() == ".json" else ".yaml"
+    output = scratch / (label + suffix)
+    output.write_bytes(content)
+    return output
+
+
 def _decode_json(raw):
     if len(raw) > LIMIT:
         raise ReviewError("The CLI returned more than 2 MB of JSON output.")
@@ -154,6 +185,7 @@ def _evaluate_policy(report, head, policy, workload, fail_on):
         evaluation = engine.evaluate(current, rules, cost_estimate=estimate)
     except Exception:
         raise ReviewError("Custom policy could not evaluate the head specification and its current pricing.") from None
+    report["policy"]["evaluated"] = True
     report["diagnostics"].append(
         f"Baseline custom policy on current head pricing returned {evaluation.deny_count} denied and "
         f"{evaluation.warn_count} warning rules."
@@ -174,28 +206,42 @@ def _evaluate_policy(report, head, policy, workload, fail_on):
     )
 
 
+def _compliance_key(name):
+    normalized = re.sub(r"[^a-z0-9]", "", name.lower()) if isinstance(name, str) else ""
+    return "fedramp" if normalized == "fedrampmoderate" else normalized
+
+
+def _validate_head(report, head, frameworks, fail_on):
+    if not frameworks:
+        report["diagnostics"].append("Single-spec validation was skipped because no compliance framework was selected.")
+        return 0
+    data, _ = _invoke("validate", head, "--compliance", ",".join(frameworks))
+    results = data.get("results")
+    if not isinstance(results, list) or any(type(object_or_empty(item).get("passed")) is not bool for item in results):
+        raise ReviewError("validate did not provide usable results in data.results.")
+    assessed = {_compliance_key(item.get("framework")) for item in results}
+    missing = {_compliance_key(name) for name in frameworks} - assessed
+    failed = sum(not item["passed"] for item in results)
+    if results:
+        report["diagnostics"].append(f"Head-only validation: {failed} of {len(results)} frameworks failed.")
+    if missing:
+        report["diagnostics"].append(
+            f"Head-only validation evidence unavailable for {len(missing)} selected frameworks."
+        )
+    return int(bool(missing or failed) and fail_on != "none")
+
+
 def _supplemental(report, checks, files, frameworks, workload, fail_on):
     """Run legacy single-spec checks that supplement or replace a paired review."""
     head, policy = files
     if not head:
+        if checks and fail_on != "none":
+            report["diagnostics"].append("Selected architecture checks require the head specification.")
+            return 1
         return 0
     diagnostics, worst = report["diagnostics"], 0
-    if "validate" in checks and not report["review"]:
-        if not frameworks:
-            diagnostics.append("Single-spec validation was skipped because no compliance framework was selected.")
-        else:
-            data, _ = _invoke("validate", head, "--compliance", ",".join(frameworks))
-            results = data.get("results")
-            if (
-                not isinstance(results, list)
-                or not results
-                or any(type(object_or_empty(item).get("passed")) is not bool for item in results)
-            ):
-                raise ReviewError("validate did not provide usable results in data.results.")
-            failed = sum(not item["passed"] for item in results)
-            diagnostics.append(f"Head-only validation: {failed} of {len(results)} frameworks failed.")
-            if failed and fail_on != "none":
-                worst = 1
+    if "validate" in checks:
+        worst = _validate_head(report, head, frameworks, fail_on)
     if "cost" in checks and not report["review"]:
         args = ["--workload-profile", workload] if workload else []
         data, _ = _invoke("cost", head, *args)
@@ -237,6 +283,15 @@ def _supplemental(report, checks, files, frameworks, workload, fail_on):
     return worst
 
 
+def _candidate_architecture(path):
+    location = PurePosixPath(path)
+    if location.suffix.lower() not in (".yaml", ".yml", ".json") or path.startswith(".github/"):
+        return False
+    return path.startswith("examples/change-review/") or bool(
+        re.search(r"(?:^|[-_.])(?:arch|architecture|spec|archspec)(?:$|[-_.])", location.stem.lower())
+    )
+
+
 def _inputs(report, scratch, opts):
     pr = opts.get("CW_EVENT") == "pull_request"
     base_input, head_input = opts.get("CW_BASE_SHA", ""), opts.get("CW_HEAD_SHA", "")
@@ -246,33 +301,58 @@ def _inputs(report, scratch, opts):
     base_ref = base_input or opts.get("CW_BASE_REF")
     if base_ref:
         base = _commit(base_ref)
+    elif not pr and opts.get("CW_OLD_SPEC"):
+        base = None
     else:
         parent = _git("rev-parse", "--verify", "HEAD~1")
-        base = _commit("HEAD~1") if parent.returncode == 0 else None
+        if parent.returncode == 0:
+            base = _commit("HEAD~1")
+        else:
+            current = _git("cat-file", "commit", "HEAD")
+            headers = current.stdout.split(b"\n\n", 1)[0].splitlines()
+            if current.returncode or any(header.startswith(b"parent ") for header in headers):
+                raise ReviewError(
+                    "The baseline revision is unavailable. Check out the repository with its base history."
+                )
+            base = None
     report.update(base_sha=base, head_sha=head)
     renames, paths = _changed_paths(base, head) if base else ({}, set())
     report["terraform_changes"] = sum(
-        path.endswith((".tf", ".tf.json", ".tfstate", ".tfstate.backup")) for path in paths
+        path.endswith(
+            (".tf", ".tf.json", ".tfstate", ".tfstate.backup", ".tfvars", ".tfvars.json", ".terraform.lock.hcl")
+        )
+        for path in paths
     )
 
     path = _path(opts.get("CW_SPEC", ""))
+    if pr and opts.get("CW_DISCOVER_SPEC") == "true":
+        candidates = sorted({renames.get(item, item) for item in paths if _candidate_architecture(item)})
+        if candidates:
+            path = candidates[0]
+            report["diagnostics"].append(f"Selected one of {len(candidates)} changed architecture paths.")
+        else:
+            report["diagnostics"].append("Used the default architecture because no changed path matched discovery.")
     old_path = next((old for old, new in renames.items() if new == path), path)
     new_path = renames.get(path, path)
-    report["head_spec"] = safe_id(new_path)
-    head_blob, base_blob = _blob(head, new_path), _blob(base, old_path) if base else None
+    report["head_spec"] = public_path(new_path)
+    report["head_from_workspace"] = not pr
+    if pr:
+        head_blob = _blob(head, new_path)
+    else:
+        workspace = Path(opts.get("GITHUB_WORKSPACE") or Path.cwd()).resolve()
+        current = workspace / new_path
+        if not current.resolve().is_relative_to(workspace):
+            raise ReviewError("The generated architecture input must stay inside the workspace.")
+        head_blob = _read_local_input(current, missing_ok=True)
+    base_blob = _blob(base, old_path) if base else None
     if not pr and opts.get("CW_OLD_SPEC"):
-        previous = Path(opts["CW_OLD_SPEC"])
-        if not previous.is_file() or previous.stat().st_size > LIMIT:
-            raise ReviewError("The manual baseline spec is absent or exceeds 2 MB.")
-        base_blob = previous.read_bytes()
+        old_path = opts["CW_OLD_SPEC"]
+        base_blob = _read_local_input(Path(old_path))
         report["manual_baseline"] = True
-    before = scratch / "before.yaml"
-    after = scratch / "after.yaml"
-    if base_blob is not None:
-        before.write_bytes(base_blob)
-    if head_blob is not None:
-        after.write_bytes(head_blob)
-    if old_path != new_path:
+    report["architecture_changed"] = old_path != new_path or base_blob != head_blob
+    before = _materialize_spec(scratch, "before", old_path, base_blob)
+    after = _materialize_spec(scratch, "after", new_path, head_blob)
+    if old_path != new_path and not report.get("manual_baseline"):
         report["diagnostics"].append("The architecture spec was renamed between the comparison revisions.")
     if opts.get("CW_POLICY_FILE"):
         policy_path = _path(opts["CW_POLICY_FILE"])
@@ -284,7 +364,72 @@ def _inputs(report, scratch, opts):
         selected = scratch / "policy.yaml"
         if base_policy is not None:
             selected.write_bytes(base_policy)
-    return before if before.is_file() else None, after if after.is_file() else None, (scratch / "policy.yaml")
+    return before, after, scratch / "policy.yaml"
+
+
+def _plan_flags(scratch, opts):
+    if not (opts.get("CW_TERRAFORM_PLAN") or opts.get("CW_TERRAFORM_PLAN_METADATA")):
+        return []
+    from cloudwright.terraform_plan import MAX_METADATA_BYTES, MAX_PLAN_BYTES
+
+    workspace = Path(opts.get("GITHUB_WORKSPACE") or Path.cwd()).resolve()
+    roots = [workspace]
+    if opts.get("RUNNER_TEMP"):
+        roots.append(Path(opts["RUNNER_TEMP"]).resolve())
+    flags = []
+    for flag, key, limit in (
+        ("--terraform-plan", "CW_TERRAFORM_PLAN", MAX_PLAN_BYTES),
+        ("--terraform-plan-metadata", "CW_TERRAFORM_PLAN_METADATA", MAX_METADATA_BYTES),
+    ):
+        if opts.get(key):
+            supplied = workspace / opts[key]
+            if not any(supplied.resolve().is_relative_to(root) for root in roots):
+                raise ReviewError("Saved plan inputs must stay inside the workspace or runner temporary directory.")
+            private_path = scratch / (key.lower() + ".json")
+            private_path.write_bytes(_read_local_input(supplied, limit=limit))
+            flags.extend((flag, str(private_path)))
+    return flags
+
+
+def _calm_flags(report, scratch, opts):
+    pattern = opts.get("CW_CALM_PATTERN_PATH", "")
+    digest = opts.get("CW_CALM_SHA256", "")
+    mapping = opts.get("CW_CALM_MAP_PATH", "")
+    enabled = bool(pattern or digest or mapping or opts.get("CW_CALM") == "true")
+    if bool(pattern) != bool(digest) or (digest and not re.fullmatch(r"[a-f0-9]{64}", digest)):
+        raise ReviewError("Supply the approved CALM pattern path and independently pinned SHA-256 together.")
+    if not enabled:
+        return []
+    flags = ["--calm"]
+    for flag, supplied in (("--calm-pattern", pattern), ("--calm-map", mapping)):
+        if supplied:
+            path = _path(supplied)
+            source = report.get("base_sha")
+            content = _blob(source, path) if source else None
+            if content is None:
+                report["diagnostics"].append("Approved CALM inputs were unavailable at the baseline.")
+                # An explicitly selected missing pattern must never use fallback host inputs.
+                return None
+            private_path = scratch / (flag[2:] + ".json")
+            private_path.write_bytes(content)
+            flags.extend((flag, str(private_path)))
+    if digest:
+        flags.extend(("--calm-sha256", digest))
+    return flags
+
+
+def _plan_assessment(report, flags):
+    data, decision = _invoke("check", "--terraform-only", "--head-sha", report["head_sha"], *flags, allowed=(0, 1, 2))
+    review = object_or_empty(data.get("review"))
+    if review.get("head_sha") != report["head_sha"]:
+        raise ReviewError("The Terraform review did not attest to the requested head revision.")
+    try:
+        report["terraform_plan"] = project_plan(review)
+    except ValueError as exc:
+        raise ReviewError(str(exc)) from None
+    if report["terraform_plan"] is None:
+        raise ReviewError("The Terraform plan review did not return coverage.")
+    return decision
 
 
 def assess(scratch: Path, opts: dict[str, str]) -> tuple[dict, int]:
@@ -306,8 +451,20 @@ def assess(scratch: Path, opts: dict[str, str]) -> tuple[dict, int]:
         if fail_on not in ("error", "warning", "none") or (workload and not safe_id(workload)):
             raise ReviewError("The single-spec severity or workload option was invalid.")
         base, head, policy_file = _inputs(report, scratch, opts)
+        plan_flags = _plan_flags(scratch, opts)
+        calm_flags = _calm_flags(report, scratch, opts)
+        missing_policy = calm_flags is None
+        selected_requirements = [name for name in requirements if not (missing_policy and name == "calm-pattern")]
+        required_flags = [arg for name in selected_requirements for arg in ("--require", name)]
+        terraform_only = bool(report["terraform_changes"]) and not report["architecture_changed"]
         decision = 0
-        if not base or not head:
+        if (terraform_only and not (base and head and (calm_flags or "calm-pattern" in requirements))) or (
+            (not base or not head) and plan_flags
+        ):
+            report["scope"] = "Terraform plan review"
+            report["head_spec"] = None
+            decision = _plan_assessment(report, [*plan_flags, *required_flags])
+        elif not base or not head:
             report["scope"] = "single head architecture" if head else "architecture spec unavailable at head"
             if base is None and head is None:
                 report["diagnostics"].append("The architecture spec is absent from both comparison revisions.")
@@ -316,31 +473,60 @@ def assess(scratch: Path, opts: dict[str, str]) -> tuple[dict, int]:
                 report["diagnostics"].append(
                     f"The {absent} architecture spec is absent. Paired results are unavailable."
                 )
+            checks_read_head = any(name in checks for name in ("cost", "score", "analyze", "lint")) or (
+                "validate" in checks and bool(frameworks)
+            )
+            if head and not checks_read_head:
+                _invoke("lint", head, allowed=(0, 1))
+                report["diagnostics"].append("The head architecture spec is readable.")
             if requirements:
                 report["diagnostics"].append("Required paired evidence is missing.")
                 decision = 1
         else:
             flags = [arg for framework in frameworks for arg in ("--compliance", framework)]
-            flags.extend(arg for requirement in requirements for arg in ("--require", requirement))
-            flags.extend(("--head-sha", report["head_sha"]))
+            separate_plan = report["head_from_workspace"] and bool(plan_flags)
+            if separate_plan:
+                # The workspace ArchSpec may have been generated after checkout.
+                plan_policy = ["--require", "preview"] if "preview" in requirements else []
+                plan_decision = _plan_assessment(report, [*plan_flags, *plan_policy])
+                flags.extend(arg for name in selected_requirements if name != "preview" for arg in ("--require", name))
+            else:
+                plan_decision = 0
+                flags.extend(required_flags)
+                flags.extend(plan_flags)
+            flags.extend(calm_flags or [])
+            if not report["head_from_workspace"]:
+                flags.extend(("--head-sha", report["head_sha"]))
             if report["base_sha"] and not report.get("manual_baseline"):
                 flags.extend(("--base-sha", report["base_sha"]))
             if workload:
                 flags.extend(("--workload-profile", workload))
-            data, decision = _invoke("check", base, head, *flags, allowed=(0, 1))
+            data, decision = _invoke("check", base, head, *flags, allowed=(0, 1, 2))
             review = object_or_empty(data.get("review"))
             for revision in ("head", "base"):
                 sha = report[f"{revision}_sha"]
                 if revision == "base" and report.get("manual_baseline"):
                     sha = None
+                if revision == "head" and report["head_from_workspace"]:
+                    sha = None
                 if object_or_empty(review.get(revision)).get("git_sha") != sha:
                     raise ReviewError(f"The candidate review did not attest to the requested {revision} revision.")
             try:
                 report["review"] = project_review(review)
+                if not separate_plan:
+                    report["terraform_plan"] = project_plan(review)
+                report["calm"] = project_calm(review)
             except ValueError as exc:
                 raise ReviewError(str(exc)) from None
             report["scope"] = "paired architecture spec review"
-        if report["terraform_changes"]:
+            decision = max(decision, plan_decision)
+        if missing_policy:
+            report["calm"] = {"schema": "skipped", "pattern": "unavailable", "diagnostics": []}
+            if "calm-pattern" in requirements:
+                decision = max(decision, 1)
+                if report["review"] is not None and report["review"]["decision"] != "violated":
+                    report["review"]["decision"] = "missing-evidence"
+        if report["terraform_changes"] and not report.get("terraform_plan"):
             report["diagnostics"].append("Terraform coverage is unavailable. This workflow did not inspect a plan.")
         decision = max(
             decision,
@@ -353,8 +539,10 @@ def assess(scratch: Path, opts: dict[str, str]) -> tuple[dict, int]:
                 fail_on,
             ),
         )
-    except ReviewError as exc:
-        report["diagnostics"].append(str(exc))
+    except (OSError, ValueError) as exc:
+        report["diagnostics"].append(
+            str(exc) if isinstance(exc, ReviewError) else "Local review evidence could not be processed."
+        )
         decision = 2
     report["cost_delta_monthly"] = report["review"]["cost"]["delta_monthly"] if report["review"] else None
     report["outcome"] = ("completed", "required check failed", "execution failed")[decision]
@@ -375,6 +563,10 @@ def collect():
     results = Path(tempfile.mkdtemp(prefix="cloudwright-review-", dir=os.environ.get("RUNNER_TEMP")))
     with tempfile.TemporaryDirectory(prefix="inputs-", dir=results) as scratch:
         report, decision = assess(Path(scratch), dict(os.environ))
+    for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"):
+        value = os.environ.get(key, "")
+        if re.fullmatch(r"[1-9][0-9]{0,17}", value):
+            report[key.replace("GITHUB_", "source_").lower()] = int(value)
     comment, evidence = results / "comment.md", results / "review.json"
     body = render(report, marker)
     comment.write_text(body, encoding="utf-8")
@@ -408,10 +600,18 @@ def _gh_result(response):
     return _decode_json(response.stdout)
 
 
-def _find_comment(endpoint, marker, author):
+def _contains_pair(body, base, head):
+    return isinstance(body, str) and f"- Base commit `{base}`\n" in body and f"- Head commit `{head}`\n" in body
+
+
+def _find_comment(endpoint, marker, author, *, pair=None):
     # Filter each bounded page before returning its bodies to the local process.
     prefix = json.dumps(marker + "\n")
     match = f'(.user.login == {json.dumps(author)}) and ((.body // "") | startswith({prefix}))'
+    if pair is not None:
+        for label, revision in zip(("Base", "Head"), pair, strict=True):
+            header = json.dumps(f"- {label} commit `{revision}`\n")
+            match += f' and ((.body // "") | contains({header}))'
     query = "{count: length, ids: [.[] | select(" + match + ") | .id]}"
     for page in range(1, 101):
         response = _gh_result(_gh(f"{endpoint}?per_page=50&page={page}&sort=created&direction=asc", "--jq", query))
@@ -428,20 +628,33 @@ def _find_comment(endpoint, marker, author):
     raise ReviewError("The bounded comment search did not finish. No new comment was created.")
 
 
-def _report_advanced_revision(repo, number, base, head):
+def _live_pair(repo, number):
     latest = object_or_empty(
         _gh_result(_gh(f"repos/{repo}/pulls/{number}", "--jq", "{base: .base.sha, head: .head.sha}"))
     )
-    for label, expected in (("base", base), ("head", head)):
-        observed = latest.get(label)
-        if not isinstance(observed, str) or not SHA.fullmatch(observed):
-            raise ReviewError("GitHub did not provide the current PR revision.")
-        if observed != expected:
-            message = f"The PR {label} advanced. The summary and redacted artifact record the earlier comparison."
-            print(message)
-            _append(os.environ.get("GITHUB_STEP_SUMMARY"), f"\n{message}\n")
-            return True
-    return False
+    base, head = latest.get("base"), latest.get("head")
+    if any(not isinstance(sha, str) or not SHA.fullmatch(sha) for sha in (base, head)):
+        raise ReviewError("GitHub did not provide the current PR revisions.")
+    return base, head
+
+
+def _comment_matches(repo, comment_id, author, body):
+    endpoint = f"repos/{repo}/issues/comments/{comment_id}"
+    response = _gh(endpoint, "--jq", "{id, user: {login: .user.login}, body}")
+    if response.returncode and b"HTTP 404" in response.stderr:
+        return False
+    current = object_or_empty(_gh_result(response))
+    if current.get("id") != comment_id or object_or_empty(current.get("user")).get("login") != author:
+        raise ReviewError("GitHub did not confirm ownership of the comment.")
+    return current.get("body") == body
+
+
+def _discard_owned_create(repo, comment_id, author, body):
+    """Remove our own create only while it still contains the response we wrote."""
+    if _comment_matches(repo, comment_id, author, body):
+        removed = _gh(f"repos/{repo}/issues/comments/{comment_id}", "--method", "DELETE")
+        if removed.returncode and b"HTTP 404" not in removed.stderr:
+            _gh_result(removed)
 
 
 def post():
@@ -460,11 +673,16 @@ def post():
     body = Path(os.environ["CW_COMMENT_PATH"]).read_text(encoding="utf-8")
     if not MARKER_RE.fullmatch(marker) or not body.startswith(marker + "\n") or len(body) > 60000:
         raise ReviewError("The redacted comment was missing its marker or exceeded its size limit.")
-    if f"- Base commit `{base}`\n" not in body or f"- Head commit `{head}`\n" not in body:
+    if not _contains_pair(body, base, head):
         raise ReviewError("The redacted comment describes a different pair of revisions.")
     comments = f"repos/{repo}/issues/{number}/comments"
     existing = _find_comment(comments, marker, author)
-    if _report_advanced_revision(repo, number, base, head):
+    live = _live_pair(repo, number)
+    if live != (base, head):
+        label = "base" if live[0] != base else "head"
+        message = f"The PR {label} advanced. The summary and redacted artifact record the earlier comparison."
+        print(message)
+        _append(os.environ.get("GITHUB_STEP_SUMMARY"), f"\n{message}\n")
         return
     endpoint, method = (f"repos/{repo}/issues/comments/{existing}", "PATCH") if existing else (comments, "POST")
     response = _gh(endpoint, "--method", method, "--input", "-", stdin=json.dumps({"body": body}).encode())
@@ -475,17 +693,35 @@ def post():
         return
     comment = object_or_empty(_gh_result(response))
     comment_id = comment.get("id")
-    if type(comment_id) is not int or comment_id <= 0:
-        raise ReviewError("The GitHub write did not return a comment ID.")
+    if (
+        type(comment_id) is not int
+        or comment_id <= 0
+        or (existing is not None and existing != comment_id)
+        or comment.get("body") != body
+        or object_or_empty(comment.get("user")).get("login") != author
+    ):
+        raise ReviewError("GitHub did not acknowledge the expected comment, author and body.")
+    try:
+        still_current = _live_pair(repo, number) == (base, head)
+        message = "The PR base or head advanced during delivery. A current comment could not be verified."
+    except ReviewError:
+        still_current = False
+        message = "GitHub did not confirm the current PR revisions after delivery."
+    if not still_current:
+        if not existing:
+            _discard_owned_create(repo, comment_id, author, body)
+        elif _comment_matches(repo, comment_id, author, body):
+            pending = (
+                f"{marker}\n## Cloudwright architecture review\n\nA review for the current revisions is pending.\n"
+            )
+            _gh_result(_gh(endpoint, "--method", "PATCH", "--input", "-", stdin=json.dumps({"body": pending}).encode()))
+        _append(os.environ.get("GITHUB_STEP_SUMMARY"), f"\n{message}\n")
+        raise ReviewError(message)
     action = "Updated" if existing else "Created"
-    if not existing and object_or_empty(comment.get("user")).get("login") == author:
-        canonical = _find_comment(comments, marker, author)
+    if not existing:
+        canonical = _find_comment(comments, marker, author, pair=(base, head))
         if canonical is not None and canonical < comment_id:
-            # Simultaneous creates converge on the oldest comment. Only remove
-            # the comment created by this invocation, whose ID GitHub returned.
-            removed = _gh(f"repos/{repo}/issues/comments/{comment_id}", "--method", "DELETE")
-            if removed.returncode:
-                _gh_result(removed)
+            _discard_owned_create(repo, comment_id, author, body)
             action, comment_id = "Kept", canonical
     print(f"{action} Cloudwright comment {comment_id} for {head}.")
     _append(os.environ.get("GITHUB_STEP_SUMMARY"), f"\n{action} PR comment {comment_id}.\n")

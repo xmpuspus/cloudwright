@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import sqlite3
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
@@ -19,13 +20,16 @@ from cloudwright.calm_review import CalmReviewInputs
 from cloudwright.calm_review import assess as assess_calm
 from cloudwright.cost import CostEngine
 from cloudwright.critique import CritiqueFinding, CritiqueReport, critique
+from cloudwright.design_constraints import design_options
 from cloudwright.spec import ArchSpec, ComponentCost, CostEstimate
 from cloudwright.terraform_plan import TerraformPlanReview
+from cloudwright.validator import parallel_connection_subjects
 
 log = logging.getLogger(__name__)
 _SEVERITY = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 _FRAMEWORKS = {"soc2": "SOC 2", "hipaa": "HIPAA", "pci-dss": "PCI-DSS", "fedramp": "FedRAMP Moderate", "gdpr": "GDPR"}
 _MISSING = object()
+_PRICING_ERRORS = (OSError, TypeError, ValueError, ArithmeticError, sqlite3.Error, RuntimeError)
 Scope = Literal["spec", "component", "boundary", "connection"]
 Decision = Literal["advisory", "satisfied", "violated", "missing-evidence"]
 
@@ -320,7 +324,12 @@ def _disposition(base_known: bool, before: CritiqueFinding | None, after: Critiq
     return "existing"
 
 
-def compare_findings(base: list[CritiqueFinding] | None, head: list[CritiqueFinding]) -> list[FindingChange]:
+def compare_findings(
+    base: list[CritiqueFinding] | None,
+    head: list[CritiqueFinding],
+    *,
+    missing_validators: frozenset[str] = frozenset(),
+) -> list[FindingChange]:
     """Match occurrences by rule and subject, pairing equal severities first."""
     old, new = _finding_groups(base or []), _finding_groups(head)
     changes = []
@@ -339,13 +348,17 @@ def compare_findings(base: list[CritiqueFinding] | None, head: list[CritiqueFind
         ]
         pairs.sort(key=lambda pair: (-_rank(pair[1]), -_rank(pair[0])))
         for occurrence, (prior, current) in enumerate(pairs):
+            finding = current or prior
+            comparable = base is not None and (
+                finding.source != "validator" or finding.code.split(":", 1)[0] not in missing_validators
+            )
             changes.append(
                 FindingChange(
                     id=_digest([*key, occurrence])[:20],
-                    disposition=_disposition(base is not None, prior, current),
+                    disposition=_disposition(comparable, prior, current),
                     before=prior,
                     after=current,
-                    introduced_blocker=base is not None and _rank(prior) < _SEVERITY["high"] <= _rank(current),
+                    introduced_blocker=comparable and _rank(prior) < _SEVERITY["high"] <= _rank(current),
                 )
             )
     return sorted(
@@ -353,8 +366,16 @@ def compare_findings(base: list[CritiqueFinding] | None, head: list[CritiqueFind
     )
 
 
-def _price(spec: ArchSpec, options: ChangeReviewOptions, engine: CostEngine) -> tuple[ArchSpec, ReviewPrice]:
+def _failed_price(spec: ArchSpec, reason: str) -> tuple[ArchSpec, ReviewPrice]:
+    return spec.model_copy(update={"cost_estimate": None}), ReviewPrice(
+        status="failed", region=spec.region or "us-east-1", reason=reason
+    )
+
+
+def _price(spec: ArchSpec, options: ChangeReviewOptions, engine: CostEngine | None) -> tuple[ArchSpec, ReviewPrice]:
     region = spec.region or "us-east-1"
+    if not options.saved and engine is None:
+        return _failed_price(spec, "The pricing catalog was unavailable.")
     try:
         estimate = (
             spec.cost_estimate
@@ -363,13 +384,13 @@ def _price(spec: ArchSpec, options: ChangeReviewOptions, engine: CostEngine) -> 
                 spec, pricing_tier=options.pricing_tier, workload_profile=options.workload_profile, require_known=True
             )
         )
-    except (OSError, TypeError, ValueError, ArithmeticError, sqlite3.Error, RuntimeError) as exc:
+    except _PRICING_ERRORS as exc:
         log.warning("Review pricing failed (%s)", type(exc).__name__)
-        return spec.model_copy(update={"cost_estimate": None}), ReviewPrice(
-            status="failed", region=region, reason="Pricing inputs could not be evaluated."
-        )
+        return _failed_price(spec, "Pricing inputs could not be evaluated.")
     if estimate is None:
         return spec, ReviewPrice(status="missing", region=region, reason="No saved quote in this revision.")
+    if not math.isfinite(estimate.monthly_total) or not math.isfinite(estimate.data_transfer_monthly):
+        return _failed_price(spec, "The priced total is outside the supported range.")
     return spec.model_copy(update={"cost_estimate": estimate}), _price_details(estimate, options.saved)
 
 
@@ -394,10 +415,22 @@ def _omitted_edges(spec: ArchSpec, price: ReviewPrice) -> Counter | None:
     omitted = price.omitted_transfer_connections
     if any(index < 0 or index >= len(spec.connections) for index in omitted):
         return None
-    return Counter(
-        _canonical(spec.connections[index].model_dump(mode="json", exclude={"estimated_monthly_gb", "label"}))
-        for index in omitted
-    )
+    components = {component.id: component for component in spec.components}
+    exposure: Counter = Counter()
+    for index in omitted:
+        connection = spec.connections[index]
+        source = components.get(connection.source)
+        target = components.get(connection.target)
+        if source is None or target is None:
+            return None
+        terms = (
+            source.provider or spec.provider,
+            source.service,
+            target.provider,
+            _canonical(connection.model_dump(mode="json", exclude={"estimated_monthly_gb", "label"})),
+        )
+        exposure[terms] += 1
+    return exposure
 
 
 def _paired_cost(
@@ -438,22 +471,27 @@ def _decision(
     return "satisfied"
 
 
-def _compliance_check(options: ChangeReviewOptions, base: CritiqueReport | None, head: CritiqueReport) -> ReviewCheck:
+def _compliance_check(
+    options: ChangeReviewOptions, base: CritiqueReport | None, head: CritiqueReport
+) -> tuple[ReviewCheck, frozenset[str]]:
     expected = {_FRAMEWORKS[name] for name in options.compliance or []}
     if options.well_architected:
         expected.add("Well-Architected")
     if not expected:
-        return ReviewCheck(name="compliance", status="skipped", reason="No compliance validators were selected.")
+        return ReviewCheck(
+            name="compliance", status="skipped", reason="No compliance validators were selected."
+        ), frozenset()
 
     missing = expected - head.assessed_validators
     if base is not None:
         missing |= expected - base.assessed_validators
     if missing:
         reason = f"Validator evidence missing from a reviewed revision: {', '.join(sorted(missing))}."
-        return ReviewCheck(name="compliance", status="unavailable", reason=reason)
-    return ReviewCheck(
+        return ReviewCheck(name="compliance", status="unavailable", reason=reason), frozenset(missing)
+    check = ReviewCheck(
         name="compliance", status="passed", reason="Selected validators evaluated the supplied revisions."
     )
+    return check, frozenset()
 
 
 def _preview_check(plan: TerraformPlanReview | None, head_sha: str | None) -> ReviewCheck:
@@ -550,32 +588,56 @@ def review_change(
 ) -> ChangeReview:
     """Create paired evidence and leave the two source documents unchanged."""
     options = options or ChangeReviewOptions()
-    if options.compliance is None:
+    if not options.saved and options.workload_profile is None:
+        workload = design_options(head).workload_profile
+        if workload is not None:
+            options = options.model_copy(update={"workload_profile": workload})
+    if not options.compliance or "no-introduced-blockers" in options.requirements:
         options = ChangeReviewOptions.model_validate(
             {
                 **options.model_dump(),
                 "compliance": [
-                    framework
-                    for revision in (base, head)
-                    if revision and revision.constraints
-                    for framework in revision.constraints.compliance
+                    *(options.compliance or []),
+                    *(
+                        framework
+                        for revision in (base, head)
+                        if revision and revision.constraints
+                        for framework in revision.constraints.compliance
+                    ),
                 ],
             }
         )
-    engine = engine or CostEngine()
     base_revision, head_revision = _revision(base, base_git_sha) if base else None, _revision(head, head_git_sha)
-    with engine.catalog.read_snapshot() as catalog_digest:
-        catalog_date = engine.catalog.get_catalog_refresh_date()
-        base_priced, base_cost = _price(base, options, engine) if base else (None, None)
-        head_priced, head_cost = _price(head, options, engine)
-    base_critique = (
-        critique(base_priced, compliance=options.compliance, well_architected=options.well_architected)
-        if base_priced
-        else None
+    catalog_digest, catalog_date = None, None
+    try:
+        if options.saved:
+            base_priced, base_cost = _price(base, options, None) if base else (None, None)
+            head_priced, head_cost = _price(head, options, None)
+        else:
+            engine = engine or CostEngine()
+            with engine.catalog.read_snapshot() as catalog_digest:
+                catalog_date = engine.catalog.get_catalog_refresh_date()
+                base_priced, base_cost = _price(base, options, engine) if base else (None, None)
+                head_priced, head_cost = _price(head, options, engine)
+    except _PRICING_ERRORS as exc:
+        log.warning("Review catalog unavailable (%s)", type(exc).__name__)
+        catalog_digest, catalog_date = None, None
+        base_priced, base_cost = _price(base, options, None) if base else (None, None)
+        head_priced, head_cost = _price(head, options, None)
+    parallel = parallel_connection_subjects(head)
+    if base is not None:
+        parallel |= parallel_connection_subjects(base)
+    critique_options = {
+        "compliance": options.compliance,
+        "well_architected": options.well_architected,
+        "parallel_connections": parallel,
+    }
+    base_critique = critique(base_priced, **critique_options) if base_priced else None
+    head_critique = critique(head_priced, **critique_options)
+    controls, missing_validators = _compliance_check(options, base_critique, head_critique)
+    findings = compare_findings(
+        base_critique.findings if base_critique else None, head_critique.findings, missing_validators=missing_validators
     )
-    head_critique = critique(head_priced, compliance=options.compliance, well_architected=options.well_architected)
-    findings = compare_findings(base_critique.findings if base_critique else None, head_critique.findings)
-    controls = _compliance_check(options, base_critique, head_critique)
     introduced = sum(row.introduced_blocker for row in findings) if base else None
     calm = None
     calm_identity: dict = {}

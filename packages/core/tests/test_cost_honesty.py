@@ -124,6 +124,28 @@ class TestPricesAsOfReflectsCatalogRefresh:
 
 
 class TestAlternativeCarriesConfidence:
+    def test_strict_comparison_leaves_an_unmapped_service_unpriced(self):
+        source = ArchSpec(
+            name="DNS service",
+            components=[Component(id="dns", service="route53", provider="aws", label="DNS")],
+        )
+        engine = CostEngine()
+        [alternative] = engine.compare_providers(source, ["databricks"], require_known=True)
+        assert alternative.spec.cost_estimate.unpriced_components == ["dns"]
+        assert alternative.monthly_total is None and alternative.priced_subtotal == 0
+
+    def test_partial_alternative_keeps_the_subtotal_and_drops_the_old_quote(self):
+        from cloudwright.spec import CostEstimate
+
+        engine = CostEngine()
+        spec = _ec2_spec().model_copy(update={"cost_estimate": CostEstimate(monthly_total=1000)})
+        spec.components.append(Component(id="unknown", service="unpriced", provider="aws", label="Unpriced"))
+        [alternative] = engine.compare_providers(spec, ["gcp", "gcp"], require_known=True)
+        assert alternative.monthly_total is None and not alternative.total_complete
+        assert alternative.priced_subtotal == alternative.spec.cost_estimate.monthly_total > 0
+        assert alternative.spec.cost_estimate.unpriced_components == ["unknown"]
+        assert spec.cost_estimate.monthly_total == 1000
+
     def test_compare_providers_alternative_has_confidence(self):
         engine = CostEngine()
         spec = _ec2_spec()
@@ -255,3 +277,48 @@ class TestPricingConfidenceDetailRatio:
         # a medium-confidence *region* estimate is not a formula/fallback estimate,
         # so the legacy aggregate should remain "high".
         assert est_clean.pricing_confidence == "high"
+
+
+@pytest.mark.parametrize(
+    ("service", "config"),
+    [
+        ("rds", {"instance_class": "db.fixture.missing"}),
+        ("elasticache", {"node_type": "cache.fixture.missing"}),
+    ],
+)
+def test_only_permissive_pricing_uses_defaults_for_an_unknown_named_sku(tmp_path, service, config):
+    engine = CostEngine(catalog=Catalog(tmp_path / "empty.db"))
+    spec = _rds_spec()
+    component = spec.components[0]
+    component.service = service
+    component.config = config
+
+    strict = engine.estimate(spec, require_known=True)
+    assert strict.unpriced_components == [component.id]
+    assert strict.breakdown == []
+    assert engine.estimate(spec).monthly_total > 0
+
+
+def test_strict_pricing_can_quote_an_explicit_zero_usage_formula(tmp_path):
+    engine = CostEngine(catalog=Catalog(tmp_path / "empty.db"))
+    spec = _ec2_spec()
+    spec.components[0].service = "kinesis"
+    spec.components[0].config = {"shards": 0.0}
+
+    estimate = engine.estimate(spec, require_known=True)
+    assert estimate.unpriced_components == []
+    assert [item.monthly for item in estimate.breakdown] == [0.0]
+    assert estimate.monthly_total == 0.0
+
+
+def test_provider_comparison_uses_requested_tier_and_workload():
+    engine = CostEngine()
+    [alternative] = engine.compare_providers(
+        _ec2_spec(), ["gcp"], "large", pricing_tier="reserved_1yr", require_known=True
+    )
+    priced = engine.estimate(alternative.spec, "reserved_1yr", "large", require_known=True)
+    default = engine.estimate(alternative.spec)
+    assert alternative.provider == "gcp"
+    assert priced.unpriced_components == []
+    assert alternative.monthly_total == priced.monthly_total
+    assert alternative.monthly_total != default.monthly_total

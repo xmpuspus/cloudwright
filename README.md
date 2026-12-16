@@ -4,7 +4,7 @@
 
 [![PyPI](https://img.shields.io/pypi/v/cloudwright-ai.svg)](https://pypi.org/project/cloudwright-ai/) [![CI](https://github.com/xmpuspus/cloudwright/actions/workflows/ci.yml/badge.svg)](https://github.com/xmpuspus/cloudwright/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Python 3.12+](https://img.shields.io/pypi/pyversions/cloudwright-ai)](https://pypi.org/project/cloudwright-ai/) [![xmpuspus/cloudwright MCP server](https://glama.ai/mcp/servers/xmpuspus/cloudwright/badges/score.svg)](https://glama.ai/mcp/servers/xmpuspus/cloudwright)
 
-<p align="center"><img src="docs/screenshots/cloudwright-change-review.webp" alt="The browser shows the complete architecture beside base and current prices, the monthly cost change, and the SOC 2 verdict." width="820"></p>
+<p align="center"><img src="docs/screenshots/cloudwright-change-review.webp" alt="The change review shows base and current prices, the monthly cost change, and the SOC 2 verdict beside the architecture diagram." width="820"></p>
 
 ```bash
 pip install 'cloudwright-ai[cli]'
@@ -30,6 +30,20 @@ Use `cloudwright --json check BASE HEAD --compliance soc2` to compare exact
 fields, fresh prices, and the findings each revision introduces or resolves.
 Add `--require no-introduced-blockers` to enforce that policy. The same report
 is available in the browser and MCP. [Change review guide](docs/change-review.md)
+
+## Review cost changes and evidence in a terminal
+
+```sh
+python3 -m pip install 'cloudwright-ai-cli[tui]'
+cloudwright tui examples/change-review/head-saved.yaml --base examples/change-review/base.yaml
+```
+
+Use the keyboard to inspect a change, return to its row, and save a draft separately.
+Compare corrections under explicit demand floors and transfer assumptions. Require
+approved CALM evidence or an existing Terraform plan when the review needs those checks.
+
+See the [terminal controls](docs/terminal-review.md), [cost corrections](docs/cost-corrections.md),
+[CALM export and validation](docs/calm.md), and [saved Terraform plan format](docs/terraform-plan-review.md).
 
 ## Review an approved design against observed infrastructure
 
@@ -71,12 +85,21 @@ assessment ID, so observations from an older target or cutover plan cannot close
 
 MCP clients use `plan_migration`, `verify_migration`, and `import_migration_inventory` in the `migration` tool group. See [Inventory migration](docs/inventory-migration.md) to draft a project from dated observations.
 
+Use the Migration tab to open or edit local YAML or JSON, inspect an inventory draft, and download the
+current project, evidence, and assessment. See the [inventory import](docs/inventory-migration.md) for review decisions.
+
 See [Migration planning and evidence](docs/migrations.md) for the file contract, Python API, HTTP routes,
 domain-pack format, limits, and recording commands.
 
+## Inspect an existing FINOS CALM architecture
+
+Open **Spec → Import CALM architecture** to see mapped and unresolved nodes, inspect authored relationships,
+and download the original document and mapping report. Use a deployment mapping to produce a portable ArchSpec
+for pricing and supported exports. [CALM import guide](docs/calm-import.md)
+
 ## Every finding carries the control ID it violates
 
-<p align="center"><img src="examples/cloudwright-controls-web-demo.gif" alt="The web canvas Compliance tab shows a per-framework table for HIPAA, SOC 2 and FedRAMP. Each row carries satisfied and violated control IDs. The Plan tab then returns a DEPLOYABLE verdict." width="820"></p>
+<p align="center"><img src="examples/cloudwright-controls-web-demo.gif" alt="The web canvas Compliance tab shows satisfied and violated HIPAA, SOC 2 and FedRAMP control IDs, followed by a Terraform check in the Plan tab." width="820"></p>
 
 Other tools scan infrastructure after you deploy it. Cloudwright maps each finding to its control before any
 resource exists. The fix then costs a spec edit instead of a change ticket. HIPAA `164.312(a)(2)(iv)`, SOC 2 `CC6.1`
@@ -85,7 +108,7 @@ when it sits on your PATH.
 
 - `--oscal` writes an OSCAL 1.1.2 component-definition with deterministic UUIDs.
 - `--traceability` prints the chain from component to resource to control to status.
-- `cloudwright plan` checks the exported configuration against provider schemas. The displayed `DEPLOYABLE` verdict can mean validation alone passed. A full plan can require cloud credentials and shows proposed changes. Only a separate apply deploys resources.
+- `cloudwright plan` reports initialization, configuration validation, and preview separately. A preview can require provider credentials and shows proposed changes when it succeeds. Applying changes is a separate operation.
 
 ## The review needs no API key and no network
 

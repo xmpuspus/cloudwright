@@ -10,7 +10,9 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from cloudwright.cost import VALID_WORKLOAD_PROFILES, CostEngine
+from cloudwright.catalog.store import REGION_MAP
+from cloudwright.cost import VALID_WORKLOAD_PROFILES, CostEngine, has_invalid_pricing_quantities
+from cloudwright.deployment_regions import deployment_locations
 from cloudwright.prompts import DATABASE_SERVICES
 from cloudwright.spec import ArchSpec, Constraints
 from cloudwright.validator import Validator
@@ -20,33 +22,6 @@ log = logging.getLogger(__name__)
 Status = Literal["met", "violated", "unknown"]
 HIGH_AVAILABILITY_TARGET = 0.995
 PRICING_TIERS = ("on_demand", "reserved_1yr", "reserved_3yr", "spot")
-_PRICING_QUANTITIES = frozenset(
-    {
-        "avg_duration_ms",
-        "count",
-        "dbu_per_hour",
-        "desired_count",
-        "estimated_gb",
-        "hosted_zones",
-        "hours_per_month",
-        "memory_gb",
-        "memory_mb",
-        "monthly_active_users",
-        "monthly_queries",
-        "monthly_query_tb",
-        "monthly_requests",
-        "node_count",
-        "num_nodes",
-        "policies",
-        "price_per_hour",
-        "read_capacity",
-        "rules",
-        "shards",
-        "storage_gb",
-        "throughput_units",
-        "write_capacity",
-    }
-)
 
 
 @dataclass(frozen=True)
@@ -83,12 +58,7 @@ def design_options(
 
 def assess_design(spec: ArchSpec, options: DesignOptions, *, engine: CostEngine | None = None) -> ArchSpec:
     """Replace saved pricing and assess the proposed architecture."""
-    invalid_quantities = any(
-        isinstance(value, (int, float)) and (value < 0 or (isinstance(value, float) and not math.isfinite(value)))
-        for component in spec.components
-        for key, value in component.config.items()
-        if key in _PRICING_QUANTITIES
-    )
+    invalid_quantities = has_invalid_pricing_quantities(spec)
     priced = (
         spec.model_copy(update={"cost_estimate": None}) if invalid_quantities else _price_design(spec, options, engine)
     )
@@ -102,7 +72,11 @@ def assess_design(spec: ArchSpec, options: DesignOptions, *, engine: CostEngine 
     metadata = {
         **priced.metadata,
         "requirements": [result.model_dump(exclude_none=True) for result in results],
-        "design_pricing": {"pricing_tier": options.pricing_tier, "workload_profile": options.workload_profile},
+        "design_pricing": {
+            "pricing_tier": options.pricing_tier,
+            "workload_profile": options.workload_profile,
+            "provider": options.provider,
+        },
     }
     if options.workload_profile is not None:
         metadata["workload_profile"] = options.workload_profile
@@ -171,17 +145,26 @@ def _region(spec: ArchSpec, constraints: Constraints, provider: str | None) -> R
     name = "region"
     if not constraints.regions and not provider:
         return RequirementResult(name=name, status="unknown", reason="No region or provider requirement was supplied.")
-    regions = [spec.region, *(component.config.get("region", spec.region) for component in spec.components)]
-    if constraints.regions and any(region and region not in constraints.regions for region in regions):
+    locations = deployment_locations(spec)
+    if constraints.regions and any(region and region not in constraints.regions for _, region in locations):
         return RequirementResult(
             name=name, status="violated", reason="A declared region is outside the requested scope."
         )
-    if provider and (spec.provider != provider or any(c.provider not in (provider, "") for c in spec.components)):
+    if provider and any(cloud != provider for cloud, _ in locations):
         return RequirementResult(
             name=name, status="violated", reason="A declared provider is outside the requested scope."
         )
-    if constraints.regions and any(not region for region in regions):
-        return RequirementResult(name=name, status="unknown", reason="A required region was not declared.")
+    for cloud, region in locations:
+        if not isinstance(region, str) or not region:
+            return RequirementResult(name=name, status="unknown", reason="A required region was not declared.")
+        if cloud in REGION_MAP and region not in REGION_MAP[cloud]:
+            if any(region in known for known in REGION_MAP.values()):
+                return RequirementResult(
+                    name=name, status="violated", reason="A declared region belongs to a different provider."
+                )
+            return RequirementResult(
+                name=name, status="unknown", reason="The catalog has no region record for the declared provider."
+            )
     return RequirementResult(
         name=name, status="met", reason="The design's declared locations match the requested scope."
     )
@@ -218,18 +201,15 @@ def _policy(spec: ArchSpec, constraints: Constraints) -> RequirementResult:
     frameworks = [item.strip().lower() for item in constraints.compliance]
     requested = {aliases.get(item, item) for item in frameworks}
     results = Validator().validate(spec, compliance=sorted(requested))
-    if any(
-        not result.passed or any(not check.passed and check.severity in {"critical", "high"} for check in result.checks)
-        for result in results
-    ):
+    if any(not result.passed or any(not check.passed for check in result.checks) for result in results):
         return RequirementResult(
             name=name, status="violated", reason="One or more selected design-control checks failed."
         )
-    if len(results) != len(requested):
+    if len(results) != len(requested) or any(not result.checks for result in results):
         return RequirementResult(
             name=name, status="unknown", reason="One or more selected framework checks are unavailable."
         )
-    return RequirementResult(name=name, status="met", reason="All required design-control checks passed.")
+    return RequirementResult(name=name, status="met", reason="All selected design-control checks passed.")
 
 
 def requirements_regressed(previous: ArchSpec, proposed: ArchSpec) -> bool:

@@ -10,13 +10,6 @@ import pytest
 # Add the web package to path so we can import cloudwright_web.app
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-try:
-    from dotenv import load_dotenv
-
-    load_dotenv()
-except ImportError:
-    pass
-
 HAS_LLM = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("OPENAI_API_KEY"))
 skip_no_llm = pytest.mark.skipif(not HAS_LLM, reason="No LLM API key available")
 

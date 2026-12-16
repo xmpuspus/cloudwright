@@ -81,6 +81,21 @@ def test_open_spec_rejects_nonfinite_values_with_field_errors(client, format, co
     assert field in rejected.json()["detail"]
 
 
+@pytest.mark.parametrize(
+    ("metadata", "field"),
+    [
+        ("{logo: !!binary /w==}", "metadata.logo"),
+        ("{labels: {!!binary /w==: value}}", "metadata.labels"),
+        ("{labels: !!set {!!binary /w==: null}}", "metadata.labels.0"),
+    ],
+)
+def test_open_yaml_rejects_binary_architecture_fields(client, metadata, field):
+    opened = client.post("/api/spec/open", json={"document": f"name: Demo\nmetadata: {metadata}", "format": "yaml"})
+    assert opened.status_code == 422
+    assert field in opened.json()["detail"]
+    assert "/w==" not in opened.text
+
+
 def test_canvas_prices_known_items_and_keeps_partial_cache_separate(client):
     spec = client.get("/api/spec/example").json()["spec"]
     web = next(component for component in spec["components"] if component["id"] == "web")
@@ -125,6 +140,84 @@ def test_canvas_cost_refresh_preserves_workload_assumptions_and_reassesses_budge
     assert client.post("/api/cost", json=request).json() == default.json()
 
 
+def test_cost_reuses_the_saved_profile_and_compares_on_one_tier(client):
+    from cloudwright.cost import CostEngine
+    from cloudwright.spec import ArchSpec
+
+    spec = client.get("/api/spec/example").json()["spec"]
+    spec["metadata"]["workload_profile"] = "large"
+    price = {
+        "spec": spec,
+        "pricing_tier": "reserved_1yr",
+        "compare_providers": ["gcp"],
+        "require_known": True,
+    }
+    uncached = client.post("/api/cost", json=price)
+    cached = client.post("/api/cost", json=price)
+    assert uncached.status_code == cached.status_code == 200
+    assert uncached.json() == cached.json()
+    estimate = uncached.json()["estimate"]
+    engine = CostEngine()
+    arch = ArchSpec.model_validate(spec)
+    options = {"pricing_tier": "reserved_1yr", "workload_profile": "large", "require_known": True}
+    assert estimate["monthly_total"] == engine.estimate(arch, **options).monthly_total
+    expected = engine.compare_providers(arch, ["gcp"], **options)[0]
+    assert uncached.json()["alternatives"][0]["monthly_total"] == expected.monthly_total
+    assessed = client.post("/api/cost", json={**price, "assess_requirements": True})
+    assert assessed.status_code == 200
+    assert assessed.json()["estimate"]["monthly_total"] == estimate["monthly_total"]
+    assert assessed.json()["estimate"]["defaulted_transfer_connections"]
+    assert assessed.json()["alternatives"] == cached.json()["alternatives"]
+
+
+def test_strict_alternative_exposes_its_own_partial_quote(client):
+    spec = client.get("/api/spec/example").json()["spec"]
+    spec["cost_estimate"] = {"monthly_total": 0.01}
+    spec["components"][0]["service"] = "unknown-cloud-service"
+    response = client.post("/api/cost", json={"spec": spec, "compare_providers": ["gcp"], "require_known": True})
+    assert response.status_code == 200, response.text
+    alternative = response.json()["alternatives"][0]
+    quote = alternative["spec"]["cost_estimate"]
+    assert not alternative["total_complete"]
+    assert alternative["monthly_total"] is None
+    assert alternative["priced_subtotal"] == quote["monthly_total"]
+    assert quote["monthly_total"] != spec["cost_estimate"]["monthly_total"]
+    assert spec["components"][0]["id"] in quote["unpriced_components"]
+
+
+@pytest.mark.parametrize("quantity", [-1, "unpriced", None, True])
+def test_invalid_quantity_is_a_client_error_for_both_pricing_routes(client, quantity):
+    spec = client.get("/api/spec/example").json()["spec"]
+    spec["components"][0]["config"]["count"] = quantity
+    assert client.post("/api/cost", json={"spec": spec, "require_known": True}).status_code == 422
+    assert client.post("/api/cost", json={"spec": spec}).status_code == 422
+    assert client.post("/api/review/change", json={"head": spec}).status_code == 422
+
+
+def test_cached_prices_and_validations_are_invalidated_by_the_gcp_region_override():
+    from cloudwright_web.routers.cost import _SpecCache
+
+    cache = _SpecCache()
+    previous = {"provider": "gcp", "metadata": {"gcp_region": "us-central1"}}
+    changed = {**previous, "metadata": {"gcp_region": "europe-west2"}}
+    cache.set_cost(previous, {"region": "us-central1"})
+    cache.set_validation(previous, {"passed": True})
+    assert cache.get_cost(previous) == {"region": "us-central1"}
+    assert cache.get_validation(previous) == {"passed": True}
+    assert cache.get_cost(changed) is None and cache.get_validation(changed) is None
+
+
+def test_canvas_recheck_keeps_the_requested_provider_constraint(client):
+    spec = client.get("/api/spec/example").json()["spec"]
+    spec["constraints"] = {"regions": ["us-east-1"]}
+    spec["metadata"]["design_pricing"] = {"provider": "gcp", "pricing_tier": "on_demand", "workload_profile": None}
+    response = client.post("/api/cost", json={"spec": spec, "require_known": True, "assess_requirements": True})
+    assert response.status_code == 200, response.text
+    region = next(row for row in response.json()["requirements"] if row["name"] == "region")
+    assert region["status"] == "violated"
+    assert "provider" in region["reason"]
+
+
 def test_open_spec_requires_existing_api_auth(client, monkeypatch):
     from cloudwright_web import middleware
 
@@ -144,3 +237,14 @@ def test_c4_export_and_download_use_d2(client):
     assert download.headers["Content-Disposition"] == "attachment; filename=3-tier-web-application.d2"
     assert download.text == preview.json()["content"]
     assert "# C4 Level 2" in download.text
+
+
+def test_architecture_download_uses_a_utf8_filename_parameter(client):
+    spec = client.get("/api/spec/example").json()["spec"]
+    spec["name"] = "東京"
+    response = client.post("/api/download", json={"spec": spec, "format": "yaml"})
+    assert response.status_code == 200
+    assert response.headers["Content-Disposition"] == (
+        "attachment; filename=architecture.yaml; filename*=UTF-8''%E6%9D%B1%E4%BA%AC.yaml"
+    )
+    assert ArchSpec.from_yaml(response.text).name == "東京"

@@ -10,7 +10,8 @@ import pytest
 from cloudwright.cost import CostEngine
 from cloudwright.spec import ArchSpec
 
-FIXTURES = Path(__file__).resolve().parents[3] / "examples/change-review"
+ROOT = Path(__file__).resolve().parents[3]
+FIXTURES = ROOT / "examples/change-review"
 
 
 def _run(directory, *args):
@@ -29,7 +30,8 @@ def _run(directory, *args):
     return result.stdout
 
 
-def test_offline_template_has_matching_machine_and_human_requirements(tmp_path):
+@pytest.mark.parametrize("output_flags", [(), ("--yaml",)])
+def test_offline_template_has_matching_machine_and_human_requirements(tmp_path, output_flags):
     args = (
         "design",
         "AWS three-tier 3-tier web app with RDS and ALB",
@@ -51,7 +53,7 @@ def test_offline_template_has_matching_machine_and_human_requirements(tmp_path):
     assert requirements["policy"]["status"] == "violated"
 
     output = tmp_path / "offline-template.yaml"
-    human = _run(tmp_path, *args, "--output", output)
+    human = _run(tmp_path, *args, *output_flags, "--output", output)
     assert "Design Requirements" in human and "Budget" in human and "violated" in human
     assert "Availability" in human and "unknown" in human
     assert f"{requirements['budget']['overrun']:.2f}" in human
@@ -109,6 +111,7 @@ def test_cli_migration_only_constrains_an_explicit_provider(flags, expected_prov
     assert ("Cloud provider: aws." in calls[0]) == (expected_provider == "aws")
     data = json.loads(result.stdout)["data"]
     assert data["spec"]["provider"] == "gcp"
+    assert data["spec"]["metadata"]["design_pricing"]["provider"] == expected_provider
     limits = {item["name"]: item["status"] for item in data["requirements"]}
     assert limits["region"] == ("violated" if expected_provider else "met")
 
@@ -127,7 +130,144 @@ def test_multicloud_comparison_discloses_incomplete_totals(tmp_path, missing_sku
     output = _run(tmp_path, "cost", filename, "--compare", "gcp")
     total = next(line for line in output.splitlines() if "TOTAL" in line)
     if missing_sku:
+        assert "A subtotal excludes unpriced components and unknown transfers." in " ".join(output.split())
         assert "Unknown" in total and "$435.43" not in total
         assert any("Priced subtotal" in line and "$435.43" in line for line in output.splitlines())
     else:
         assert "$575.59" in total
+
+
+def test_named_gcp_design_uses_the_bundled_template_without_repeating_the_provider(tmp_path):
+    data = json.loads(
+        _run(tmp_path, "--json", "design", "GCP Google three-tier 3-tier web app on Cloud Run with Cloud SQL")
+    )["data"]
+    assert data["spec"]["provider"] == "gcp"
+    assert data["spec"]["region"] == "us-central1"
+    assert data["spec"]["metadata"]["template_name"] == "3-Tier Web Application (GCP)"
+    assert data["spec"]["metadata"]["design_pricing"]["provider"] == "gcp"
+    assert next(item for item in data["requirements"] if item["name"] == "region")["status"] == "met"
+
+
+def test_mixed_provider_names_leave_location_open_unless_the_flag_sets_it(tmp_path):
+    description = "Design an AWS frontend for a Google Cloud database."
+    inferred = json.loads(_run(tmp_path, "--json", "--dry-run", "design", description))["data"]["dry_run"]
+    explicit = json.loads(_run(tmp_path, "--json", "--dry-run", "design", description, "--provider", "azure"))["data"][
+        "dry_run"
+    ]
+    assert inferred["constraints"]["regions"] == []
+    assert explicit["constraints"]["regions"] == ["eastus"]
+
+
+def test_dry_run_reports_the_configured_openai_model(monkeypatch):
+    from cloudwright.llm.openai import FAST_MODEL, GENERATE_MODEL
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    def fail_if_constructed(*args, **kwargs):
+        raise AssertionError("dry run constructed a model client")
+
+    monkeypatch.setenv("CLOUDWRIGHT_LLM_PROVIDER", "openai")
+    monkeypatch.setattr("cloudwright.designer.get_llm", fail_if_constructed)
+    monkeypatch.setattr("cloudwright_cli.commands.design._match_template_for_design", lambda *_: None)
+    result = CliRunner().invoke(app, ["--json", "--dry-run", "design", "AWS web app"])
+    assert result.exit_code == 0, result.output
+    dry_run = json.loads(result.stdout)["data"]["dry_run"]
+    assert dry_run["model"] == GENERATE_MODEL
+    assert dry_run["stages"] == [
+        {"name": "reasoning", "model": GENERATE_MODEL, "max_tokens": 4000},
+        {"name": "projection", "model": FAST_MODEL, "max_tokens": 10000},
+    ]
+
+
+def test_dry_run_without_model_configuration_leaves_the_model_unknown(monkeypatch):
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    for key in ("CLOUDWRIGHT_LLM_PROVIDER", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr("cloudwright_cli.commands.design._match_template_for_design", lambda *_: None)
+    result = CliRunner().invoke(app, ["--json", "--dry-run", "design", "AWS web app"])
+    assert result.exit_code == 0, result.output
+    dry_run = json.loads(result.stdout)["data"]["dry_run"]
+    assert dry_run["model"] is None and all(stage["model"] is None for stage in dry_run["stages"])
+
+
+def test_compare_exposes_priced_subtotals_without_a_model(tmp_path):
+    file = FIXTURES / "head-saved.yaml"
+    args = ("compare", file, "--providers", "gcp")
+    data = json.loads(_run(tmp_path, "--json", *args))["data"]["comparison"]
+    assert data["providers"]["aws"]["priced_subtotal"] == 715.75
+    for provider in ("aws", "gcp"):
+        row = data["providers"][provider]
+        assert row["monthly_total"] is None and row["priced_subtotal"] > 0
+    assert "Priced Subtotal" in _run(tmp_path, *args)
+
+
+@pytest.mark.parametrize("missing_sku", [False, True])
+def test_single_cloud_cost_discloses_transfer_and_unpriced_items(tmp_path, missing_sku):
+    proposal = ArchSpec.from_file(FIXTURES / "base.yaml")
+    if missing_sku:
+        next(component for component in proposal.components if component.id == "web").config["instance_type"] = (
+            "m5.unlisted"
+        )
+    filename = tmp_path / "proposal.yaml"
+    filename.write_text(proposal.to_yaml())
+
+    estimate = json.loads(_run(tmp_path, "--json", "cost", filename))["data"]["estimate"]
+    assert estimate["total_complete"] is False
+    assert estimate["omitted_transfer_connections"]
+    assert estimate["unpriced_components"] == (["web"] if missing_sku else [])
+    if missing_sku:
+        assert estimate["monthly_total"] is None
+        assert estimate["priced_subtotal"] == 435.43
+    else:
+        assert estimate["priced_subtotal"] == estimate["monthly_total"]
+
+    output = _run(tmp_path, "cost", filename)
+    assert "priced subtotal" in output
+    assert "Transfer volumes were unavailable" in output
+    assert ("Total unknown. No price for web." in output) is missing_sku
+
+
+def test_design_dry_run_discloses_requirements_and_pricing_inputs(tmp_path):
+    output = _run(
+        tmp_path,
+        "--json",
+        "--dry-run",
+        "design",
+        "A GCP web application",
+        "--availability",
+        "99.95",
+        "--pricing-tier",
+        "reserved_1yr",
+        "--workload-profile",
+        "large",
+    )
+    request = json.loads(output)["data"]["dry_run"]
+    assert request["constraints"]["availability"] == pytest.approx(99.95)
+    assert request["constraints"]["regions"] == ["us-central1"]
+    assert request["pricing_tier"] == "reserved_1yr"
+    assert request["workload_profile"] == "large"
+
+
+def test_multicloud_cost_uses_the_requested_tier_for_the_alternative_column(tmp_path):
+    spec = ArchSpec.from_file(FIXTURES / "base.yaml")
+    web = next(component for component in spec.components if component.id == "web")
+    web.config = {"instance_type": "t3.medium"}
+    spec.components = [web]
+    spec.connections = []
+    filename = tmp_path / "compare.yaml"
+    filename.write_text(spec.to_yaml())
+
+    engine = CostEngine()
+    [selected] = engine.compare_providers(
+        spec, ["gcp"], pricing_tier="reserved_1yr", workload_profile="large", require_known=True
+    )
+    [default] = engine.compare_providers(spec, ["gcp"])
+    assert selected.monthly_total is not None
+    assert selected.monthly_total != default.monthly_total
+    result = _run(
+        tmp_path, "cost", filename, "--compare", "gcp", "--pricing-tier", "reserved_1yr", "--workload-profile", "large"
+    )
+    total = next(line for line in result.splitlines() if "TOTAL" in line)
+    assert f"${selected.monthly_total:,.2f}" in total

@@ -205,7 +205,7 @@ def _post_validate(spec: ArchSpec, constraints: Constraints | None) -> ArchSpec:
                 updated = True
 
         if comp.service in DATABASE_SERVICES and multi_component and needs_ha:
-            if not cfg.get("multi_az"):
+            if "multi_az" not in cfg:
                 cfg["multi_az"] = True
                 updated = True
 
@@ -217,11 +217,19 @@ def _post_validate(spec: ArchSpec, constraints: Constraints | None) -> ArchSpec:
         provider = comp.provider or spec.provider
         defaults = DEFAULT_INSTANCE_TYPES.get(provider, DEFAULT_INSTANCE_TYPES["aws"])
 
-        if comp.service in COMPUTE_SERVICES and "instance_type" not in cfg:
+        if provider == "gcp" and comp.service == "compute_engine":
+            if "machine_type" not in cfg and "instance_type" not in cfg:
+                cfg["machine_type"] = defaults["compute"]
+                updated = True
+        elif comp.service in COMPUTE_SERVICES and "instance_type" not in cfg:
             cfg["instance_type"] = defaults["compute"]
             updated = True
 
-        if comp.service in DATABASE_SERVICES and "instance_class" not in cfg:
+        if (
+            comp.service in DATABASE_SERVICES
+            and "instance_class" not in cfg
+            and not (comp.service == "cloud_sql" and "tier" in cfg)
+        ):
             cfg["instance_class"] = defaults["database"]
             updated = True
 

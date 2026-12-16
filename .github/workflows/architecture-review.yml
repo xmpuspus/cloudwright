@@ -5,11 +5,15 @@ on:
     paths:
       - '**/*.yaml'
       - '**/*.yml'
+      - '**/*.json'
       - '**/*.tf'
-      - '**/*.tf.json'
+      - '**/*.tfvars'
       - '**/*.tfstate'
+      - '**/*.tfstate.backup'
+      - '**/.terraform.lock.hcl'
       - '.cloudwright/**'
       - '.github/actions/cloudwright*/**'
+      - '.github/workflows/architecture-review.yml'
 
 concurrency:
   group: architecture-review-${{ github.event.pull_request.number }}
@@ -32,6 +36,7 @@ jobs:
         uses: ./.github/actions/cloudwright
         with:
           spec-file: ${{ vars.CLOUDWRIGHT_SPEC_PATH || 'packages/core/cloudwright/data/templates/three_tier_web.yaml' }}
+          discover-spec: ${{ vars.CLOUDWRIGHT_SPEC_PATH == '' }}
           checks: validate,cost,score,lint,diff
           compliance: soc2
           fail-on: none

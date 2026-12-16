@@ -33,6 +33,12 @@ async function editWeb(page: Page, count: number, scaling: boolean) {
 test("open, edit, undo, recheck, download and reopen without generation", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openExample(page);
+  await expect(page.locator(".summary")).toContainText("Subtotal $576/mo");
+  await page.getByRole("tab", { name: "cost", exact: true }).click();
+  const cost = page.getByRole("tabpanel", { name: "cost" });
+  await expect(cost.getByRole("row", { name: /Priced subtotal.*575.59/ })).toBeVisible();
+  await expect(cost.getByText("The subtotal excludes transfer charges for 3 connections.")).toBeVisible();
+  await page.getByRole("tab", { name: "diagram", exact: true }).click();
   await editWeb(page, 4, true);
   await expect(page.locator(".summary")).toContainText("$716/mo");
   await page.getByRole("button", { name: "Undo", exact: true }).click();
@@ -199,8 +205,19 @@ test("compare files using the real review API and return from global findings", 
   await expect(diagram).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("desktop-change-review.png") });
 
+  await logging.focus();
+  await page.keyboard.press("Enter");
+  await expect(global).toBeVisible();
+  const policy = page.getByRole("combobox", { name: "Policy", exact: true });
+  await policy.selectOption("hipaa");
+  await expect(global).toHaveCount(0);
+  await policy.selectOption("soc2");
+  await logging.focus();
+  await page.keyboard.press("Enter");
+  await expect(global).toBeVisible();
   await page.getByLabel("Filter findings").selectOption("resolved");
   await page.getByRole("button", { name: "Remove baseline" }).click();
+  await expect(global).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Architecture review" })).toBeVisible();
   await expect(page.getByLabel("Filter findings")).toHaveValue("all");
   await expect(page.getByRole("button", { name: /Inspect .*has no backup or point-in-time recovery/ })).toBeVisible();
@@ -235,6 +252,18 @@ test("an unknown instance keeps the total unknown and undo restores the previous
 
   await page.getByRole("tab", { name: "review", exact: true }).click();
   await expect(page.getByText("Current: after.json", { exact: true })).toBeVisible();
+  await page.getByLabel("Baseline architecture file").setInputFiles({
+    name: "unpriced-baseline.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(current)),
+  });
+  await expect(page.getByText("Baseline: unpriced-baseline.json", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Run review", exact: true }).click();
+  const review = page.getByRole("tabpanel", { name: "review" });
+  await expect(review.getByText("Base priced subtotal / month")).toBeVisible();
+  await expect(review.getByText("Current priced subtotal / month")).toBeVisible();
+  await expect(review.getByText("$435.43", { exact: true })).toHaveCount(2);
+  await page.screenshot({ path: testInfo.outputPath("paired-partial-pricing.png") });
   await page.getByRole("button", { name: "Undo", exact: true }).click();
   await expect(page.getByText("Current: before.json", { exact: true })).toBeVisible();
   await expect(page.locator(".summary")).toContainText("$576/mo");
@@ -303,6 +332,38 @@ test("keep generated budget evidence and its quote together through download and
   await expect(page.locator(".summary")).toContainText(displayed);
 });
 
+test("a failed price recheck preserves the unchanged spec's quote and policy evidence", async ({ page, request }) => {
+  const spec = (await (await request.get("/api/spec/example")).json()).spec;
+  spec.constraints = { budget_monthly: 600 };
+  spec.metadata = { ...spec.metadata, design_pricing: { pricing_tier: "on_demand", workload_profile: "large" } };
+  await page.goto("/");
+  const [quoted] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith("/api/cost")),
+    page.getByLabel("Current architecture file").setInputFiles({
+      name: "priced.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(spec)),
+    }),
+  ]);
+  const { estimate, requirements } = await quoted.json();
+  expect(requirements.find((row: { name: string }) => row.name === "budget")).toMatchObject({
+    observed: estimate.monthly_total,
+  });
+  const displayed = "$" + Math.round(estimate.monthly_total) + "/mo";
+  await expect(page.locator(".summary")).toContainText(displayed);
+  await page.route("**/api/cost", (route) => route.fulfill({ status: 503, json: { detail: "Fixture outage" } }));
+  const [failed] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith("/api/cost")),
+    page.getByRole("button", { name: "Recheck", exact: true }).click(),
+  ]);
+  expect(failed.status()).toBe(503);
+  await expect(page.locator(".summary")).toContainText(displayed);
+  const [saved] = await Promise.all([
+    page.waitForEvent("download"), page.getByRole("button", { name: "Download YAML" }).click(),
+  ]);
+  const yaml = await readFile(await saved.path(), "utf8");
+  expect(yaml).toContain("monthly_total: " + estimate.monthly_total);
+  expect(yaml).toContain("observed: " + estimate.monthly_total);
+});
+
 test("a paired pricing failure keeps completed field changes and findings on screen", async ({ page }) => {
   await openExample(page);
   const baseline = await page.evaluate(async () => (await (await fetch("/api/spec/example")).json()).spec);
@@ -331,4 +392,421 @@ test("a paired pricing failure keeps completed field changes and findings on scr
   await expect(page.getByText("web.config.count", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: /^Findings/ })).toBeVisible();
   await expect(page.getByText("Current: The catalog is unavailable.", { exact: true })).toBeVisible();
+});
+
+test("paired review uses the same workload as canvas pricing and ignores unknown file hints", async ({ page }) => {
+  await openExample(page);
+  const example = await page.evaluate(async () => (await (await fetch("/api/spec/example")).json()).spec);
+  const file = page.getByLabel("Current architecture file");
+  const [defaultPrice] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith("/api/cost") &&
+      response.request().postDataJSON().spec.metadata?.workload_profile === "sandbox"),
+    file.setInputFiles({
+      name: "unknown-hint.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify({ ...example, metadata: { workload_profile: "sandbox" } })),
+    }),
+  ]);
+  expect(defaultPrice.ok()).toBe(true);
+  expect(defaultPrice.request().postDataJSON().workload_profile).toBeUndefined();
+  await expect(page.locator(".summary")).toContainText("$576/mo");
+
+  const head = JSON.parse(JSON.stringify(example));
+  head.components.find((component: { id: string }) => component.id === "web").config.count = 4;
+  head.metadata = { workload_profile: "large", design_pricing: { pricing_tier: "on_demand", workload_profile: null } };
+  await file.setInputFiles({
+    name: "large-architecture.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(head)),
+  });
+  await expect(page.locator(".summary")).toContainText("$901/mo");
+  await page.getByRole("tab", { name: "review", exact: true }).click();
+  await page.getByLabel("Baseline architecture file").setInputFiles({
+    name: "default-baseline.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(example)),
+  });
+  await expect(page.getByText("Baseline: default-baseline.json", { exact: true })).toBeVisible();
+  const [response] = await Promise.all([
+    page.waitForResponse((candidate) => candidate.url().endsWith("/api/review/change")),
+    page.getByRole("button", { name: "Run review", exact: true }).click(),
+  ]);
+  expect(response.request().postDataJSON()).toMatchObject({ pricing_tier: "on_demand", workload_profile: "large" });
+  expect((await response.json()).review.cost.head.monthly_total).toBe(900.75);
+  await expect(page.getByText("$900.75", { exact: true })).toBeVisible();
+  await expect(page.getByText("Workload profile for both revisions")).toBeVisible();
+  await expect(page.getByText("large", { exact: true })).toBeVisible();
+});
+
+test("changing current file clears compliance reports and rejects an outstanding response", async ({ page }) => {
+  await page.addInitScript(() => {
+    const originalFetch = window.fetch.bind(window);
+    window.fetch = async (resource, init) => {
+      if (typeof resource === "string" && resource.endsWith("/api/compliance") &&
+          document.body.dataset.holdCompliance === "true") {
+        const response = await originalFetch(resource, { ...init, signal: undefined });
+        return await new Promise<Response>((resolve) => {
+          window.addEventListener("release-compliance-scan", () => {
+            document.body.dataset.complianceReleased = "true";
+            resolve(response);
+          }, { once: true });
+          document.body.dataset.complianceHeld = "true";
+        });
+      }
+      return originalFetch(resource, init);
+    };
+  });
+  await openExample(page);
+  const original = await page.evaluate(async () => (await (await fetch("/api/spec/example")).json()).spec);
+  const compliance = page.getByRole("tab", { name: "compliance", exact: true });
+  await compliance.click();
+  await page.getByLabel("Include OSCAL", { exact: false }).check();
+  const scan = page.getByRole("button", { name: "Run compliance scan" });
+  const download = page.getByRole("button", { name: "Download OSCAL JSON" });
+  await scan.click();
+  await expect(download).toBeVisible();
+
+  const file = page.getByLabel("Current architecture file");
+  const openNamed = async (name: string) => {
+    await file.setInputFiles({
+      name: name + ".json",
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify({ ...original, name })),
+    });
+    await expect(page.getByRole("tab", { name: "diagram", exact: true })).toHaveAttribute("aria-selected", "true");
+    await compliance.click();
+  };
+
+  await openNamed("Second compliance revision");
+  await expect(download).toHaveCount(0);
+  await expect(page.getByLabel("Include OSCAL", { exact: false })).toBeChecked();
+  await page.evaluate(() => { document.body.dataset.holdCompliance = "true"; });
+  await scan.click();
+  await expect(page.locator("body")).toHaveAttribute("data-compliance-held", "true");
+
+  await openNamed("Final compliance revision");
+  await expect(scan).toBeEnabled();
+  await page.evaluate(() => {
+    document.body.dataset.holdCompliance = "false";
+    window.dispatchEvent(new Event("release-compliance-scan"));
+  });
+  await expect(page.locator("body")).toHaveAttribute("data-compliance-released", "true");
+  await expect(download).toHaveCount(0);
+  await scan.click();
+  await expect(download).toBeVisible();
+  const [saved] = await Promise.all([page.waitForEvent("download"), download.click()]);
+  const oscal = JSON.parse(await readFile(await saved.path(), "utf8"));
+  expect(oscal["component-definition"].metadata.title).toBe("Cloudwright Compliance — Final compliance revision");
+});
+
+test("international downloads preserve unusual configuration keys after editing", async ({ page }) => {
+  await openExample(page);
+  const spec = await page.evaluate(async () => (await (await fetch("/api/spec/example")).json()).spec);
+  spec.name = "東京";
+  const web = spec.components.find((component: { id: string }) => component.id === "web");
+  Object.assign(web.config, {
+    "team=core": "blue", " padded ": "kept", 'a"quote': 3,
+    tags: { "group=example": "string-tag" },
+  });
+  await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith("/api/cost") &&
+      response.request().postDataJSON().spec.name === "東京"),
+    page.getByLabel("Current architecture file").setInputFiles({
+      name: "tokyo.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify(spec)),
+    }),
+  ]);
+  await expect(page.locator(".summary")).toContainText("$576/mo");
+  await page.locator('.react-flow__node[data-id="web"]').click();
+  const drawer = page.getByRole("complementary", { name: "Edit Web Servers" });
+  const config = drawer.getByLabel("Configuration, one key=value per line");
+  await expect(config).toHaveValue(/"team=core"=blue/);
+  const values = await config.inputValue();
+  await drawer.getByLabel("Label", { exact: true }).fill("Tokyo Web Servers");
+  await config.fill(values + "\nextra_flag=true");
+  await drawer.getByRole("button", { name: "Apply", exact: true }).click();
+  const [saved] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Download YAML" }).click(),
+  ]);
+  expect(saved.suggestedFilename()).toBe("東京.yaml");
+  const savedYaml = await readFile(await saved.path(), "utf8");
+  const restored = await page.evaluate(async (document) => {
+    const response = await fetch("/api/spec/open", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ format: "yaml", document }),
+    });
+    return await response.json();
+  }, savedYaml);
+  const restoredWeb = restored.spec.components.find((component: { id: string }) => component.id === "web");
+  expect(restoredWeb.label).toBe("Tokyo Web Servers");
+  expect(restoredWeb.config).toEqual({ ...web.config, extra_flag: true });
+});
+
+test("the YAML panel cannot download another file while the current YAML is unavailable", async ({ page }) => {
+  await openExample(page);
+  await page.getByRole("tab", { name: "spec", exact: true }).click();
+  await page.getByRole("tab", { name: "YAML Source" }).click();
+  const panel = page.getByRole("tabpanel", { name: "spec" });
+  const download = panel.getByRole("button", { name: "Download", exact: true });
+  const copy = panel.getByRole("button", { name: "Copy", exact: true });
+  await expect(download).toBeEnabled();
+
+  let failYaml = true;
+  let finishPending!: () => void;
+  const pending = new Promise<void>((resolve) => { finishPending = resolve; });
+  await page.route("**/api/download", async (route) => {
+    const data = route.request().postDataJSON();
+    if (failYaml && data.format === "yaml" && data.spec.name === "Second architecture") {
+      await pending;
+      await route.fulfill({ status: 503, body: "Fixture failure" });
+    } else {
+      await route.continue();
+    }
+  });
+  const revised = await page.evaluate(async () => (await (await fetch("/api/spec/example")).json()).spec);
+  revised.name = "Second architecture";
+  const config = revised.components.find((component: { id: string }) => component.id === "web").config;
+  const authored = { zero: 0, disabled: false, nil: null, empty_text: "", empty_map: {}, empty_list: [] };
+  Object.assign(config, authored);
+  try {
+    await page.getByLabel("Current architecture file").setInputFiles({
+      name: "second.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(revised)),
+    });
+    await page.getByRole("tab", { name: "spec", exact: true }).click();
+    await expect(panel.getByRole("heading", { name: "Second architecture" })).toBeVisible();
+    await expect(download).toBeDisabled();
+    await expect(copy).toBeDisabled();
+    await expect(panel.locator("pre")).not.toContainText("3-Tier Web Application");
+    finishPending();
+    const retry = panel.getByRole("button", { name: "Retry YAML" });
+    await expect(retry).toBeVisible();
+    await expect(download).toBeDisabled();
+    failYaml = false;
+    await retry.click();
+    await expect(download).toBeEnabled();
+    const [saved] = await Promise.all([page.waitForEvent("download"), download.click()]);
+    expect(saved.suggestedFilename()).toBe("second-architecture.yaml");
+    const yaml = await readFile(await saved.path(), "utf8");
+    const restored = await page.evaluate(async (document) => {
+      const response = await fetch("/api/spec/open", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ format: "yaml", document }),
+      });
+      return await response.json();
+    }, yaml);
+    expect(restored.spec.name).toBe("Second architecture");
+    expect(restored.spec.components.find((component: { id: string }) => component.id === "web").config)
+      .toMatchObject(authored);
+  } finally {
+    finishPending();
+  }
+});
+
+test("reject unsupported and oversized imports before replacing the open architecture", async ({ page }) => {
+  await openExample(page);
+  const file = page.getByLabel("Current architecture file");
+  let imports = 0;
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/spec/open") imports += 1;
+  });
+  await file.setInputFiles({
+    name: "readme.txt", mimeType: "text/plain", buffer: Buffer.from("Architecture notes"),
+  });
+  await expect(page.getByText("Choose a .yaml, .yml or .json architecture file.", { exact: true })).toBeVisible();
+  await file.setInputFiles({
+    name: "large.yaml", mimeType: "application/yaml", buffer: Buffer.alloc(256 * 1024 + 1, 32),
+  });
+  await expect(page.getByText("Architecture files must be at most 256 KiB.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "diagram" }).getByText("Web Servers", { exact: true })).toBeVisible();
+  await expect(page.locator(".summary")).toContainText("Subtotal $576/mo");
+  expect(imports).toBe(0);
+});
+
+test("model readiness can recover after a failed probe without reporting a missing key", async ({ page }) => {
+  let attempts = 0;
+  await page.route("**/api/health/catalog", async (route) => {
+    attempts += 1;
+    await route.fulfill(attempts === 1
+      ? { status: 503, json: { detail: "Transient fixture failure" } }
+      : { status: 200, json: { capabilities: { catalog_ready: true, generation_configured: true } } });
+  });
+  await page.goto("/");
+  const composer = page.getByRole("textbox", { name: "Describe your architecture" });
+  await expect(page.getByText("Model availability is unknown.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Prompt-based design requires a configured model key.")).not.toBeVisible();
+  await expect(composer).toBeDisabled();
+  await page.getByRole("button", { name: "Retry model check" }).click();
+  await expect(composer).toBeEnabled();
+  await expect(page.getByText("Model availability is unknown.", { exact: true })).toHaveCount(0);
+  let finishExample!: () => void;
+  const pendingExample = new Promise<void>((resolve) => { finishExample = resolve; });
+  await page.route("**/api/spec/example", async (route) => {
+    await pendingExample;
+    await route.continue();
+  });
+  const open = page.getByRole("button", { name: "Open example", exact: true });
+  const diagram = page.getByRole("tabpanel", { name: "diagram", exact: true });
+  try {
+    await open.click();
+    await expect(open).toBeDisabled();
+    await expect(diagram.getByText("Web Servers", { exact: true })).toHaveCount(0);
+    finishExample();
+    await expect(diagram.getByText("Web Servers", { exact: true })).toBeVisible();
+    await expect(open).toBeEnabled();
+    await expect(page.getByRole("tab", { name: "diagram", exact: true })).toBeFocused();
+  } finally {
+    finishExample();
+  }
+  const modify = page.getByRole("tab", { name: "modify", exact: true });
+  await modify.click();
+  await expect(modify).toHaveAttribute("aria-selected", "true");
+  const form = page.getByRole("tabpanel", { name: "modify", exact: true });
+  await expect(form.getByRole("textbox", { name: "Modification instruction", exact: true })).toBeEnabled();
+  expect(attempts).toBe(2);
+});
+
+test("a catalog outage preserves independent model readiness", async ({ page }) => {
+  await page.route("**/api/health/catalog", (route) => route.fulfill({
+    status: 503,
+    json: { status: "degraded", capabilities: { catalog_ready: false, generation_configured: true } },
+  }));
+  await page.route("**/api/cost", (route) => route.fulfill({ status: 503, json: { detail: "Fixture outage" } }));
+  await page.goto("/");
+  await expect(page.getByRole("textbox", { name: "Describe your architecture" })).toBeEnabled();
+  await expect(page.getByText("Model availability is unknown.", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Open example", exact: true }).click();
+  await expect(page.locator('.react-flow__node[data-id="web"]')).toBeVisible();
+  await page.getByRole("tab", { name: "cost", exact: true }).click();
+  await expect(page.getByText("The pricing catalog is unavailable.", { exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "modify", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Modification instruction" })).toBeEnabled();
+});
+
+test("a prompt-based change keeps the selected workload and pricing tier", async ({ page, request }) => {
+  const spec = (await (await request.get("/api/spec/example")).json()).spec;
+  spec.constraints = { budget_monthly: 600 };
+  spec.metadata = { ...spec.metadata, design_pricing: { pricing_tier: "reserved_1yr", workload_profile: "large" } };
+  const revised = { ...spec, name: "Revised architecture", metadata: {} };
+  await page.route("**/api/health/catalog", (route) => route.fulfill({
+    json: { capabilities: { generation_configured: true, catalog_ready: true } },
+  }));
+  await page.route("**/api/modify/stream", (route) => route.fulfill({
+    contentType: "text/event-stream",
+    body: "data: " + JSON.stringify({ stage: "done", spec: revised }) + "\n\n",
+  }));
+  await page.goto("/");
+  const [prior] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith("/api/cost")),
+    page.getByLabel("Current architecture file").setInputFiles({
+      name: "assumptions.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(spec)),
+    }),
+  ]);
+  const { estimate } = await prior.json();
+  const displayed = "$" + Math.round(estimate.monthly_total) + "/mo";
+  await expect(page.locator(".summary")).toContainText(displayed);
+  await page.getByRole("tab", { name: "modify", exact: true }).click();
+  await page.getByRole("textbox", { name: "Modification instruction" }).fill("Rename the architecture");
+  const [repriced] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith("/api/cost")),
+    page.getByRole("button", { name: "Apply", exact: true }).click(),
+  ]);
+  expect(repriced.ok()).toBe(true);
+  expect(repriced.request().postDataJSON()).toMatchObject({
+    pricing_tier: "reserved_1yr", workload_profile: "large", assess_requirements: true,
+  });
+  await expect(page.getByText("Revised architecture", { exact: true })).toBeVisible();
+  await expect(page.locator(".summary")).toContainText(displayed);
+});
+
+test("installing a model update drops a plan checked during the turn", async ({ page, request }) => {
+  const spec = (await (await request.get("/api/spec/example")).json()).spec;
+  const revised = { ...spec, name: "Revised architecture" };
+  let finishModify!: () => void;
+  const pendingModify = new Promise<void>((resolve) => { finishModify = resolve; });
+  await page.route("**/api/health/catalog", (route) => route.fulfill({
+    json: { capabilities: { generation_configured: true, catalog_ready: true } },
+  }));
+  await page.route("**/api/modify/stream", async (route) => {
+    await pendingModify;
+    await route.fulfill({
+      contentType: "text/event-stream",
+      body: "data: " + JSON.stringify({ stage: "done", spec: revised }) + "\n\n",
+    });
+  });
+  await page.route("**/api/plan", async (route) => {
+    expect(route.request().postDataJSON().spec.name).toBe(spec.name);
+    await route.fulfill({ json: {
+      tool: "terraform", summary: null, output_tail: "", initialization: null,
+      validation: { status: "passed", message: "Original architecture only" },
+      preview: { status: "skipped", message: "Fixture preview skipped" },
+    } });
+  });
+  try {
+    await page.goto("/");
+    await page.getByRole("button", { name: "Open example", exact: true }).click();
+    await expect(page.locator('.react-flow__node[data-id="web"]')).toBeVisible();
+    await page.getByRole("tab", { name: "modify", exact: true }).click();
+    await page.getByRole("textbox", { name: "Modification instruction" }).fill("Rename the architecture");
+    await page.getByRole("button", { name: "Apply", exact: true }).click();
+    const plan = page.getByRole("tab", { name: "plan", exact: true });
+    await plan.click();
+    await page.getByRole("button", { name: "Validate configuration" }).click();
+    await expect(page.getByText("Original architecture only", { exact: true })).toBeVisible();
+    finishModify();
+    await expect(page.getByText("Revised architecture", { exact: true })).toBeVisible();
+    await plan.click();
+    await expect(page.getByText("No infrastructure check has run.", { exact: true })).toBeVisible();
+    await expect(page.getByText("Original architecture only", { exact: true })).toHaveCount(0);
+  } finally {
+    finishModify();
+  }
+});
+
+test("a price refresh preserves a running plan for the same architecture", async ({ page }) => {
+  let finishCost!: () => void;
+  let finishPlan!: () => void;
+  const costPending = new Promise<void>((resolve) => { finishCost = resolve; });
+  const planPending = new Promise<void>((resolve) => { finishPlan = resolve; });
+  await page.route("**/api/cost", async (route) => {
+    await costPending;
+    await route.continue();
+  });
+  await page.route("**/api/plan", async (route) => {
+    const { run_plan } = route.request().postDataJSON();
+    await planPending;
+    await route.fulfill({ json: {
+      tool: "terraform", summary: null, output_tail: "", initialization: null,
+      validation: { status: "passed", message: "Fixture configuration valid" },
+      preview: run_plan ? { status: "blocked", message: "Fixture preview blocked" }
+        : { status: "skipped", message: "Fixture preview skipped" },
+    } });
+  });
+  try {
+    await page.goto("/");
+    await page.getByRole("button", { name: "Open example", exact: true }).click();
+    await page.locator('.react-flow__node[data-id="web"]').waitFor();
+    await page.getByRole("tab", { name: "plan", exact: true }).click();
+    const [validate] = await Promise.all([
+      page.waitForRequest((request) => request.url().endsWith("/api/plan")),
+      page.getByRole("button", { name: "Validate configuration" }).click(),
+    ]);
+    expect(validate.postDataJSON().run_plan).toBe(false);
+    await expect(page.getByText("Checking infrastructure…")).toBeVisible();
+    finishCost();
+    await expect(page.locator(".summary")).toContainText("$576/mo");
+    await expect(page.getByText("Checking infrastructure…")).toBeVisible();
+    finishPlan();
+    await expect(page.getByText("Fixture configuration valid")).toBeVisible();
+    await expect(page.getByText("Fixture preview skipped", { exact: true })).toBeVisible();
+    const [preview] = await Promise.all([
+      page.waitForRequest((request) => request.url().endsWith("/api/plan")),
+      page.getByRole("button", { name: "Run preview" }).click(),
+    ]);
+    expect(preview.postDataJSON().run_plan).toBe(true);
+    await expect(page.getByText("Fixture configuration valid", { exact: true })).toBeVisible();
+    await expect(page.getByText("Fixture preview blocked", { exact: true })).toBeVisible();
+  } finally {
+    finishCost();
+    finishPlan();
+  }
 });

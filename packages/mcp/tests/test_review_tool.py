@@ -90,7 +90,8 @@ class TestReviewChange:
         assert result.structuredContent is None
 
 
-def test_pricing_failure_carries_structured_evidence(register_tools, monkeypatch):
+@pytest.mark.parametrize(("introduce_blocker", "decision"), [(False, "missing-evidence"), (True, "violated")])
+def test_pricing_failure_carries_structured_evidence(register_tools, monkeypatch, introduce_blocker, decision):
     from cloudwright.cost import CostEngine
     from cloudwright_mcp.tools import review
 
@@ -99,9 +100,35 @@ def test_pricing_failure_carries_structured_evidence(register_tools, monkeypatch
 
     monkeypatch.setattr(CostEngine, "estimate", unavailable)
     tool = register_tools(review)["review_change"]
-    result = tool(base=_flawed_spec_dict(), head=_flawed_spec_dict(), requirements=["no-introduced-blockers"])
+    base = ArchSpec(
+        name="Storage review",
+        components=[
+            Component(id="store", label="Store", provider="aws", service="s3", config={"encryption_at_rest": True})
+        ],
+    )
+    head = base.model_copy(deep=True)
+    head.components[0].config.update(encryption_at_rest=not introduce_blocker, versioning=True)
+    result = tool(
+        base=base.model_dump(),
+        head=head.model_dump(),
+        compliance=["soc2"],
+        requirements=["no-introduced-blockers"],
+    )
     assert result.isError
-    assert result.structuredContent["review"]["decision"] == "missing-evidence"
+    report = result.structuredContent["review"]
+    assert report["decision"] == decision
+    assert report["cost"]["head"]["status"] == "failed"
+    assert report["changes"]
+    assert (
+        any(
+            row["disposition"] == "introduced"
+            and row["introduced_blocker"]
+            and row["after"]["source"] == "validator"
+            and row["after"]["component"] == "store"
+            for row in report["findings"]
+        )
+        is introduce_blocker
+    )
 
 
 def test_calm_export_returns_portable_relationships(register_tools):
@@ -155,36 +182,37 @@ def test_mcp_calm_review_uses_host_policy_and_has_a_text_fallback(register_tools
     assert report["decision"] == "violated"
     assert report["calm"]["pattern_digest"] == digest
 
-    def test_review_change_ranks_cost_corrections_with_structured_and_text_parity(self, register_tools):
-        from cloudwright.alternatives import CorrectionOptions, DemandFloor, compare_corrections
-        from cloudwright_mcp.tools import review
 
-        fixtures = Path(__file__).resolve().parents[3] / "examples/change-review"
-        base = ArchSpec.from_file(fixtures / "base.yaml")
-        head = ArchSpec.from_file(fixtures / "head-saved.yaml")
-        tool = register_tools(review)["review_change"]
-        result = tool(
-            base=base.model_dump(),
-            head=head.model_dump(),
+def test_review_change_ranks_cost_corrections_with_structured_and_text_parity(register_tools):
+    from cloudwright.alternatives import CorrectionOptions, DemandFloor, compare_corrections
+    from cloudwright_mcp.tools import review
+
+    fixtures = Path(__file__).resolve().parents[3] / "examples/change-review"
+    base = ArchSpec.from_file(fixtures / "base.yaml")
+    head = ArchSpec.from_file(fixtures / "head-saved.yaml")
+    tool = register_tools(review)["review_change"]
+    result = tool(
+        base=base.model_dump(),
+        head=head.model_dump(),
+        compliance=["soc2"],
+        correction_options={
+            "budget_monthly": 600,
+            "demand_floors": [{"component_id": "web", "minimum": 2}],
+            "assume_zero_transfer": True,
+        },
+    )
+    expected = compare_corrections(
+        head,
+        CorrectionOptions(
+            budget_monthly=600,
+            demand_floors=[DemandFloor(component_id="web", minimum=2)],
+            workload_profile=None,
             compliance=["soc2"],
-            correction_options={
-                "budget_monthly": 600,
-                "demand_floors": [{"component_id": "web", "minimum": 2}],
-                "assume_zero_transfer": True,
-            },
-        )
-        expected = compare_corrections(
-            head,
-            CorrectionOptions(
-                budget_monthly=600,
-                demand_floors=[DemandFloor(component_id="web", minimum=2)],
-                workload_profile=None,
-                compliance=["soc2"],
-                assume_zero_transfer=True,
-            ),
-            baseline=base,
-        )
-        assert not result.isError
-        assert result.structuredContent["corrections"] == expected.model_dump(mode="json")
-        assert "resize:web:count:2 at USD 575.59/month" in result.content[0].text
-        assert "-140.16 USD" in result.content[0].text
+            assume_zero_transfer=True,
+        ),
+        baseline=base,
+    )
+    assert not result.isError
+    assert result.structuredContent["corrections"] == expected.model_dump(mode="json")
+    assert "resize:web:count:2 at USD 575.59/month" in result.content[0].text
+    assert "-140.16 USD" in result.content[0].text

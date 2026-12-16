@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 import yaml
@@ -9,6 +10,16 @@ from cloudwright_cli.main import app
 from typer.testing import CliRunner
 
 runner = CliRunner()
+
+
+def test_init_prints_a_runnable_validation_command(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["init", "--template", "three_tier_web"])
+    assert result.exit_code == 0, result.output
+    validation_command = next(line for line in result.output.splitlines() if "cloudwright validate" in line)
+    command = shlex.split(validation_command)
+    validation = runner.invoke(app, ["--json", *command[1:]])
+    assert validation.exit_code == 0, validation.output
 
 
 class TestInitGcpTemplate:

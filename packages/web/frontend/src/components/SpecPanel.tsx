@@ -29,6 +29,8 @@ interface Boundary {
 interface CostEstimate {
   monthly_total: number;
   currency: string;
+  unpriced_components?: string[];
+  omitted_transfer_connections?: number[];
 }
 
 interface ArchSpec {
@@ -45,7 +47,6 @@ type TabKey = "overview" | "yaml";
 
 interface SpecPanelProps {
   spec: ArchSpec;
-  yaml: string;
   apiBase: string;
 }
 
@@ -57,53 +58,6 @@ const TIER_LABELS: Record<number, string> = {
   4: "Supporting",
 };
 
-/** YAML needs a quote around anything that would otherwise parse as another type.
- *  Without this, `region: no` reads back as the boolean false. */
-const PLAIN_SAFE = /^[A-Za-z0-9_./:@-]+$/;
-const LOOKS_TYPED = /^(true|false|yes|no|on|off|null|~|-?\d+(\.\d+)?([eE][+-]?\d+)?)$/i;
-
-function scalarToYaml(value: unknown): string {
-  if (value === null || value === undefined) return "null";
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  const text = String(value);
-  if (text === "") return '""';
-  if (text.includes("\n")) return JSON.stringify(text);
-  if (PLAIN_SAFE.test(text) && !LOOKS_TYPED.test(text) && !text.includes(": ")) return text;
-  return JSON.stringify(text);
-}
-
-function toYaml(value: unknown, indent = 0): string {
-  const pad = " ".repeat(indent);
-  if (Array.isArray(value)) {
-    if (value.length === 0) return "[]";
-    return value
-      .map((item) => {
-        if (item && typeof item === "object") {
-          const nested = toYaml(item, indent + 2);
-          return `${pad}- ${nested.trimStart()}`;
-        }
-        return `${pad}- ${scalarToYaml(item)}`;
-      })
-      .join("\n");
-  }
-  if (value && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>).filter(
-      ([, item]) => item !== undefined,
-    );
-    if (entries.length === 0) return "{}";
-    return entries
-      .map(([key, item]) => {
-        if (item && typeof item === "object") {
-          const nested = toYaml(item, indent + 2);
-          return `${pad}${key}:\n${nested}`;
-        }
-        return `${pad}${key}: ${scalarToYaml(item)}`;
-      })
-      .join("\n");
-  }
-  return scalarToYaml(value);
-}
-
 function StatCard({ label, value, sub }: { label: string; value: string | number; sub?: string }) {
   return (
     <div className="stat">
@@ -114,39 +68,36 @@ function StatCard({ label, value, sub }: { label: string; value: string | number
   );
 }
 
-export default function SpecPanel({ spec, yaml, apiBase }: SpecPanelProps) {
+export default function SpecPanel({ spec, apiBase }: SpecPanelProps) {
   const [tab, setTab] = useState<TabKey>("overview");
   const [copied, setCopied] = useState(false);
-  const [serverYaml, setServerYaml] = useState<string | null>(null);
-  const [yamlLoading, setYamlLoading] = useState(false);
+  const [yamlResult, setYamlResult] = useState<{ spec: ArchSpec; apiBase: string; text: string | null } | null>(null);
+  const [yamlAttempt, setYamlAttempt] = useState(0);
   const preRef = useRef<HTMLPreElement>(null);
 
-  const fallback = useMemo(() => yaml?.trim() || toYaml(spec), [spec, yaml]);
-  const source = serverYaml ?? fallback;
+  const currentYaml = yamlResult?.spec === spec && yamlResult.apiBase === apiBase ? yamlResult : null;
+  const source = currentYaml?.text;
+  const fileName = `${spec.name?.replace(/\s+/g, "-").toLowerCase() || "architecture"}.yaml`;
 
-  // The server is the authority on this format. Asking it keeps the tab identical
-  // to what `cloudwright export` writes, including after a canvas edit.
   useEffect(() => {
     if (tab !== "yaml") return;
-    let cancelled = false;
-    setYamlLoading(true);
+    const controller = new AbortController();
+    setCopied(false);
     fetch(`${apiBase}/download`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ spec, format: "yaml" }),
+      signal: controller.signal,
     })
       .then((res) => (res.ok ? res.text() : null))
       .then((text) => {
-        if (!cancelled && text) setServerYaml(text);
+        if (!controller.signal.aborted) setYamlResult({ spec, apiBase, text: text || null });
       })
-      .catch(() => undefined)
-      .finally(() => {
-        if (!cancelled) setYamlLoading(false);
+      .catch(() => {
+        if (!controller.signal.aborted) setYamlResult({ spec, apiBase, text: null });
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [tab, spec, apiBase]);
+    return () => controller.abort();
+  }, [tab, spec, apiBase, yamlAttempt]);
 
   const providers = useMemo(
     () => Array.from(new Set(spec.components.map((c) => c.provider))),
@@ -168,6 +119,7 @@ export default function SpecPanel({ spec, yaml, apiBase }: SpecPanelProps) {
   }, [spec.components]);
 
   const handleCopy = useCallback(async () => {
+    if (!source) return;
     try {
       await navigator.clipboard.writeText(source);
       setCopied(true);
@@ -184,14 +136,15 @@ export default function SpecPanel({ spec, yaml, apiBase }: SpecPanelProps) {
   }, [source]);
 
   const handleDownload = useCallback(() => {
+    if (!source) return;
     const blob = new Blob([source], { type: "text/yaml" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${spec.name?.replace(/\s+/g, "-").toLowerCase() || "architecture"}.yaml`;
+    a.download = fileName;
     a.click();
     URL.revokeObjectURL(url);
-  }, [source, spec.name]);
+  }, [source, fileName]);
 
   return (
     <div className="panel__body panel__body--wide">
@@ -225,7 +178,8 @@ export default function SpecPanel({ spec, yaml, apiBase }: SpecPanelProps) {
             <StatCard label="Distinct services" value={services.length} sub={providers.join(", ")} />
             {spec.cost_estimate && (
               <StatCard
-                label="Monthly cost"
+                label={spec.cost_estimate.unpriced_components?.length || spec.cost_estimate.omitted_transfer_connections?.length
+                  ? "Monthly priced subtotal" : "Monthly cost"}
                 value={`$${spec.cost_estimate.monthly_total.toLocaleString()}`}
                 sub={spec.cost_estimate.currency}
               />
@@ -332,20 +286,21 @@ export default function SpecPanel({ spec, yaml, apiBase }: SpecPanelProps) {
         <div className="card">
           <div className="card__header">
             <span style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", minWidth: 0 }}>
-              <code className="inline">
-                {spec.name?.replace(/\s+/g, "-").toLowerCase() || "architecture"}.yaml
-              </code>
+              <code className="inline">{fileName}</code>
               <span style={{ fontSize: "var(--text-xs)", color: "var(--text-subtle)" }}>
-                {source.split("\n").length} lines
-                {yamlLoading ? ", refreshing" : serverYaml ? ", from the server" : ""}
+                {source ? `${source.split("\n").length} lines` : currentYaml ? "YAML unavailable" : "Loading YAML…"}
               </span>
             </span>
             <span style={{ display: "flex", gap: "var(--space-2)" }}>
-              <button className="btn btn--sm" onClick={handleCopy}>
+              {currentYaml && !source && <button className="btn btn--sm" onClick={() => {
+                setYamlResult(null);
+                setYamlAttempt((attempt) => attempt + 1);
+              }}>Retry YAML</button>}
+              <button className="btn btn--sm" onClick={handleCopy} disabled={!source}>
                 <Icon name={copied ? "check" : "copy"} size={13} />
                 {copied ? "Copied" : "Copy"}
               </button>
-              <button className="btn btn--sm" onClick={handleDownload}>
+              <button className="btn btn--sm" onClick={handleDownload} disabled={!source}>
                 <Icon name="download" size={13} />
                 Download
               </button>
@@ -353,7 +308,7 @@ export default function SpecPanel({ spec, yaml, apiBase }: SpecPanelProps) {
           </div>
           <div style={{ maxHeight: "62vh", overflow: "auto" }}>
             <pre ref={preRef} className="code-block">
-              {source || "No YAML available"}
+              {source}
             </pre>
           </div>
         </div>

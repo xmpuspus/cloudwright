@@ -6,13 +6,42 @@ from pathlib import Path
 
 import pytest
 from cloudwright.critique import CritiqueFinding
-from cloudwright.spec import ArchSpec, Component, Connection
+from cloudwright.spec import ArchSpec, Component, Connection, Constraints
 
 FIXTURES = Path(__file__).parents[3] / "examples" / "change-review"
 
 
 def spec(name):
     return ArchSpec.from_file(FIXTURES / f"{name}.yaml")
+
+
+def test_both_revisions_use_the_heads_workload_when_no_override_is_supplied():
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+    from cloudwright.cost import CostEngine
+
+    base, head = spec("base"), spec("head-saved")
+    base.metadata["workload_profile"] = "small"
+    head.metadata["workload_profile"] = "large"
+    report = review_change(base, head)
+    assert report.cost.base.monthly_total == CostEngine().estimate(base, workload_profile="large").monthly_total
+    assert report.cost.head.monthly_total == CostEngine().estimate(head, workload_profile="large").monthly_total
+    overridden = review_change(base, head, ChangeReviewOptions(workload_profile="small"))
+    assert overridden.cost.head.monthly_total == CostEngine().estimate(head, workload_profile="small").monthly_total
+
+
+@pytest.mark.parametrize("selection", [[], ["hipaa"]])
+def test_required_review_always_assesses_the_declared_baseline_framework(selection):
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+
+    base = spec("with-controls")
+    base.constraints = Constraints(compliance=["soc2"])
+    options = ChangeReviewOptions(compliance=selection, requirements=["no-introduced-blockers"])
+    report = review_change(base, spec("with-logging"), options)
+    assert report.decision == "violated"
+    assert any(
+        row.disposition == "introduced" and row.after and row.after.code == "SOC 2:access_controls"
+        for row in report.findings
+    )
 
 
 @pytest.mark.parametrize("head_name", ["head-saved", "head-fresh"])
@@ -249,6 +278,37 @@ def test_dropping_transfer_measurement_does_not_look_like_savings():
     assert review_change(base, head).cost.delta_monthly == 0
 
 
+def test_omitted_transfer_cannot_cancel_a_rate_change(monkeypatch):
+    from cloudwright.change_review import review_change
+    from cloudwright.cost import CostEngine
+    from cloudwright.spec import CostEstimate
+
+    base = spec("base")
+    head = base.model_copy(deep=True)
+    source = next(component for component in head.components if component.id == head.connections[0].source)
+    assert source.service == "cloudfront"
+    source.service = "ec2"
+
+    def estimate(*args, **kwargs):
+        return CostEstimate(monthly_total=500, omitted_transfer_connections=[0])
+
+    monkeypatch.setattr(CostEngine, "estimate", estimate)
+    report = review_change(base, head)
+    assert report.cost.base.monthly_total == report.cost.head.monthly_total == 500
+    assert report.cost.delta_monthly is None
+
+
+def test_review_keeps_architecture_changes_when_pricing_overflows(monkeypatch):
+    from cloudwright.change_review import review_change
+    from cloudwright.cost import CostEngine
+    from cloudwright.spec import CostEstimate
+
+    monkeypatch.setattr(CostEngine, "estimate", lambda *args, **kwargs: CostEstimate(monthly_total=float("inf")))
+    report = review_change(spec("base"), spec("head-saved"))
+    assert report.cost.head.status == "failed"
+    assert report.cost.head.monthly_total is None and report.changes
+
+
 def test_yaml_native_deployment_metadata_compares_with_json_equivalent():
     from cloudwright.change_review import review_change
 
@@ -292,6 +352,73 @@ def test_paired_pricing_uses_one_snapshot_during_a_committed_wal_write(tmp_path,
         updated = review_change(unchanged, unchanged, engine=engine)
         assert updated.cost.head.monthly_total > compared.cost.head.monthly_total
         assert updated.catalog_digest != compared.catalog_digest
+
+
+def test_catalog_snapshot_failure_preserves_structure_and_controls(monkeypatch):
+    from cloudwright.catalog import Catalog
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+
+    def unavailable(_catalog):
+        raise sqlite3.OperationalError("unavailable catalog")
+
+    monkeypatch.setattr(Catalog, "read_snapshot", unavailable)
+    options = ChangeReviewOptions(compliance=["soc2"], requirements=["no-introduced-blockers"])
+    base, head = spec("base"), spec("head-saved")
+    report = review_change(base, head, options)
+    assert report.catalog_digest is None
+    assert report.cost.head.status == "failed"
+    assert report.cost.head.reason == "The pricing catalog was unavailable."
+    assert report.decision == "missing-evidence"
+    assert any(row.path == ["web", "config", "count"] for row in report.changes)
+    assert any(row.after and row.after.code == "SOC 2:logging" for row in report.findings)
+    assert review_change(base, head, ChangeReviewOptions(saved=True)).cost.head.monthly_total == 575.59
+
+
+def test_negative_instance_count_is_not_a_cost_saving():
+    from cloudwright.change_review import review_change
+
+    base, head = spec("base"), spec("head-saved")
+    next(comp for comp in head.components if comp.id == "web").config["count"] = -4
+    report = review_change(base, head)
+    assert report.cost.head.status == "failed"
+    assert report.cost.head.monthly_total is None
+    assert report.cost.delta_monthly is None
+
+
+def test_new_unauthorized_region_remains_a_distinct_fedramp_blocker():
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+    from cloudwright.spec import Constraints
+
+    base = spec("with-controls").model_copy(update={"constraints": Constraints(regions=["us-west-1"])})
+    head = base.model_copy(update={"constraints": Constraints(regions=["us-west-1", "ap-southeast-1"])})
+    options = ChangeReviewOptions(compliance=["fedramp"], requirements=["no-introduced-blockers"])
+    report = review_change(base, head, options)
+    assert report.decision == "violated"
+    assert any(
+        row.introduced_blocker and row.after.rule_id == "FedRAMP Moderate:authorized_regions:ap-southeast-1"
+        for row in report.findings
+    )
+
+
+def test_unavailable_base_validator_makes_current_findings_unknown(monkeypatch):
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+    from cloudwright.validator import Validator
+
+    base = spec("base").model_copy(update={"name": "Baseline with missing validator"})
+    head = spec("base")
+    validate = Validator.validate
+
+    def skip_base(self, revision, **kwargs):
+        return [] if revision.name == base.name else validate(self, revision, **kwargs)
+
+    monkeypatch.setattr(Validator, "validate", skip_base)
+    options = ChangeReviewOptions(compliance=["soc2"], requirements=["no-introduced-blockers"])
+    report = review_change(base, head, options)
+    assert report.decision == "missing-evidence"
+    assert report.introduced_blockers == 0
+    known = [row for row in report.findings if row.after and row.after.code.startswith("SOC 2:")]
+    assert known
+    assert all(row.disposition == "unknown" for row in known)
 
 
 def test_saved_quote_summary_uses_its_currency():

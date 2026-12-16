@@ -178,7 +178,6 @@ class Catalog:
             return
         conn = sqlite3.connect(str(self.db_path))
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
         try:
             yield conn
             conn.commit()
@@ -210,7 +209,10 @@ class Catalog:
                 self._snapshot.reset(token)
 
     def _ensure_db(self):
+        new_catalog = not self.db_path.exists()
         with self._connect() as conn:
+            if new_catalog:
+                conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
             # Only auto-seed the bundled DB; explicit paths are caller-managed
             if self.db_path == _BUNDLED_DB:
@@ -598,7 +600,8 @@ class Catalog:
         with self._connect() as conn:
             # Database services
             if service in ("rds", "aurora", "cloud_sql", "azure_sql"):
-                instance_class = config.get("instance_class", config.get("tier", ""))
+                configured_class = config.get("instance_class", config.get("tier", ""))
+                instance_class = config.get("tier", configured_class) if service == "cloud_sql" else configured_class
                 if instance_class:
                     row = conn.execute(
                         "SELECT price_per_hour, notes FROM managed_services WHERE provider_id = ? AND service = ? AND tier_name = ?",

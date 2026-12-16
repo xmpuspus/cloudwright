@@ -764,7 +764,10 @@ class TerminalReview(App[None]):
         if report is None:
             self._set_status("Review failed. Press R to retry.")
             return
-        if self.inspected is not None and self.view != "Corrections":
+        external_cost_row = (
+            self.view == "Cost" and self.inspected is not None and self.inspected.startswith(("billing:", "inference:"))
+        )
+        if self.inspected is not None and self.view != "Corrections" and not external_cost_row:
             self.action_back()
         self.report = report
         self.review_spec = self.current

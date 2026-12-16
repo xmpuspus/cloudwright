@@ -217,7 +217,11 @@ def _post_validate(spec: ArchSpec, constraints: Constraints | None) -> ArchSpec:
         provider = comp.provider or spec.provider
         defaults = DEFAULT_INSTANCE_TYPES.get(provider, DEFAULT_INSTANCE_TYPES["aws"])
 
-        if comp.service in COMPUTE_SERVICES and "instance_type" not in cfg:
+        if provider == "gcp" and comp.service == "compute_engine":
+            if "machine_type" not in cfg and "instance_type" not in cfg:
+                cfg["machine_type"] = defaults["compute"]
+                updated = True
+        elif comp.service in COMPUTE_SERVICES and "instance_type" not in cfg:
             cfg["instance_type"] = defaults["compute"]
             updated = True
 

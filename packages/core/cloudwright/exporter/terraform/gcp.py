@@ -9,8 +9,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.deployment_regions import GCP_COMPUTE_DEFAULT_ZONE
+from cloudwright.deployment_regions import gcp_resource_location
 from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote
+from cloudwright.providers.gcp import compute_machine_type
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -42,12 +43,12 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
     safe_id = c.id.replace("_", "-")
 
     if svc == "compute_engine":
-        machine_type = cfg.get("machine_type", "e2-medium")
+        machine_type = compute_machine_type(cfg)
         lines += [
             f'resource "google_compute_instance" "{c.id}" {{',
             f"  name         = {_hcl_quote(safe_id)}",
             f"  machine_type = {_hcl_quote(machine_type)}",
-            f"  zone         = {_hcl_quote(cfg.get('zone', GCP_COMPUTE_DEFAULT_ZONE))}",
+            f"  zone         = {_hcl_quote(gcp_resource_location(c, spec))}",
             "  boot_disk {",
             "    initialize_params {",
             '      image = "debian-cloud/debian-11"',
@@ -80,7 +81,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         lines += [
             f'resource "google_storage_bucket" "{c.id}" {{',
             f"  name     = {_hcl_quote(safe_id)}",
-            '  location = "US"',
+            f"  location = {_hcl_quote(gcp_resource_location(c, spec))}",
             "  labels = {",
             f"    name = {_hcl_quote(_label_value(c.label))}",
             "  }",
@@ -91,7 +92,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         lines += [
             f'resource "google_container_cluster" "{c.id}" {{',
             f"  name     = {_hcl_quote(safe_id)}",
-            f"  location = {_hcl_quote(cfg.get('location', 'us-central1'))}",
+            f"  location = {_hcl_quote(gcp_resource_location(c, spec))}",
             f"  initial_node_count = {_hcl_num(cfg.get('initial_node_count', 1), 1)}",
             "  node_config {",
             f"    machine_type = {_hcl_quote(cfg.get('machine_type', 'e2-medium'))}",
@@ -103,7 +104,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         lines += [
             f'resource "google_cloudfunctions2_function" "{c.id}" {{',
             f"  name     = {_hcl_quote(safe_id)}",
-            f"  location = {_hcl_quote(cfg.get('location', 'us-central1'))}",
+            f"  location = {_hcl_quote(gcp_resource_location(c, spec))}",
             "  build_config {",
             f"    runtime     = {_hcl_quote(cfg.get('runtime', 'python311'))}",
             f"    entry_point = {_hcl_quote(cfg.get('entry_point', 'main'))}",
@@ -124,7 +125,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         lines += [
             f'resource "google_cloud_run_v2_service" "{c.id}" {{',
             f"  name     = {_hcl_quote(safe_id)}",
-            f"  location = {_hcl_quote(cfg.get('location', 'us-central1'))}",
+            f"  location = {_hcl_quote(gcp_resource_location(c, spec))}",
             "  template {",
             "    containers {",
             f"      image = {_hcl_quote(cfg.get('image', 'gcr.io/cloudrun/hello'))}",
@@ -149,7 +150,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             f"  name           = {_hcl_quote(safe_id)}",
             '  tier           = "BASIC"',
             f"  memory_size_gb = {_hcl_num(cfg.get('memory_size_gb', 1), 1)}",
-            f"  region         = {_hcl_quote(cfg.get('region', 'us-central1'))}",
+            f"  region         = {_hcl_quote(gcp_resource_location(c, spec))}",
             "}",
         ]
 
@@ -164,7 +165,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         lines += [
             f'resource "google_bigquery_dataset" "{c.id}" {{',
             f"  dataset_id = {_hcl_quote(c.id)}",
-            f"  location   = {_hcl_quote(cfg.get('location', 'US'))}",
+            f"  location   = {_hcl_quote(gcp_resource_location(c, spec))}",
             "  labels = {",
             f"    name = {_hcl_quote(_label_value(c.label))}",
             "  }",

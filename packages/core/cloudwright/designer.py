@@ -6,7 +6,6 @@ import json
 import re
 import time
 
-from cloudwright.cost import VALID_WORKLOAD_PROFILES
 from cloudwright.design_constraints import (
     HIGH_AVAILABILITY_TARGET,
     PRICING_TIERS,
@@ -15,6 +14,7 @@ from cloudwright.design_constraints import (
     availability_fraction,
     design_options,
     requirements_regressed,
+    validate_design_pricing,
 )
 from cloudwright.llm import get_llm
 from cloudwright.llm.base import BaseLLM
@@ -109,10 +109,7 @@ class Architect:
         workload_profile: str | None = None,
     ) -> ArchSpec:
         self.last_usage = {}
-        if pricing_tier not in PRICING_TIERS:
-            raise ValueError(f"Unsupported pricing tier: {pricing_tier}.")
-        if workload_profile is not None and workload_profile not in VALID_WORKLOAD_PROFILES:
-            raise ValueError(f"Unsupported workload profile: {workload_profile}.")
+        validate_design_pricing(pricing_tier, workload_profile)
         provider = _normalize_provider(provider)
         system = self._select_system_prompt(description)
         template_result = _match_template_for_design(description, provider) if system == DESIGN_SYSTEM else None

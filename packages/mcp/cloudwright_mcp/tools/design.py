@@ -183,12 +183,11 @@ def register(mcp: FastMCP) -> None:
         `compare_provider_costs` returns only numeric **cost totals** per
         provider — use that when you only care about the bill, not the shape.
 
-        Behavior: Calls an LLM to resolve ambiguous service mappings where the
-        static equivalence table is insufficient. Does not deploy.
+        Behavior: Uses the local service mappings and pricing catalog. Does not deploy.
         """
         from cloudwright.architect import Architect
         from cloudwright.spec import ArchSpec
 
         spec = ArchSpec.model_validate(spec_json)
-        alternatives = Architect().compare(spec, providers)
-        return [a.model_dump(exclude_none=True) for a in alternatives]
+        alternatives = Architect(defer_provider=True).compare(spec, providers)
+        return [a.model_dump(exclude_none=True) | {"monthly_total": a.monthly_total} for a in alternatives]

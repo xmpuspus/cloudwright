@@ -192,6 +192,17 @@ def test_dry_run_without_model_configuration_leaves_the_model_unknown(monkeypatc
     assert dry_run["model"] is None and all(stage["model"] is None for stage in dry_run["stages"])
 
 
+@pytest.mark.parametrize("option", ["--pricing-tier", "--workload-profile"])
+def test_dry_run_rejects_pricing_selectors_that_execution_rejects(option):
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    for switches in (["--json"], ["--json", "--dry-run"]):
+        result = CliRunner().invoke(app, [*switches, "design", "AWS web app", option, "unsupported"])
+        assert result.exit_code != 0, result.output
+        assert "Unsupported" in result.stdout and "unsupported" in result.stdout
+
+
 def test_compare_exposes_priced_subtotals_without_a_model(tmp_path):
     file = FIXTURES / "head-saved.yaml"
     args = ("compare", file, "--providers", "gcp")

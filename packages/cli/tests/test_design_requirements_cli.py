@@ -179,6 +179,19 @@ def test_dry_run_reports_the_configured_openai_model(monkeypatch):
     ]
 
 
+def test_dry_run_without_model_configuration_leaves_the_model_unknown(monkeypatch):
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    for key in ("CLOUDWRIGHT_LLM_PROVIDER", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr("cloudwright_cli.commands.design._match_template_for_design", lambda *_: None)
+    result = CliRunner().invoke(app, ["--json", "--dry-run", "design", "AWS web app"])
+    assert result.exit_code == 0, result.output
+    dry_run = json.loads(result.stdout)["data"]["dry_run"]
+    assert dry_run["model"] is None and all(stage["model"] is None for stage in dry_run["stages"])
+
+
 def test_compare_exposes_priced_subtotals_without_a_model(tmp_path):
     file = FIXTURES / "head-saved.yaml"
     args = ("compare", file, "--providers", "gcp")

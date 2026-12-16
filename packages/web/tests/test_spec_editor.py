@@ -194,6 +194,19 @@ def test_invalid_quantity_is_a_client_error_for_both_pricing_routes(client, quan
     assert client.post("/api/review/change", json={"head": spec}).status_code == 422
 
 
+def test_cached_prices_and_validations_are_invalidated_by_the_gcp_region_override():
+    from cloudwright_web.routers.cost import _SpecCache
+
+    cache = _SpecCache()
+    previous = {"provider": "gcp", "metadata": {"gcp_region": "us-central1"}}
+    changed = {**previous, "metadata": {"gcp_region": "europe-west2"}}
+    cache.set_cost(previous, {"region": "us-central1"})
+    cache.set_validation(previous, {"passed": True})
+    assert cache.get_cost(previous) == {"region": "us-central1"}
+    assert cache.get_validation(previous) == {"passed": True}
+    assert cache.get_cost(changed) is None and cache.get_validation(changed) is None
+
+
 def test_canvas_recheck_keeps_the_requested_provider_constraint(client):
     spec = client.get("/api/spec/example").json()["spec"]
     spec["constraints"] = {"regions": ["us-east-1"]}

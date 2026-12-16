@@ -86,12 +86,12 @@ async def design_stream(req: DesignRequest, request: Request):
         return err
 
     async def event_generator():
-        architect = _singletons.get_architect()
         options = {"provider": req.provider} if req.provider is not None else {}
 
         yield sse_event("generating", message="Generating architecture...")
 
         try:
+            architect = _singletons.get_architect()
             # ``asyncio.wait_for`` cancels the awaitable on timeout, which
             # propagates ``CancelledError`` into the ``to_thread`` shim. The
             # underlying ``architect.design`` is still a sync SDK call, so it
@@ -111,7 +111,15 @@ async def design_stream(req: DesignRequest, request: Request):
             )
             return
         except Exception as e:
-            yield sse_event("error", message=str(e))
+            if isinstance(e, RuntimeError) and "No LLM provider" in str(e):
+                yield sse_event(
+                    "error",
+                    code="missing_api_key",
+                    message=str(e),
+                    suggestion="Set an LLM provider API key in your environment",
+                )
+            else:
+                yield sse_event("error", message=str(e))
             return
 
         usage = getattr(architect, "last_usage", None) or {}
@@ -206,12 +214,16 @@ async def modify_stream(req: ModifyRequest, request: Request):
             return
 
         usage = getattr(architect, "last_usage", None) or {}
+        needs_price = "requirements" not in updated.metadata
+        if needs_price:
+            # The legacy modifier can carry a saved quote from the old spec.
+            updated = updated.model_copy(update={"cost_estimate": None})
         yield sse_event("modified", spec=updated.model_dump(exclude_none=True), yaml=updated.to_yaml(), usage=usage)
 
         yield sse_event("costing", message="Estimating cost...")
         try:
             cost_estimate = updated.cost_estimate
-            if cost_estimate is None and "requirements" not in updated.metadata:
+            if needs_price:
                 cost_estimate = await asyncio.to_thread(_singletons.get_cost_engine().estimate, updated)
                 updated = updated.model_copy(update={"cost_estimate": cost_estimate})
             yield sse_event("costed", cost_estimate=cost_estimate.model_dump() if cost_estimate else None)

@@ -19,7 +19,7 @@ monthly difference stays unknown.
 
 Provider comparisons in `POST /api/cost` use the same tier and workload
 profile for the source and alternatives. An alternative with incomplete
-pricing has `total_complete: false` and a `priced_subtotal`. Its nested
+pricing has an unknown monthly total and reports `priced_subtotal`. Its nested
 estimate shows which components or transfer volumes were unavailable.
 
 In the Python API, `cloudwright.change_review.review_change(base, head)` returns a

@@ -13,10 +13,12 @@ runner = CliRunner()
 
 class TestList:
     def test_list_runs_and_names_harnesses(self):
-        result = runner.invoke(app, ["integrate", "--list"])
+        result = runner.invoke(app, ["integrate", "--list"], env={"COLUMNS": "160"})
         assert result.exit_code == 0
         for name in ["Claude Code", "Cursor", "Cline", "Windsurf", "GitHub Copilot", "Zed", "Codex", "Junie", "Aider"]:
             assert name in result.output
+        aider_row = next(line for line in result.output.splitlines() if "CLI pipe" in line and "Aider" in line)
+        assert "cloudwright --json <cmd>" in aider_row
 
     def test_list_mentions_discontinued_harnesses_honestly(self):
         result = runner.invoke(app, ["integrate", "--list"])
@@ -114,6 +116,15 @@ class TestRules:
         assert "cloudwright review" in result.output
         assert "cloudwright cost" in result.output
         assert "cloudwright compliance" in result.output
+
+    def test_machine_rules_offer_a_paired_change_review(self):
+        result = runner.invoke(app, ["--json", "integrate", "--rules"])
+        assert result.exit_code == 0, result.output
+        block = json.loads(result.stdout)["data"]["block"]
+        assert (
+            "cloudwright --json check base.yaml proposed.yaml --compliance soc2 --require no-introduced-blockers"
+            in block
+        )
 
     def test_rules_claude_agent_file(self):
         result = runner.invoke(app, ["integrate", "--rules", "--agent-file", "claude"])

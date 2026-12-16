@@ -117,7 +117,7 @@ async def cost(req: CostRequest, request: Request):
         spec = ArchSpec.model_validate(spec_dict)
         if err := check_component_limit(spec):
             return err
-        if req.require_known and not req.assess_requirements and has_invalid_pricing_quantities(spec):
+        if not req.assess_requirements and has_invalid_pricing_quantities(spec):
             raise HTTPException(status_code=422, detail="Pricing quantities must be finite and non-negative.")
         pricing_assumptions = spec.metadata.get("design_pricing")
         provider = pricing_assumptions.get("provider") if isinstance(pricing_assumptions, dict) else None
@@ -128,7 +128,7 @@ async def cost(req: CostRequest, request: Request):
             workload_profile=req.workload_profile,
         )
         pricing = {
-            "require_known": req.require_known,
+            "require_known": req.require_known or req.assess_requirements,
             "pricing_tier": req.pricing_tier,
             "workload_profile": options.workload_profile,
         }
@@ -146,11 +146,12 @@ async def cost(req: CostRequest, request: Request):
                 cache.set_cost(spec_dict, cached, **pricing)
             result = {"estimate": cached}
         if req.compare_providers and result["estimate"] is not None:
-            providers = list(dict.fromkeys(req.compare_providers))
             alternatives = await asyncio.to_thread(
-                _singletons.get_cost_engine().compare_providers, spec, providers, **pricing
+                _singletons.get_cost_engine().compare_providers, spec, req.compare_providers, **pricing
             )
-            result["alternatives"] = [a.model_dump(exclude_none=True) for a in alternatives]
+            result["alternatives"] = [
+                {**alt.model_dump(exclude_none=True), "monthly_total": alt.monthly_total} for alt in alternatives
+            ]
 
         return result
     except HTTPException:

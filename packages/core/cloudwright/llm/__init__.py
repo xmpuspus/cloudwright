@@ -7,14 +7,21 @@ import os
 from cloudwright.llm.base import BaseLLM
 
 
+def configured_provider(provider: str | None = None) -> str | None:
+    """Resolve the explicit choice, then the environment, then available keys."""
+    selected = provider or os.environ.get("CLOUDWRIGHT_LLM_PROVIDER", "").lower()
+    if selected in ("openai", "anthropic"):
+        return selected
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        return "anthropic"
+    if os.environ.get("OPENAI_API_KEY"):
+        return "openai"
+    return None
+
+
 def get_llm(provider: str | None = None) -> BaseLLM:
-    """Factory: get an LLM client based on env config.
-
-    Priority: CLOUDWRIGHT_LLM_PROVIDER env var > explicit provider arg >
-    auto-detect from available API keys (Anthropic first, then OpenAI).
-    """
-    provider = provider or os.environ.get("CLOUDWRIGHT_LLM_PROVIDER", "").lower()
-
+    """Build the configured LLM client."""
+    provider = configured_provider(provider)
     if provider == "openai":
         from cloudwright.llm.openai import OpenAILLM
 
@@ -24,17 +31,6 @@ def get_llm(provider: str | None = None) -> BaseLLM:
         from cloudwright.llm.anthropic import AnthropicLLM
 
         return AnthropicLLM()
-
-    # Auto-detect from available keys
-    if os.environ.get("ANTHROPIC_API_KEY"):
-        from cloudwright.llm.anthropic import AnthropicLLM
-
-        return AnthropicLLM()
-
-    if os.environ.get("OPENAI_API_KEY"):
-        from cloudwright.llm.openai import OpenAILLM
-
-        return OpenAILLM()
 
     raise RuntimeError(
         "No LLM provider configured. Set ANTHROPIC_API_KEY or OPENAI_API_KEY, "

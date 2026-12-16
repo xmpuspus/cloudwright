@@ -126,7 +126,9 @@ class CostEstimate(BaseModel):
 
 class Alternative(BaseModel):
     provider: str
-    monthly_total: float
+    monthly_total: float | None = None
+    total_complete: bool = True
+    priced_subtotal: float | None = None
     spec: ArchSpec | None = None
     key_differences: list[str] = Field(default_factory=list)
     # Propagated from the alternative's own CostEstimate so cross-provider
@@ -232,9 +234,15 @@ class ArchSpec(BaseModel):
 
     def to_yaml(self) -> str:
         data = self.model_dump(exclude_none=True, exclude_defaults=False)
-        # Remove empty lists and dicts for cleaner output
-        data = _clean_empty(data)
-        return yaml.dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True)
+        cleaned = _clean_empty(data)
+        # Authored maps can distinguish an explicit empty or null value from an absent key.
+        for collection in ("components", "boundaries"):
+            for raw, item in zip(data.get(collection, []), cleaned.get(collection, []), strict=True):
+                if raw.get("config"):
+                    item["config"] = raw["config"]
+        if data["metadata"]:
+            cleaned["metadata"] = data["metadata"]
+        return yaml.dump(cleaned, default_flow_style=False, sort_keys=False, allow_unicode=True)
 
     def to_json(self, indent: int = 2) -> str:
         return self.model_dump_json(indent=indent, exclude_none=True)

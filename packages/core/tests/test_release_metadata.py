@@ -53,6 +53,7 @@ def test_mcp_inventory_documents_the_migration_group():
     assert "29 tools in 10 groups" in readme
     assert "29 tools across 10 groups" in reference
     assert "### migration (3 tools)" in reference
+    assert "### review (2 tools)" in reference
 
 
 @pytest.fixture

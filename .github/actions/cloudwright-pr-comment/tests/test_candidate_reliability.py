@@ -71,6 +71,65 @@ def test_dispatch_assesses_an_uncommitted_generated_spec(tmp_path):
 
 
 @pytest.mark.parametrize("action", ADAPTERS)
+@pytest.mark.parametrize("valid", [True, False])
+def test_head_only_advisory_checks_the_new_architecture(tmp_path, action, valid):
+    flow = ActionHarness(tmp_path, live=True)
+    base = flow.commit("Before the architecture was added")
+    spec = (FIXTURES / "base.yaml").read_text() if valid else "PRIVATE_INVALID_SPEC: [unterminated\n"
+    flow.put("spec.yaml", spec)
+    head = flow.commit("Add architecture")
+    outputs, report, body = flow.collect(action, CW_BASE_SHA=base, CW_HEAD_SHA=head)
+    assert report["scope"] == "single head architecture" and report["review"] is None
+    assert "Paired results are unavailable" in body and "PRIVATE_INVALID_SPEC" not in body
+    assert ("head architecture spec is readable" in body) == valid
+    assert flow.gate(action, outputs).returncode == (0 if valid else 2)
+
+
+def test_dispatch_distinguishes_shallow_history_from_a_root_commit(tmp_path):
+    flow = ActionHarness(tmp_path, live=True)
+    _candidate_pair(flow)
+    shallow = tmp_path / "shallow"
+    flow.git("clone", "-q", "--depth=1", flow.workspace.as_uri(), str(shallow))
+    flow.workspace = shallow
+    outputs, report, body = flow.collect(
+        "cloudwright",
+        CW_EVENT="workflow_dispatch",
+        CW_BASE_SHA="",
+        CW_HEAD_SHA="",
+        GITHUB_WORKSPACE=str(shallow),
+    )
+    assert report["review"] is None and "Check out the repository with its base history" in body
+    assert flow.gate("cloudwright", outputs).returncode == 2
+
+    outputs, report, body = flow.collect(
+        "cloudwright",
+        CW_EVENT="workflow_dispatch",
+        CW_BASE_SHA="",
+        CW_HEAD_SHA="",
+        CW_OLD_SPEC=str(FIXTURES / "base.yaml"),
+        GITHUB_WORKSPACE=str(shallow),
+    )
+    assert report["base_sha"] is None and report["manual_baseline"] is True
+    assert report["review"]["cost"]["delta_monthly"] == pytest.approx(140.16)
+    assert "web.config.count" in body
+    assert flow.gate("cloudwright", outputs).returncode == 0
+
+
+def test_candidate_keeps_known_priced_subtotal_when_a_component_cannot_be_priced(tmp_path):
+    flow = ActionHarness(tmp_path, live=True)
+    _candidate_pair(flow)
+    proposal = yaml.safe_load((flow.workspace / "spec.yaml").read_text())
+    proposal["components"][0]["service"] = "unknown-cloud-service"
+    flow.put("spec.yaml", yaml.safe_dump(proposal))
+    head = flow.commit("Use a service without a catalog price")
+    outputs, report, body = flow.collect("cloudwright-pr-comment", CW_HEAD_SHA=head)
+    quote = report["review"]["cost"]["head"]
+    assert quote["monthly_total"] is None and quote["priced_subtotal"] > 0
+    assert quote["unpriced_count"] == 1 and "Head priced subtotal" in body
+    assert flow.gate("cloudwright-pr-comment", outputs).returncode == 0
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
 def test_candidate_preserves_redacted_review_when_pricing_fails(tmp_path, action):
     flow = ActionHarness(tmp_path, live=True)
     _candidate_pair(flow)

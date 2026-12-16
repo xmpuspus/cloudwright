@@ -4,8 +4,11 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-from cloudwright import Architect, ArchSpec
+from cloudwright import ArchSpec
 from cloudwright.alternatives import CorrectionOptions, DemandFloor, compare_corrections
+from cloudwright.cost import CostEngine
+from cloudwright.design_constraints import design_options
+from cloudwright.spec import Alternative
 from rich.console import Console
 from rich.table import Table
 from rich.text import Text
@@ -73,38 +76,39 @@ def compare(
 
     spec = ArchSpec.from_file(spec_file)
 
-    with console.status("Generating alternatives..."):
-        alts = Architect().compare(spec, target_providers)
-
-    all_providers = [spec.provider] + [a.provider for a in alts]
-    alt_map = {spec.provider: spec}
-    for alt in alts:
-        if alt.spec:
-            alt_map[alt.provider] = alt.spec
+    engine = CostEngine()
+    workload = design_options(spec).workload_profile
+    with console.status("Pricing provider alternatives..."):
+        quote = engine.estimate(spec, workload_profile=workload, require_known=True)
+        alternatives = engine.compare_providers(spec, target_providers, workload_profile=workload, require_known=True)
+    complete = not (quote.unpriced_components or quote.omitted_transfer_connections)
+    baseline = Alternative(
+        provider=spec.provider,
+        monthly_total=quote.monthly_total if complete else None,
+        total_complete=complete,
+        priced_subtotal=None if complete else quote.monthly_total,
+        spec=spec,
+        pricing_confidence=quote.pricing_confidence,
+        pricing_confidence_detail=quote.pricing_confidence_detail,
+    )
+    comparisons = [baseline, *alternatives]
 
     if is_json_mode(ctx):
-        origin_total = spec.cost_estimate.monthly_total if spec.cost_estimate else 0.0
-        origin_confidence = spec.cost_estimate.pricing_confidence if spec.cost_estimate else "-"
-        origin_confidence_detail = spec.cost_estimate.pricing_confidence_detail if spec.cost_estimate else ""
         data = {
             "baseline": spec.provider,
             "providers": {
-                spec.provider: {
-                    "monthly_total": origin_total,
-                    "pricing_confidence": origin_confidence,
-                    "pricing_confidence_detail": origin_confidence_detail,
-                    "components": [c.model_dump() for c in spec.components],
+                alt.provider: {
+                    "monthly_total": alt.monthly_total,
+                    "total_complete": alt.total_complete,
+                    "priced_subtotal": alt.priced_subtotal,
+                    "pricing_confidence": alt.pricing_confidence,
+                    "pricing_confidence_detail": alt.pricing_confidence_detail,
+                    "key_differences": alt.key_differences,
+                    "components": [c.model_dump() for c in alt.spec.components] if alt.spec else [],
                 }
+                for alt in comparisons
             },
         }
-        for alt in alts:
-            data["providers"][alt.provider] = {
-                "monthly_total": alt.monthly_total,
-                "pricing_confidence": alt.pricing_confidence,
-                "pricing_confidence_detail": alt.pricing_confidence_detail,
-                "key_differences": alt.key_differences,
-                "components": [c.model_dump() for c in alt.spec.components] if alt.spec else [],
-            }
         emit_success(ctx, {"comparison": data})
         return
 
@@ -112,18 +116,14 @@ def compare(
     table = Table(title=f"Provider Comparison — {spec.name}")
     table.add_column("Component", style="cyan")
     table.add_column("Original Label")
-    for p in all_providers:
-        table.add_column(p.upper())
+    for alt in comparisons:
+        table.add_column(alt.provider.upper())
 
     for comp in spec.components:
         row = [comp.id, comp.label]
-        for p in all_providers:
-            s = alt_map.get(p)
-            if s:
-                mapped = next((c for c in s.components if c.id == comp.id), None)
-                row.append(mapped.service if mapped else "-")
-            else:
-                row.append("-")
+        for alt in comparisons:
+            mapped = next((c for c in alt.spec.components if c.id == comp.id), None) if alt.spec else None
+            row.append(mapped.service if mapped else "-")
         table.add_row(*row)
 
     console.print(table)
@@ -132,22 +132,16 @@ def compare(
     totals_table = Table(title="Monthly Cost Totals", show_header=True)
     totals_table.add_column("Provider")
     totals_table.add_column("Monthly Total", justify="right")
+    totals_table.add_column("Priced Subtotal", justify="right")
     totals_table.add_column("Confidence", justify="center")
     totals_table.add_column("Key Differences", style="dim")
 
-    origin_total = spec.cost_estimate.monthly_total if spec.cost_estimate else 0.0
-    origin_confidence = spec.cost_estimate.pricing_confidence if spec.cost_estimate else "-"
-    totals_table.add_row(
-        spec.provider.upper(),
-        f"${origin_total:,.2f}" if origin_total else "-",
-        origin_confidence,
-        "(baseline)",
-    )
-    for alt in alts:
-        diffs = ", ".join(alt.key_differences[:3]) if alt.key_differences else ""
+    for alt in comparisons:
+        diffs = "(baseline)" if alt is baseline else ", ".join(alt.key_differences[:3])
         totals_table.add_row(
             alt.provider.upper(),
-            f"${alt.monthly_total:,.2f}" if alt.monthly_total else "-",
+            f"${alt.monthly_total:,.2f}" if alt.monthly_total is not None else "Unknown",
+            f"${alt.priced_subtotal:,.2f}" if alt.priced_subtotal is not None else "-",
             alt.pricing_confidence,
             diffs,
         )

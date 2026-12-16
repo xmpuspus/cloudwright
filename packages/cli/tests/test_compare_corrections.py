@@ -7,8 +7,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from cloudwright_cli.main import app
-from typer.testing import CliRunner
 
 FIXTURES = Path(__file__).resolve().parents[3] / "examples/change-review"
 
@@ -84,18 +82,11 @@ def test_compare_rejects_invalid_or_mixed_correction_options():
         assert json.loads(result.stdout)["error"]["code"]
 
 
-def test_provider_comparison_keeps_its_previous_envelope(monkeypatch):
-    from cloudwright_cli.commands import compare
-
-    class OfflineArchitect:
-        def compare(self, spec, targets):
-            assert spec.provider == "aws"
-            assert targets == ["gcp"]
-            return []
-
-    monkeypatch.setattr(compare, "Architect", OfflineArchitect)
-    result = CliRunner().invoke(app, ["--json", "compare", str(FIXTURES / "base.yaml"), "--providers", "gcp"])
-    assert result.exit_code == 0, result.output
+def test_provider_comparison_keeps_its_previous_envelope():
+    result = _run(FIXTURES / "base.yaml", "--providers", "gcp")
+    assert result.returncode == 0, result.stderr
     comparison = json.loads(result.stdout)["data"]["comparison"]
     assert set(comparison) == {"baseline", "providers"}
     assert comparison["baseline"] == "aws"
+    assert set(comparison["providers"]) == {"aws", "gcp"}
+    assert comparison["providers"]["aws"]["components"]

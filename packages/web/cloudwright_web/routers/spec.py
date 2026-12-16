@@ -51,7 +51,7 @@ def _validate_document_values(parsed: object) -> None:
                 location = ".".join(path) or "document"
                 raise HTTPException(status_code=422, detail=f"Binary key in ArchSpec field: {location}")
             queue.extend((child, (*path, str(key))) for key, child in value.items())
-        elif isinstance(value, list):
+        elif isinstance(value, (list, set, tuple, frozenset)):
             queue.extend((child, (*path, str(index))) for index, child in enumerate(value))
 
 

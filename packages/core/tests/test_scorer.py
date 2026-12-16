@@ -265,3 +265,36 @@ class TestDimensionDetails:
         spec = ArchSpec(name="Bloated", provider="aws", region="us-east-1", components=comps)
         dim = Scorer()._score_complexity(spec)
         assert dim.score < 80
+
+
+def test_security_and_compliance_recommendations_keep_stable_rule_ids():
+    from cloudwright.scorer import Scorer
+
+    spec = _secured_spec()
+    spec.components.append(Component(id="assets", service="s3", provider="aws", label="Assets"))
+    spec.connections = [Connection(source="web", target="assets", protocol="HTTP")]
+    spec.constraints = Constraints(compliance=["hipaa"])
+    dimensions = {section.name: section for section in Scorer().score(spec).dimensions}
+    security = dimensions["Security"]
+    compliance = dimensions["Compliance"]
+    assert {("encryption-at-rest", None), ("https-connections", None)} <= set(security.recommendation_rules)
+    assert ("HIPAA:encryption_at_rest", None) in compliance.recommendation_rules
+    assert "[HIPAA] Set encryption=true" in compliance.recommendations[0]
+
+
+def test_complexity_count_and_density_have_independent_rule_ids():
+    from cloudwright.scorer import Scorer
+
+    ids = [f"web_{index}" for index in range(11)]
+    spec = ArchSpec(
+        name="Dense architecture",
+        components=[Component(id=id_, service="ec2", provider="aws", label=id_) for id_ in ids],
+        connections=[
+            Connection(source=source, target=target)
+            for index, source in enumerate(ids)
+            for target in (ids[(index + step) % len(ids)] for step in range(1, 5))
+        ],
+    )
+    dimension = next(item for item in Scorer().score(spec).dimensions if item.name == "Complexity")
+    assert dimension.recommendation_rules == [("component-count-high", None), ("connection-density-high", None)]
+    assert len(dimension.recommendations) == 2

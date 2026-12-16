@@ -17,7 +17,7 @@ from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.error import URLError
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from release_wheels import directory_bytes
 
@@ -104,7 +104,33 @@ async def check_stdio(cli: Path, spec: dict, work: Path, env: dict[str, str]) ->
             print(f"MCP {initialized.serverInfo.name} stdio listed {len(names)} tools and reviewed the packaged spec")
 
 
-def check_web(static: Path, work: Path, env: dict[str, str], frontend_build: Path | None, browser: bool) -> None:
+def check_plan(base_url: str, spec: dict) -> None:
+    for run_plan, expected_status, expected_reason in (
+        (False, "skipped", "validate_only"),
+        (True, "blocked", "credentials"),
+    ):
+        request = Request(
+            f"{base_url}/api/plan",
+            data=json.dumps({"spec": spec, "target": "terraform", "run_plan": run_plan}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urlopen(request, timeout=15) as response:
+            result = json.load(response)
+        if (
+            result["ok"] is not (not run_plan)
+            or not result["validated"]
+            or result["plan_ran"]
+            or result["validation"]["status"] != "passed"
+            or result["preview"]["status"] != expected_status
+            or result["preview"]["reason"] != expected_reason
+        ):
+            raise RuntimeError(f"Installed API conflates Terraform validation and preview: {result}")
+    print("Installed HTTP plan separated successful validation, skipped preview, and blocked preview")
+
+
+def check_web(
+    static: Path, work: Path, env: dict[str, str], frontend_build: Path | None, browser: bool, spec: dict
+) -> None:
     assets = directory_bytes(static)
     if frontend_build and assets != directory_bytes(frontend_build):
         raise RuntimeError("Installed web assets differ from the current locked frontend build")
@@ -113,6 +139,24 @@ def check_web(static: Path, work: Path, env: dict[str, str], frontend_build: Pat
     if not {".js", ".css"} <= {Path(os.fsdecode(reference)).suffix for reference in references}:
         raise RuntimeError("Installed index does not reference built JavaScript and CSS")
 
+    terraform = work / "terraform-fixture"
+    terraform.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        "  init|validate) exit 0 ;;\n"
+        "  plan) echo 'No valid credential sources found' >&2; exit 1 ;;\n"
+        "  *) exit 2 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    terraform.chmod(0o700)
+    web_env = env | {
+        "CLOUDWRIGHT_TF_BINARY": str(terraform),
+        "CLOUDWRIGHT_TF_LOCK_FILE": "",
+        "CLOUDWRIGHT_TF_MIRROR": "",
+    }
+    if browser:
+        web_env["CLOUDWRIGHT_TRUST_PROXY"] = "1"
     with socket.socket() as listener, (work / "uvicorn.log").open("w+", encoding="utf-8") as log:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
@@ -121,7 +165,7 @@ def check_web(static: Path, work: Path, env: dict[str, str], frontend_build: Pat
         server = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", "cloudwright_web.app:app", "--fd", str(fd)],
             cwd=work,
-            env=env | {"CLOUDWRIGHT_TRUST_PROXY": "1"} if browser else env,
+            env=web_env,
             pass_fds=(fd,),
             stdout=log,
             stderr=subprocess.STDOUT,
@@ -148,6 +192,7 @@ def check_web(static: Path, work: Path, env: dict[str, str], frontend_build: Pat
                     if response.read() != assets[link.lstrip("/")]:
                         raise RuntimeError(f"Served asset differs from installed bytes: {link}")
             print(f"Loopback served the installed index and {len(references)} exact assets")
+            check_plan(base_url, spec)
             if browser:
                 evidence = Path(env["CLOUDWRIGHT_RELEASE_ARTIFACTS"]).resolve() / "browser"
                 evidence.mkdir(parents=True, exist_ok=True)
@@ -181,7 +226,7 @@ def main() -> None:
     with TemporaryDirectory(prefix="cloudwright-wheel-smoke-") as directory:
         work = Path(directory).resolve()
         spec = check_cli(cli, work, env, args.version)
-        check_web(static, work, env, args.frontend_build, args.browser)
+        check_web(static, work, env, args.frontend_build, args.browser, spec)
         asyncio.run(check_stdio(cli, spec, work, env))
 
 

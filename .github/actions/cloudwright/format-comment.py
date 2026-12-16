@@ -111,12 +111,16 @@ def _format_cost(data) -> str:
     lines = ["### Cost Estimate\n"]
 
     estimate = data.get("estimate", data) if isinstance(data, dict) else data
-    total = estimate.get("monthly_total", 0)
+    total = estimate.get("monthly_total")
     currency = estimate.get("currency", "USD")
     tier = estimate.get("pricing_tier", "on_demand")
+    label = "unknown" if total is None else f"${total:,.2f} {currency}"
     lines.append(
-        f"**Monthly Total: ${total:,.2f} {currency}** ({tier.replace('_', ' ').title()})\n"
+        f"**Monthly Total: {label}** ({tier.replace('_', ' ').title()})\n"
     )
+    subtotal = estimate.get("priced_subtotal")
+    if total is None and subtotal is not None:
+        lines.append(f"Priced subtotal: ${subtotal:,.2f} {currency}\n")
 
     breakdown = estimate.get("breakdown", [])
     if breakdown:

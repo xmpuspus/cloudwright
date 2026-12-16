@@ -51,14 +51,17 @@ def gcp_deployment_region(component: Component, spec: ArchSpec) -> str | None:
 def deployment_locations(spec: ArchSpec) -> list[tuple[str, str | None]]:
     """Return locations declared by the design and effective Terraform locations."""
     locations = [(spec.provider, spec.region)]
-    providers = {spec.provider, *(component.provider for component in spec.components)}
+    providers = {spec.provider.lower(), *(component.provider.lower() for component in spec.components)}
     if "gcp" in providers and "gcp_region" in spec.metadata:
         region_override = gcp_provider_region(spec)
         locations.append(("gcp", region_override if isinstance(region_override, str) else None))
     for component in spec.components:
         provider = component.provider or spec.provider
-        declared = component.config.get("region", spec.region)
-        locations.append((provider, declared if isinstance(declared, str) else None))
-        if provider == "gcp":
+        if "region" in component.config:
+            declared = component.config["region"]
+            locations.append((provider, declared if isinstance(declared, str) else None))
+        if provider.lower() == "gcp":
             locations.append((provider, gcp_deployment_region(component, spec)))
+        elif "region" not in component.config:
+            locations.append((provider, spec.region))
     return locations

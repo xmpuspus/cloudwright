@@ -83,7 +83,11 @@ def test_open_spec_rejects_nonfinite_values_with_field_errors(client, format, co
 
 @pytest.mark.parametrize(
     ("metadata", "field"),
-    [("{logo: !!binary /w==}", "metadata.logo"), ("{labels: {!!binary /w==: value}}", "metadata.labels")],
+    [
+        ("{logo: !!binary /w==}", "metadata.logo"),
+        ("{labels: {!!binary /w==: value}}", "metadata.labels"),
+        ("{labels: !!set {!!binary /w==: null}}", "metadata.labels.0"),
+    ],
 )
 def test_open_yaml_rejects_binary_architecture_fields(client, metadata, field):
     opened = client.post("/api/spec/open", json={"document": f"name: Demo\nmetadata: {metadata}", "format": "yaml"})
@@ -134,6 +138,60 @@ def test_canvas_cost_refresh_preserves_workload_assumptions_and_reassesses_budge
     assert budget["status"] == "violated"
     assert budget["observed"] == profiled.json()["estimate"]["monthly_total"]
     assert client.post("/api/cost", json=request).json() == default.json()
+
+
+def test_cost_reuses_the_saved_profile_and_compares_on_one_tier(client):
+    from cloudwright.cost import CostEngine
+    from cloudwright.spec import ArchSpec
+
+    spec = client.get("/api/spec/example").json()["spec"]
+    spec["metadata"]["workload_profile"] = "large"
+    price = {
+        "spec": spec,
+        "pricing_tier": "reserved_1yr",
+        "compare_providers": ["gcp"],
+        "require_known": True,
+    }
+    uncached = client.post("/api/cost", json=price)
+    cached = client.post("/api/cost", json=price)
+    assert uncached.status_code == cached.status_code == 200
+    assert uncached.json() == cached.json()
+    estimate = uncached.json()["estimate"]
+    engine = CostEngine()
+    arch = ArchSpec.model_validate(spec)
+    options = {"pricing_tier": "reserved_1yr", "workload_profile": "large", "require_known": True}
+    assert estimate["monthly_total"] == engine.estimate(arch, **options).monthly_total
+    expected = engine.compare_providers(arch, ["gcp"], **options)[0]
+    assert uncached.json()["alternatives"][0]["monthly_total"] == expected.monthly_total
+    assessed = client.post("/api/cost", json={**price, "assess_requirements": True})
+    assert assessed.status_code == 200
+    assert assessed.json()["estimate"]["monthly_total"] == estimate["monthly_total"]
+    assert assessed.json()["estimate"]["defaulted_transfer_connections"]
+    assert assessed.json()["alternatives"] == cached.json()["alternatives"]
+
+
+def test_strict_alternative_exposes_its_own_partial_quote(client):
+    spec = client.get("/api/spec/example").json()["spec"]
+    spec["cost_estimate"] = {"monthly_total": 0.01}
+    spec["components"][0]["service"] = "unknown-cloud-service"
+    response = client.post("/api/cost", json={"spec": spec, "compare_providers": ["gcp"], "require_known": True})
+    assert response.status_code == 200, response.text
+    alternative = response.json()["alternatives"][0]
+    quote = alternative["spec"]["cost_estimate"]
+    assert not alternative["total_complete"]
+    assert alternative["monthly_total"] is None
+    assert alternative["priced_subtotal"] == quote["monthly_total"]
+    assert quote["monthly_total"] != spec["cost_estimate"]["monthly_total"]
+    assert spec["components"][0]["id"] in quote["unpriced_components"]
+
+
+@pytest.mark.parametrize("quantity", [-1, "unpriced", None, True])
+def test_invalid_quantity_is_a_client_error_for_both_pricing_routes(client, quantity):
+    spec = client.get("/api/spec/example").json()["spec"]
+    spec["components"][0]["config"]["count"] = quantity
+    assert client.post("/api/cost", json={"spec": spec, "require_known": True}).status_code == 422
+    assert client.post("/api/cost", json={"spec": spec}).status_code == 422
+    assert client.post("/api/review/change", json={"head": spec}).status_code == 422
 
 
 def test_canvas_recheck_keeps_the_requested_provider_constraint(client):

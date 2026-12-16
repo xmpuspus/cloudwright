@@ -52,6 +52,7 @@ def test_mcp_inventory_documents_the_migration_group():
 
     assert "25 tools in 10 groups" in readme
     assert "25 tools across 10 groups" in reference
+    assert "### review (2 tools)" in reference
     assert "### migration (2 tools)" in reference
 
 

@@ -66,7 +66,16 @@ def cost(
             raise typer.BadParameter(
                 "Saved quotes cannot be repriced or compared across providers.", param_hint="--saved"
             )
+        from cloudwright.design_constraints import PRICING_TIERS
+
+        saved_pricing = spec.metadata.get("design_pricing")
+        saved_tier = saved_pricing.get("pricing_tier") if isinstance(saved_pricing, dict) else None
+        if saved_tier in PRICING_TIERS:
+            tier = saved_tier
     else:
+        from cloudwright.design_constraints import design_options
+
+        workload_profile = design_options(spec, workload_profile=workload_profile).workload_profile
         spec = CostEngine().price(spec, pricing_tier=tier, workload_profile=workload_profile, require_known=True)
 
     # --focus: emit FOCUS CSV and exit
@@ -83,8 +92,10 @@ def cost(
 
     if is_json_mode(ctx):
         estimate = spec.cost_estimate.model_dump(exclude_none=True)
-        if spec.cost_estimate.unpriced_components:
+        if spec.cost_estimate.unpriced_components or spec.cost_estimate.omitted_transfer_connections:
             estimate["priced_subtotal"] = estimate["monthly_total"]
+            estimate["total_complete"] = False
+        if spec.cost_estimate.unpriced_components:
             estimate["monthly_total"] = None
         payload: dict = {"estimate": estimate, "source": "saved" if saved else "current"}
         if carbon:
@@ -119,6 +130,9 @@ def _print_single_cost_table(spec: ArchSpec) -> None:
     title = f"Cost Breakdown — {spec.name}{region_note}"
     if est.unpriced_components:
         console.print(f"Total unknown. No price for {', '.join(est.unpriced_components)}.")
+    if est.omitted_transfer_connections:
+        console.print(f"Transfer volumes were unavailable for {len(est.omitted_transfer_connections)} connections.")
+    if est.unpriced_components or est.omitted_transfer_connections:
         title += " (priced subtotal)"
     table = Table(title=title, show_footer=True)
     table.add_column("Component", style="cyan")
@@ -156,17 +170,17 @@ def _print_single_cost_table(spec: ArchSpec) -> None:
 def _print_multi_cloud_table(
     spec: ArchSpec, providers: list[str], pricing_tier: str, workload_profile: str | None
 ) -> None:
-    all_providers = [spec.provider] + [p for p in providers if p != spec.provider]
+    all_providers = list(dict.fromkeys([spec.provider, *providers]))
     alternatives_map: dict = {spec.provider: spec}
 
     engine = CostEngine()
     with console.status("Computing alternatives..."):
-        alts = engine.compare_providers(spec, providers, workload_profile=workload_profile)
+        alts = engine.compare_providers(
+            spec, providers, pricing_tier=pricing_tier, workload_profile=workload_profile, require_known=True
+        )
         for alt in alts:
             if alt.spec:
-                alternatives_map[alt.provider] = engine.price(
-                    alt.spec, pricing_tier=pricing_tier, workload_profile=workload_profile, require_known=True
-                )
+                alternatives_map[alt.provider] = alt.spec
 
     table = Table(title=f"Multi-Cloud Comparison — {spec.name}")
     table.add_column("Component", style="cyan")

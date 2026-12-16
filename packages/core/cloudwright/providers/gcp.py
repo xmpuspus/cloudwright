@@ -149,3 +149,9 @@ GCP_SERVICES = {
         "default_config": {"monthly_steps": 1_000_000},
     },
 }
+
+
+def compute_machine_type(config: dict) -> object:
+    """Use the Terraform machine type and accept the older instance type alias."""
+    default = GCP_SERVICES["compute_engine"]["default_config"]["instance_type"]
+    return config.get("machine_type", config.get("instance_type", default))

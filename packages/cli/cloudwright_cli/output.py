@@ -74,8 +74,14 @@ def emit_dry_run(ctx: typer.Context, info: dict) -> None:
         emit_success(ctx, {"dry_run": info})
     else:
         err_console.print("[yellow]DRY RUN[/yellow] -- no LLM API call will be made\n")
+        if info.get("template"):
+            err_console.print(f"  Template: {info['template']}")
         if info.get("model"):
             err_console.print(f"  Model: {info['model']}")
+        for stage in info.get("stages", [])[1:]:
+            err_console.print(
+                f"  {stage['name'].capitalize()}: {stage['model']} ({stage['max_tokens']:,} output tokens)"
+            )
         if info.get("estimated_tokens"):
             err_console.print(f"  Estimated input tokens: ~{info['estimated_tokens']:,}")
         if info.get("max_tokens"):

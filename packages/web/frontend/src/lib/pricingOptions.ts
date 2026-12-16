@@ -3,7 +3,7 @@ const profiles = ["small", "medium", "large", "enterprise"] as const;
 
 export interface PricingOptions {
   pricing_tier: typeof tiers[number];
-  workload_profile?: typeof profiles[number] | null;
+  workload_profile?: typeof profiles[number];
 }
 
 function supported<T extends string>(value: unknown, choices: readonly T[]): T | undefined {
@@ -15,8 +15,6 @@ export function pricingOptions(metadata: unknown): PricingOptions {
   const pricing = spec?.design_pricing;
   return {
     pricing_tier: supported(pricing?.pricing_tier, tiers) ?? "on_demand",
-    workload_profile: pricing?.workload_profile === null
-      ? null
-      : supported(pricing?.workload_profile, profiles) ?? supported(spec?.workload_profile, profiles),
+    workload_profile: supported(pricing?.workload_profile, profiles) ?? supported(spec?.workload_profile, profiles),
   };
 }

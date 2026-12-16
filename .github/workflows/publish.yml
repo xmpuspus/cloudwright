@@ -12,6 +12,8 @@ concurrency:
 
 env:
   PYTHON_DOTENV_DISABLED: "1"
+  ANTHROPIC_BASE_URL: http://127.0.0.1:9
+  OPENAI_BASE_URL: http://127.0.0.1:9
   AWS_EC2_METADATA_DISABLED: "true"
 
 jobs:

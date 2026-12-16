@@ -27,15 +27,19 @@ class ModelDouble:
         self.repaired = repaired
         self.calls = []
         self.system_prompts = []
+        self.user_prompts = []
 
     def generate(self, messages, system, max_tokens):
         self.calls.append("generate")
         self.system_prompts.append(system)
+        self.user_prompts.append(messages[0]["content"])
         assert self.generated is not None
         return self.generated, {}
 
     def generate_fast(self, messages, system, max_tokens):
         self.calls.append("generate_fast")
+        self.system_prompts.append(system)
+        self.user_prompts.append(messages[0]["content"])
         assert self.repaired is not None
         return self.repaired, {}
 
@@ -83,7 +87,11 @@ def test_shipped_aws_template_runs_offline_and_reports_its_own_budget_overrun():
     ("instruction", "prompt"),
     [
         (f"Compare this {TEMPLATE_DESCRIPTION} against GCP", COMPARISON_SYSTEM),
+        (f"Please compare this {TEMPLATE_DESCRIPTION} to a second design", COMPARISON_SYSTEM),
+        (f"Estimate the TCO of this {TEMPLATE_DESCRIPTION}", COMPARISON_SYSTEM),
+        (f"I need a cost comparison for this {TEMPLATE_DESCRIPTION}", COMPARISON_SYSTEM),
         (f"Migrate this {TEMPLATE_DESCRIPTION} to GCP", MIGRATION_SYSTEM),
+        (f"Plan a migration of this {TEMPLATE_DESCRIPTION} to GCP", MIGRATION_SYSTEM),
         (f"Import this {TEMPLATE_DESCRIPTION} from Terraform state", IMPORT_SYSTEM),
     ],
 )
@@ -102,6 +110,60 @@ def test_a_word_that_contains_import_does_not_override_design_intent():
     spec = Architect(llm=llm, repair=False).design(f"{TEMPLATE_DESCRIPTION} for an important application")
     assert llm.calls == []
     assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
+
+
+def test_csv_import_feature_keeps_the_offline_template():
+    llm = ModelDouble()
+    spec = Architect(llm=llm, repair=False).design(f"{TEMPLATE_DESCRIPTION} where users can import a CSV file")
+    assert llm.calls == []
+    assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
+
+
+def test_modify_reprices_with_the_original_design_settings():
+    from cloudwright.cost import CostEngine
+    from cloudwright.spec import CostEstimate
+
+    original = ArchSpec.from_file(FIXTURES / "head-saved.yaml")
+    original.metadata["design_pricing"] = {
+        "pricing_tier": "reserved_1yr",
+        "workload_profile": "large",
+        "provider": "aws",
+    }
+    original.cost_estimate = CostEstimate(monthly_total=1)
+    proposal = original.model_copy(update={"name": "Updated", "metadata": {}})
+    llm = ModelDouble(repaired=proposal.to_json())
+    changed = Architect(llm=llm, repair=False).modify(original, "Rename the architecture to Updated")
+    expected = CostEngine().estimate(changed, pricing_tier="reserved_1yr", workload_profile="large", require_known=True)
+    assert changed.name == "Updated"
+    assert changed.cost_estimate.monthly_total == expected.monthly_total != 1
+    assert changed.metadata["design_pricing"] == original.metadata["design_pricing"]
+
+
+@pytest.mark.parametrize("two_stage", [False, True])
+def test_location_input_stays_in_the_user_messages(two_stage):
+    raw = ArchSpec.from_file(FIXTURES / "base.yaml").to_json()
+    llm = ModelDouble(generated="Use regional resources" if two_stage else raw, repaired=raw)
+    location = "test-region\nzone-b"
+    limits = Constraints(regions=[location], compliance=["business-policy"], data_residency=["site-c"])
+    Architect(llm=llm, two_stage=two_stage, repair=False).design(GENERATED_DESCRIPTION, limits, provider="aws")
+    assert all("Cloud provider: aws." in prompt for prompt in llm.system_prompts)
+    assert all("test-region" not in prompt and "business-policy" not in prompt for prompt in llm.system_prompts)
+    assert all('"test-region\\nzone-b"' in prompt and "business-policy" in prompt for prompt in llm.user_prompts)
+
+
+def test_product_comparison_feature_does_not_override_template_intent():
+    llm = ModelDouble()
+    spec = Architect(llm=llm, repair=False).design(f"{TEMPLATE_DESCRIPTION} where customers can compare plans")
+    assert llm.calls == []
+    assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
+
+
+def test_provider_reaches_both_steps_of_generated_design():
+    payload = ArchSpec.from_file(FIXTURES / "base.yaml").to_json()
+    llm = ModelDouble(generated="use a regional three-tier topology", repaired=payload)
+    Architect(llm=llm, repair=False).design(GENERATED_DESCRIPTION, provider="gcp")
+    assert llm.calls == ["generate", "generate_fast"]
+    assert all("Cloud provider: gcp." in prompt for prompt in llm.system_prompts)
 
 
 @pytest.mark.parametrize("value", ["aws\nteam annotation", "", "unknown-provider"])
@@ -213,6 +275,72 @@ def test_generated_location_and_topology_are_evaluated_without_silent_rewrite():
         "policy": "unknown",
     }
     assert by_name["budget"]["limit"] == 0
+
+
+def test_production_sizing_retains_explicit_single_zone():
+    approved = ArchSpec.from_file(FIXTURES / "with-controls.yaml")
+    next(node for node in approved.components if node.id == "db").config["multi_az"] = False
+    limits = Constraints(availability=99.99)
+    generated = _parse_arch_spec(approved.model_dump(), limits)
+    assert next(node for node in generated.components if node.id == "db").config["multi_az"] is False
+    assert _requirements(assess_design(generated, DesignOptions()))["availability"]["status"] == "violated"
+
+
+def test_gcp_export_region_override_is_part_of_the_scope():
+    source = ArchSpec(
+        name="Google deployment",
+        provider="gcp",
+        region="us-central1",
+        constraints=Constraints(regions=["us-central1"]),
+        metadata={"gcp_region": "europe-west1"},
+    )
+    assert _requirements(assess_design(source, DesignOptions(provider="gcp")))["region"]["status"] == "violated"
+
+
+def test_region_scope_does_not_accept_a_region_from_another_provider():
+    spec = ArchSpec(
+        name="Google deployment",
+        provider="gcp",
+        region="us-east-1",
+        constraints=Constraints(regions=["us-east-1"]),
+    )
+    assert _requirements(assess_design(spec, DesignOptions(provider="gcp")))["region"]["status"] == "violated"
+
+
+def test_gcp_compute_zone_is_part_of_the_effective_deployment_region():
+    spec = ArchSpec(
+        name="Google deployment",
+        provider="gcp",
+        region="us-central1",
+        constraints=Constraints(regions=["us-central1"]),
+        components=[
+            Component(
+                id="compute",
+                service="compute_engine",
+                provider="gcp",
+                label="Compute",
+                config={"zone": "europe-west1-b"},
+            ),
+        ],
+    )
+    assert _requirements(assess_design(spec, DesignOptions(provider="gcp")))["region"]["status"] == "violated"
+
+
+def test_cloud_sql_keeps_the_explicit_terraform_tier():
+    from cloudwright.exporter.terraform.gcp import render_resource
+
+    raw = {
+        "name": "Google deployment",
+        "provider": "gcp",
+        "region": "us-central1",
+        "components": [
+            {"id": "db", "service": "cloud_sql", "provider": "gcp", "label": "DB", "config": {"tier": "db-f1-micro"}}
+        ],
+    }
+    spec = _parse_arch_spec(raw, None)
+    database = spec.components[0]
+    assert "instance_class" not in database.config
+    assert 'tier = "db-f1-micro"' in render_resource(database, spec)
 
 
 def test_explicit_zero_allows_a_known_budget_pass_independently_of_policy():

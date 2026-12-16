@@ -27,6 +27,18 @@ def _spec_dict() -> dict:
 
 
 class TestPlanInfrastructure:
+    @pytest.mark.parametrize("run_plan", [True, False])
+    def test_module_declarations_stop_before_export(self, register_tools, run_plan):
+        import cloudwright_mcp.tools.plan as mod
+
+        spec = _spec_dict()
+        spec["metadata"] = {"modules": {"instances": {"fixture": {}}}}
+        with mock.patch("cloudwright.planner._terraform_binary") as executable:
+            result = register_tools(mod)["plan_infrastructure"](spec_json=spec, run_plan=run_plan)
+
+        executable.assert_not_called()
+        assert result == {"error": "Terraform module declarations require planning from a trusted local file."}
+
     @pytest.mark.parametrize("seconds", [0, -1, 181, 86_400])
     def test_timeout_is_bounded_before_calling_the_planner(self, register_tools, seconds):
         import cloudwright_mcp.tools.plan as mod
@@ -36,6 +48,18 @@ class TestPlanInfrastructure:
             reply = tool(spec_json=_spec_dict(), timeout=seconds)
         assert reply == {"error": "Timeout must be between 1 and 180 seconds."}
         plan.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_registered_timeout_schema_matches_handler_limits(self):
+        from cloudwright_mcp.tools import plan
+        from mcp.server.fastmcp import FastMCP
+
+        server = FastMCP("plan-test")
+        plan.register(server)
+        tool = next(tool for tool in await server.list_tools() if tool.name == "plan_infrastructure")
+        timeout = tool.inputSchema["properties"]["timeout"]
+        assert timeout["minimum"] == 1
+        assert timeout["maximum"] == 180
 
     def test_missing_binary_returns_structured_not_available(self, register_tools):
         import cloudwright_mcp.tools.plan as mod

@@ -367,6 +367,34 @@ def _calm_lines(report):
     return lines
 
 
+def pricing_coverage(label, estimate, currency):
+    lines = []
+    subtotal = estimate.get("priced_subtotal")
+    if subtotal is not None:
+        lines.append(f"- {label} priced subtotal: {price(subtotal, currency)}.")
+    priced, reported = estimate.get("priced_rows"), estimate.get("reported_rows")
+    if priced is not None or reported is not None:
+        priced = count(priced) if priced is not None else None
+        reported = count(reported) if reported is not None else None
+        require(priced is None or reported is None or priced <= reported, "Priced rows exceed reported rows.")
+        priced_label = "unknown" if priced is None else priced
+        reported_label = "unknown" if reported is None else reported
+        lines.append(f"- {label} priced rows: {priced_label}/{reported_label}.")
+    unpriced = estimate.get("unpriced_count")
+    if unpriced is not None:
+        lines.append(f"- {label} unpriced components: {count(unpriced)}.")
+    omitted = estimate.get("omitted_transfers")
+    if omitted is not None:
+        connections = count(omitted)
+        unit = "connection" if connections == 1 else "connections"
+        lines.append(f"- {label} omitted transfer estimates for {connections} {unit}.")
+    confidence = estimate.get("confidence")
+    if confidence is not None:
+        require(confidence in ("high", "low"), "Unexpected pricing confidence.")
+        lines.append(f"- {label} pricing confidence: `{confidence}`.")
+    return lines
+
+
 def render(report, repository, run_id, pair):
     require(
         (report.get("base_sha"), report.get("head_sha")) == pair, "Candidate review identities do not match the PR."
@@ -395,8 +423,10 @@ def render(report, repository, run_id, pair):
         result = dictionary(result)
         cost = dictionary(result.get("cost"))
         currency = cost.get("currency")
-        base_total = dictionary(cost.get("base")).get("monthly_total")
-        head_total = dictionary(cost.get("head")).get("monthly_total")
+        base_expense = dictionary(cost.get("base"))
+        head_expense = dictionary(cost.get("head"))
+        base_total = base_expense.get("monthly_total")
+        head_total = head_expense.get("monthly_total")
         delta_total = cost.get("delta_monthly")
         baseline = price(base_total, currency)
         proposal = price(head_total, currency)
@@ -407,6 +437,9 @@ def render(report, repository, run_id, pair):
                 "Published price change does not match the paired estimates.",
             )
         lines.extend(("", "### Monthly estimates", "", f"{baseline} → {proposal} (change {delta})"))
+        coverage = pricing_coverage("Base", base_expense, currency) + pricing_coverage("Head", head_expense, currency)
+        if coverage:
+            lines.extend(("", *coverage))
         lines.extend(("", f"### Architecture changes ({count(result.get('change_count'))})", ""))
         for row in list_of(result.get("changes"), 30):
             row = dictionary(row)

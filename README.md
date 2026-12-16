@@ -74,7 +74,7 @@ domain-pack format, limits, and recording commands.
 
 ## Every finding carries the control ID it violates
 
-<p align="center"><img src="examples/cloudwright-controls-web-demo.gif" alt="The web canvas Compliance tab shows a per-framework table for HIPAA, SOC 2 and FedRAMP. Each row carries satisfied and violated control IDs. The Plan tab then returns a DEPLOYABLE verdict." width="820"></p>
+<p align="center"><img src="examples/cloudwright-controls-web-demo.gif" alt="The web canvas Compliance tab shows satisfied and violated HIPAA, SOC 2 and FedRAMP control IDs, followed by a Terraform check in the Plan tab." width="820"></p>
 
 Other tools scan infrastructure after you deploy it. Cloudwright maps each finding to its control before any
 resource exists. The fix then costs a spec edit instead of a change ticket. HIPAA `164.312(a)(2)(iv)`, SOC 2 `CC6.1`
@@ -83,7 +83,7 @@ when it sits on your PATH.
 
 - `--oscal` writes an OSCAL 1.1.2 component-definition with deterministic UUIDs.
 - `--traceability` prints the chain from component to resource to control to status.
-- `cloudwright plan` checks the exported configuration against provider schemas. The displayed `DEPLOYABLE` verdict can mean validation alone passed. A full plan can require cloud credentials and shows proposed changes. Only a separate apply deploys resources.
+- `cloudwright plan` reports initialization, configuration validation, and preview separately. A preview can require provider credentials and shows proposed changes when it succeeds. Applying changes is a separate operation.
 
 ## The review needs no API key and no network
 

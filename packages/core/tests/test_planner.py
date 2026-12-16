@@ -158,6 +158,22 @@ class TestTerraformPlanParsing:
         assert r.as_dict()["preview"]["reason"] == "credentials"
         assert any("credential" in m.lower() for m in r.messages)
 
+    @pytest.mark.parametrize(
+        ("statement", "reason"),
+        [
+            ("No valid credential sources found: i/o timeout", "network"),
+            ("Failed to load plugin schemas: Invalid value for provider startup", "provider_schema_unavailable"),
+        ],
+    )
+    def test_specific_outage_diagnostics_take_precedence(self, statement, reason):
+        with (
+            mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),
+            mock.patch("cloudwright.planner._run", side_effect=self._fake_run(plan_rc=1, plan_out=statement)),
+        ):
+            result = plan_terraform(_spec())
+        assert result.validation.status == "passed"
+        assert result.preview.status == "unavailable" and result.preview.reason == reason
+
     def test_missing_variables_after_successful_validation(self):
         with (
             mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),

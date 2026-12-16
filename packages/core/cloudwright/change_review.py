@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from cloudwright import __version__
 from cloudwright.cost import CostEngine
 from cloudwright.critique import CritiqueFinding, CritiqueReport, critique
+from cloudwright.design_constraints import design_options
 from cloudwright.spec import ArchSpec, ComponentCost, CostEstimate
 
 log = logging.getLogger(__name__)
@@ -489,15 +490,22 @@ def review_change(
 ) -> ChangeReview:
     """Create paired evidence and leave the two source documents unchanged."""
     options = options or ChangeReviewOptions()
-    if options.compliance is None:
+    if not options.saved and options.workload_profile is None:
+        workload = design_options(head).workload_profile
+        if workload is not None:
+            options = options.model_copy(update={"workload_profile": workload})
+    if not options.compliance or "no-introduced-blockers" in options.requirements:
         options = ChangeReviewOptions.model_validate(
             {
                 **options.model_dump(),
                 "compliance": [
-                    framework
-                    for revision in (base, head)
-                    if revision and revision.constraints
-                    for framework in revision.constraints.compliance
+                    *(options.compliance or []),
+                    *(
+                        framework
+                        for revision in (base, head)
+                        if revision and revision.constraints
+                        for framework in revision.constraints.compliance
+                    ),
                 ],
             }
         )

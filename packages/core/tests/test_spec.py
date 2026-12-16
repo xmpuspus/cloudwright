@@ -131,6 +131,13 @@ def test_alternative():
     assert len(alt.key_differences) == 1
 
 
+def test_partial_alternative_round_trips_when_the_monthly_total_is_unknown():
+    partial = Alternative(provider="gcp", total_complete=False, priced_subtotal=42)
+    spec = ArchSpec(name="Comparison", alternatives=[partial])
+    assert ArchSpec.model_validate_json(spec.to_json()).alternatives == [partial]
+    assert ArchSpec.from_yaml(spec.to_yaml()).alternatives == [partial]
+
+
 def test_diff_result():
     diff = DiffResult(
         added=[Component(id="cache", service="elasticache", provider="aws", label="Cache")],

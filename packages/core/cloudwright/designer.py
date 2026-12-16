@@ -36,6 +36,7 @@ from cloudwright.spec import Alternative, ArchSpec, Component, Constraints
 
 log = get_logger(__name__)
 
+TEMPLATE_MIN_CONFIDENCE = 0.7
 _STOPWORDS = {"a", "an", "the", "on", "in", "for", "with", "and", "or", "to", "my", "our", "that", "this", "using"}
 
 _REPAIR_SYSTEM = (
@@ -104,7 +105,7 @@ class Architect:
         provider = _normalize_provider(provider)
         system = self._select_system_prompt(description)
         template_result = _match_template_for_design(description, provider) if system == DESIGN_SYSTEM else None
-        use_template = template_result is not None and template_result[1] >= 0.7
+        use_template = template_result is not None and template_result[1] >= TEMPLATE_MIN_CONFIDENCE
         if use_template:
             template, confidence = template_result
             log.info("Template match (confidence=%.2f)", confidence)
@@ -224,8 +225,11 @@ class Architect:
         """Two-stage: free-text reasoning -> strict JSON projection."""
         # Stage 1: free-text architectural reasoning (Sonnet, no JSON schema).
         stage1_system = DESIGN_REASONING_SYSTEM
-        stage1_system += _build_constraint_prompt(constraints or Constraints(), provider=provider)
-        stage1_messages = [{"role": "user", "content": description}]
+        stage1_system += _build_constraint_prompt(
+            constraints or Constraints(), provider=provider, include_locations=False
+        )
+        design_input = _design_input(description, constraints)
+        stage1_messages = [{"role": "user", "content": design_input}]
 
         stage1_start = time.perf_counter()
         reasoning, stage1_usage = self.llm.generate(stage1_messages, stage1_system, max_tokens=4000)
@@ -236,7 +240,7 @@ class Architect:
             {
                 "role": "user",
                 "content": (
-                    f"Original user request:\n{description}\n\n"
+                    f"Original user request:\n{design_input}\n\n"
                     f"Architect's reasoning:\n{reasoning}\n\n"
                     "Project this into the ArchSpec JSON schema now."
                 ),
@@ -263,10 +267,10 @@ class Architect:
     ) -> ArchSpec:
         """Legacy single-shot path. Used for IMPORT/MIGRATION/COMPARE prompts and as fallback."""
         system = self._select_system_prompt(description)
-        system += _build_constraint_prompt(constraints or Constraints(), provider=provider)
+        system += _build_constraint_prompt(constraints or Constraints(), provider=provider, include_locations=False)
 
         max_tokens = 10000
-        messages = [{"role": "user", "content": description}]
+        messages = [{"role": "user", "content": _design_input(description, constraints)}]
 
         start = time.perf_counter()
         try:
@@ -356,8 +360,6 @@ class Architect:
     def _select_system_prompt(description: str) -> str:
         desc_lower = description.lower()
         import_keywords = {
-            "import",
-            "importing",
             "terraform state",
             "cloudformation template",
             "existing infrastructure",
@@ -371,7 +373,9 @@ class Architect:
         def has_intent(phrases: set[str]) -> bool:
             return any(re.search(rf"\b{re.escape(phrase)}\b", desc_lower) for phrase in phrases)
 
-        if has_intent(import_keywords):
+        if has_intent(import_keywords) or re.search(
+            r"^\s*(?:(?:please|help me|can you|could you|i want to|we need to)\s+)?import(?:ing)?\b", desc_lower
+        ):
             return IMPORT_SYSTEM
         if has_intent(migrate_keywords) or re.search(r"\bmigration\b.{0,100}\b(?:to|from)\b", desc_lower):
             return MIGRATION_SYSTEM
@@ -386,7 +390,7 @@ class Architect:
             desc_lower,
         ):
             return COMPARISON_SYSTEM
-        if re.search(r"^\s*(?:cost comparison|tco)\b|\btco\s+(?:of|for|between)\s+", desc_lower):
+        if re.search(r"\bcost comparison\b|^\s*tco\b|\btco\s+(?:of|for|between)\s+", desc_lower):
             return COMPARISON_SYSTEM
         return DESIGN_SYSTEM
 
@@ -582,7 +586,23 @@ def _normalize_provider(provider: str | None) -> str | None:
     return normalized
 
 
-def _build_constraint_prompt(constraints: Constraints, *, provider: str | None = None) -> str:
+def _design_input(description: str, constraints: Constraints | None) -> str:
+    if constraints is None:
+        return description
+    selectors = {
+        "regions": constraints.regions,
+        "compliance": constraints.compliance,
+        "data_residency": constraints.data_residency,
+    }
+    values = {name: value for name, value in selectors.items() if value}
+    return (
+        f"{description}\n\nRequested locations and compliance scopes:\n{json.dumps(values)}" if values else description
+    )
+
+
+def _build_constraint_prompt(
+    constraints: Constraints, *, provider: str | None = None, include_locations: bool = True
+) -> str:
     sections: list[str] = []
 
     provider = _normalize_provider(provider)
@@ -600,10 +620,10 @@ def _build_constraint_prompt(constraints: Constraints, *, provider: str | None =
         key = framework.lower()
         if key in COMPLIANCE_CONTROLS:
             sections.append(f"COMPLIANCE ({framework.upper()}): {COMPLIANCE_CONTROLS[key]}")
-        else:
+        elif include_locations:
             sections.append(f"COMPLIANCE ({framework.upper()}): Follow all controls for {framework}.")
 
-    if constraints.regions:
+    if include_locations and constraints.regions:
         region = constraints.regions[0]
         sections.append(f"ALL components must be in region: {region}. Do not use services unavailable in this region.")
 
@@ -619,7 +639,7 @@ def _build_constraint_prompt(constraints: Constraints, *, provider: str | None =
             f"LATENCY TARGET: {constraints.latency_ms:.0f}ms max — prefer low-latency services and regions."
         )
 
-    if constraints.data_residency:
+    if include_locations and constraints.data_residency:
         regions_str = ", ".join(constraints.data_residency)
         sections.append(
             f"DATA RESIDENCY: Data must remain in: {regions_str}. Do not route or replicate outside these locations."

@@ -9,7 +9,9 @@ from typing import Any
 
 from cloudwright.catalog import _PRICING_MULTIPLIERS, Catalog
 from cloudwright.catalog.formula import PRICING_FORMULAS, default_managed_price, has_managed_fallback
+from cloudwright.deployment_regions import gcp_deployment_region, gcp_provider_region
 from cloudwright.providers import get_equivalent
+from cloudwright.providers.gcp import compute_machine_type
 from cloudwright.registry import ServiceRegistry, get_registry
 from cloudwright.spec import Alternative, ArchSpec, Component, ComponentCost, CostEstimate
 
@@ -327,11 +329,20 @@ _PRICING_QUANTITIES = {
 def has_invalid_pricing_quantities(spec: ArchSpec) -> bool:
     """Detect invalid quantities before they can appear as a negative or nonfinite charge."""
     return any(
-        isinstance(value, (int, float)) and (value < 0 or (isinstance(value, float) and not math.isfinite(value)))
+        not _valid_pricing_quantity(value)
         for component in spec.components
         for key, value in component.config.items()
         if key in _PRICING_QUANTITIES
     )
+
+
+def _valid_pricing_quantity(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _apply_profile(comp: Component, profile: str) -> Component:
@@ -373,13 +384,22 @@ class CostEngine:
             raise ValueError("Pricing quantities must be finite and non-negative.")
         breakdown: list[ComponentCost] = []
         unpriced_components: list[str] = []
-        region = spec.region or "us-east-1"
+        default_region = gcp_provider_region(spec) if spec.provider == "gcp" else spec.region
+        region = default_region if isinstance(default_region, str) and default_region else spec.region or "us-east-1"
         rmult = _region_multiplier(region)
 
         for comp in spec.components:
             effective = _apply_profile(comp, workload_profile) if workload_profile else comp
+            component_region = region
+            if (effective.provider or spec.provider) == "gcp":
+                component_region = gcp_deployment_region(effective, spec) or region
             monthly, confidence, is_estimated = self._price_component_with_meta(
-                effective, spec.provider, region, pricing_tier, rmult, require_known=require_known
+                effective,
+                spec.provider,
+                component_region,
+                pricing_tier,
+                _region_multiplier(component_region),
+                require_known=require_known,
             )
             if monthly is None:
                 unpriced_components.append(comp.id)
@@ -592,6 +612,8 @@ class CostEngine:
         """
         provider = comp.provider or default_provider
         config = comp.config or {}
+        if provider == "gcp" and comp.service == "compute_engine":
+            config = {**config, "instance_type": compute_machine_type(config)}
         base: float | None = None
         from_catalog = False
         confidence = "low"
@@ -712,7 +734,11 @@ class CostEngine:
         config = comp.config or {}
         parts: list[str] = []
 
-        if "instance_type" in config:
+        if comp.provider == "gcp" and comp.service == "compute_engine":
+            machine_type = compute_machine_type(config)
+            if isinstance(machine_type, str):
+                parts.append(machine_type)
+        elif "instance_type" in config:
             parts.append(config["instance_type"])
         elif "instance_class" in config:
             parts.append(config["instance_class"])

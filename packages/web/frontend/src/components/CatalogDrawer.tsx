@@ -27,14 +27,19 @@ interface StandardViolation {
   module_instance_id?: string | null;
 }
 
-interface StandardsResult {
+export interface StandardsResult {
   passed: boolean;
   violations: StandardViolation[];
 }
 
+export type StandardsCheck =
+  | { status: "pending" }
+  | { status: "complete"; result: StandardsResult }
+  | { status: "failed"; message: string };
+
 interface CatalogDrawerProps {
   provider: string;
-  standardsResult: StandardsResult | null;
+  standardsCheck: StandardsCheck | null;
   onAddResource: (service: ServiceSummary) => void;
   onAddModule: (moduleId: string) => void;
   onCheckStandards: () => void;
@@ -46,12 +51,13 @@ type Mode = (typeof MODES)[number];
 
 export default function CatalogDrawer({
   provider,
-  standardsResult,
+  standardsCheck,
   onAddResource,
   onAddModule,
   onCheckStandards,
 }: CatalogDrawerProps) {
   const providerKey = (provider || "aws").toLowerCase();
+  const standardsResult = standardsCheck?.status === "complete" ? standardsCheck.result : null;
   // Closed by default. The old default covered the diagram on every page load.
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<Mode>("resources");
@@ -226,10 +232,16 @@ export default function CatalogDrawer({
             <button className="btn btn--block" onClick={onCheckStandards} style={{ marginBottom: "var(--space-3)" }}>
               Check Standards
             </button>
-            {!standardsResult && (
+            {!standardsCheck && (
               <p style={{ color: "var(--text-subtle)", fontSize: "var(--text-base)" }}>
                 No standards check has run.
               </p>
+            )}
+            {standardsCheck?.status === "pending" && <p role="status">Checking standards…</p>}
+            {standardsCheck?.status === "failed" && (
+              <div role="alert" className="callout callout--danger">
+                Standards check unavailable. {standardsCheck.message}
+              </div>
             )}
             {standardsResult?.passed && (
               <div className="callout callout--success">Standards passed.</div>

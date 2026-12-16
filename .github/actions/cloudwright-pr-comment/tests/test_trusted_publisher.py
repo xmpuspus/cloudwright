@@ -45,6 +45,7 @@ STALE_PLAN = {
     "preview_status": "unavailable",
     "source_revision": "e" * 64,
     "revision_status": "mismatch",
+    "digest": "4" * 64,
 }
 REPORT = {
     "base_sha": PAIR[0],
@@ -168,14 +169,24 @@ def test_can_publish_stale_plan_provenance_without_claiming_coverage():
     assert f"- Terraform plan source: `{'e' * 64}`." in result
 
 
+@pytest.mark.parametrize(
+    "overrides",
+    [{"source_revision": None}, {"source_revision": PAIR[1]}, {"digest": None}, {"revision_status": "unverified"}],
+)
+def test_stale_plan_needs_a_different_source_and_plan_digest(overrides):
+    report = {**REPORT, "terraform_plan": {**STALE_PLAN, **overrides}}
+    with pytest.raises(publisher.PublishError, match="Inconsistent stale Terraform source"):
+        publisher.render(report, REPO, RUN, PAIR)
+
+
 def test_legacy_terraform_report_keeps_the_unavailable_bullet():
     comment = publisher.render({**REPORT, "terraform_changes": 1}, REPO, RUN, PAIR)
     assert "- Terraform-related paths changed: 1. Preview evidence unavailable.\n" in comment
 
 
-@pytest.mark.parametrize("name", ["preview", "Terraform preview", "terraform-plan-preview"])
+@pytest.mark.parametrize("name", ["preview", "pattern", "Terraform preview", "terraform-plan-preview"])
 @pytest.mark.parametrize("plan", [None, STALE_PLAN])
-def test_generic_checks_cannot_publish_a_passing_preview(name, plan):
+def test_generic_checks_cannot_publish_a_passing_preview_or_pattern(name, plan):
     review = {**REPORT["review"], "checks": [{"name": name, "status": "passed"}]}
     report = {**REPORT, "review": review, "terraform_changes": 1, "terraform_plan": plan}
     body = publisher.render(report, REPO, RUN, PAIR)
@@ -231,6 +242,14 @@ def test_unchanged_resources_need_no_action_count():
     plan = {**PLAN, "examined_resources": 7}
     body = publisher.render({**REPORT, "terraform_plan": plan}, REPO, RUN, PAIR)
     assert "- Examined resources: 7. Unsupported actions: 0." in body
+
+
+def test_reports_supported_action_counts_in_a_partial_plan():
+    plan = {**PLAN, "status": "partial", "preview_status": "partial", "examined_resources": 7, "unsupported_actions": 1}
+    body = publisher.render({**REPORT, "terraform_plan": plan}, REPO, RUN, PAIR)
+    assert "- Candidate-reported Terraform plan coverage: `partial`. Preview check: `partial`." in body
+    assert "- Examined resources: 7. Unsupported actions: 1." in body
+    assert "- Planned actions: 1 create, 1 update, 1 delete, 2 replace, 0 read, 1 move." in body
 
 
 def test_passing_calm_publishes_pinned_digests_and_version():

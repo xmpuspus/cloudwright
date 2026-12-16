@@ -302,7 +302,11 @@ def _plan_lines(plan, changed_count, head):
         )
         if status == "stale":
             require(
-                source != head and plan.get("revision_status") == "mismatch", "Inconsistent stale Terraform source."
+                source is not None
+                and source != head
+                and digest is not None
+                and plan.get("revision_status") == "mismatch",
+                "Inconsistent stale Terraform source or digest.",
             )
     return lines
 

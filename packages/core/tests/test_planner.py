@@ -400,6 +400,14 @@ class TestTerraformIntegration:
         if machine_output:
             assert result.output_tail == "terraform plan succeeded."
 
+    def test_real_json_preview_reports_required_variable_name(self, monkeypatch, tmp_path):
+        _, env = _inject_terraform_fixture(monkeypatch, tmp_path, "missing-variable")
+        env["TF_CLI_ARGS_plan"] = "-json"
+        result = plan(_spec(), timeout=30)
+        assert result.validated and not result.plan_ran and not result.ok
+        assert result.preview.reason == "missing_variables"
+        assert result.output_tail == "Required variable has no value: regions"
+
     @pytest.mark.skipif(not os.environ.get("CLOUDWRIGHT_TEST_TF_MIRROR"), reason="set up the pinned provider mirror")
     def test_cold_and_mirrored_initialization(self, monkeypatch, tmp_path):
         mirror = Path(os.environ["CLOUDWRIGHT_TEST_TF_MIRROR"]).resolve(strict=True)

@@ -15,7 +15,9 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import asdict, dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any
+
+from pydantic import Field
 
 from cloudwright.linter import lint
 from cloudwright.scorer import Scorer
@@ -44,9 +46,11 @@ class CritiqueFinding:
     component: str | None = None
     rule_id: str | None = None
     connection: tuple[str, str, int | None] | None = None
+    region_provider: Annotated[str | None, Field(exclude=True)] = None
 
     def as_dict(self) -> dict[str, Any]:
         payload = asdict(self)
+        del payload["region_provider"]
         if self.connection is None:
             del payload["connection"]
         return payload
@@ -108,15 +112,24 @@ def critique(
     for vr in validation:
         for ch in vr.checks:
             if not ch.passed:
-                subjects = [(subject, None, None) for subject in ch.subjects]
+                subjects = (
+                    [(region, None, None, provider) for provider, region in ch.region_subjects]
+                    if ch.region_subjects
+                    else [(subject, None, None, None) for subject in ch.subjects]
+                )
                 subjects.extend(
-                    (None, edge, qualifier)
+                    (None, edge, qualifier, None)
                     for edge, qualifier in zip(ch.connection_subjects, ch.connection_qualifiers, strict=True)
                 )
-                for subject, connection, qualifier in subjects or [(None, None, None)]:
+                for subject, connection, qualifier, region_provider in subjects or [(None, None, None, None)]:
                     region = subject if ch.subject_kind == "region" else None
                     code = f"{vr.framework}:{ch.name}"
                     rule_id = f"{code}:{region}" if region else None
+                    message = ch.detail or ch.name
+                    if region and not region.endswith(" (location unknown)"):
+                        message = f"Unauthorized region: {region}"
+                        if region_provider:
+                            message += f" ({region_provider})"
                     if connection in scope.parallel and qualifier is not None:
                         kind, label = qualifier
                         if scope.stable_labels is not None and (connection, kind, label) not in scope.stable_labels:
@@ -128,13 +141,12 @@ def critique(
                             severity=_norm_severity(ch.severity),
                             source="validator",
                             code=code,
-                            message=f"Unauthorized region: {region}"
-                            if region and not region.endswith(" (location unknown)")
-                            else ch.detail or ch.name,
+                            message=message,
                             recommendation=ch.recommendation,
                             component=None if region else subject,
                             rule_id=rule_id,
                             connection=connection,
+                            region_provider=region_provider,
                         )
                     )
 

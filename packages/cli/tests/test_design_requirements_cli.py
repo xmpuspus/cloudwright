@@ -157,14 +157,35 @@ def test_mixed_provider_names_leave_location_open_unless_the_flag_sets_it(tmp_pa
 
 
 def test_dry_run_reports_the_configured_openai_model(monkeypatch):
-    from cloudwright.llm.openai import GENERATE_MODEL
+    from cloudwright.llm.openai import FAST_MODEL, GENERATE_MODEL
     from cloudwright_cli.main import app
     from typer.testing import CliRunner
 
+    def fail_if_constructed(*args, **kwargs):
+        raise AssertionError("dry run constructed a model client")
+
     monkeypatch.setenv("CLOUDWRIGHT_LLM_PROVIDER", "openai")
+    monkeypatch.setattr("cloudwright.designer.get_llm", fail_if_constructed)
+    monkeypatch.setattr("cloudwright_cli.commands.design._match_template_for_design", lambda *_: None)
     result = CliRunner().invoke(app, ["--json", "--dry-run", "design", "AWS web app"])
     assert result.exit_code == 0, result.output
-    assert json.loads(result.stdout)["data"]["dry_run"]["model"] == GENERATE_MODEL
+    dry_run = json.loads(result.stdout)["data"]["dry_run"]
+    assert dry_run["model"] == GENERATE_MODEL
+    assert dry_run["stages"] == [
+        {"name": "reasoning", "model": GENERATE_MODEL, "max_tokens": 4000},
+        {"name": "projection", "model": FAST_MODEL, "max_tokens": 10000},
+    ]
+
+
+def test_compare_exposes_priced_subtotals_without_a_model(tmp_path):
+    file = FIXTURES / "head-saved.yaml"
+    args = ("compare", file, "--providers", "gcp")
+    data = json.loads(_run(tmp_path, "--json", *args))["data"]["comparison"]
+    assert data["providers"]["aws"]["priced_subtotal"] == 715.75
+    for provider in ("aws", "gcp"):
+        row = data["providers"][provider]
+        assert row["monthly_total"] is None and row["priced_subtotal"] > 0
+    assert "Priced Subtotal" in _run(tmp_path, *args)
 
 
 @pytest.mark.parametrize("missing_sku", [False, True])

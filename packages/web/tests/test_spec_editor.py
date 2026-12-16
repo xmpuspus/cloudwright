@@ -185,9 +185,10 @@ def test_strict_alternative_exposes_its_own_partial_quote(client):
     assert spec["components"][0]["id"] in quote["unpriced_components"]
 
 
-def test_invalid_quantity_is_a_client_error_for_both_pricing_routes(client):
+@pytest.mark.parametrize("quantity", [-1, "unpriced", None, True])
+def test_invalid_quantity_is_a_client_error_for_both_pricing_routes(client, quantity):
     spec = client.get("/api/spec/example").json()["spec"]
-    spec["components"][0]["config"]["count"] = -1
+    spec["components"][0]["config"]["count"] = quantity
     assert client.post("/api/cost", json={"spec": spec, "require_known": True}).status_code == 422
     assert client.post("/api/cost", json={"spec": spec}).status_code == 422
     assert client.post("/api/review/change", json={"head": spec}).status_code == 422

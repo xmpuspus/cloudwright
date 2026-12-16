@@ -27,16 +27,19 @@ class ModelDouble:
         self.repaired = repaired
         self.calls = []
         self.system_prompts = []
+        self.user_prompts = []
 
     def generate(self, messages, system, max_tokens):
         self.calls.append("generate")
         self.system_prompts.append(system)
+        self.user_prompts.append(messages[0]["content"])
         assert self.generated is not None
         return self.generated, {}
 
     def generate_fast(self, messages, system, max_tokens):
         self.calls.append("generate_fast")
         self.system_prompts.append(system)
+        self.user_prompts.append(messages[0]["content"])
         assert self.repaired is not None
         return self.repaired, {}
 
@@ -86,6 +89,7 @@ def test_shipped_aws_template_runs_offline_and_reports_its_own_budget_overrun():
         (f"Compare this {TEMPLATE_DESCRIPTION} against GCP", COMPARISON_SYSTEM),
         (f"Please compare this {TEMPLATE_DESCRIPTION} to a second design", COMPARISON_SYSTEM),
         (f"Estimate the TCO of this {TEMPLATE_DESCRIPTION}", COMPARISON_SYSTEM),
+        (f"I need a cost comparison for this {TEMPLATE_DESCRIPTION}", COMPARISON_SYSTEM),
         (f"Migrate this {TEMPLATE_DESCRIPTION} to GCP", MIGRATION_SYSTEM),
         (f"Plan a migration of this {TEMPLATE_DESCRIPTION} to GCP", MIGRATION_SYSTEM),
         (f"Import this {TEMPLATE_DESCRIPTION} from Terraform state", IMPORT_SYSTEM),
@@ -106,6 +110,25 @@ def test_a_word_that_contains_import_does_not_override_design_intent():
     spec = Architect(llm=llm, repair=False).design(f"{TEMPLATE_DESCRIPTION} for an important application")
     assert llm.calls == []
     assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
+
+
+def test_csv_import_feature_keeps_the_offline_template():
+    llm = ModelDouble()
+    spec = Architect(llm=llm, repair=False).design(f"{TEMPLATE_DESCRIPTION} where users can import a CSV file")
+    assert llm.calls == []
+    assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
+
+
+@pytest.mark.parametrize("two_stage", [False, True])
+def test_location_input_stays_in_the_user_messages(two_stage):
+    raw = ArchSpec.from_file(FIXTURES / "base.yaml").to_json()
+    llm = ModelDouble(generated="Use regional resources" if two_stage else raw, repaired=raw)
+    location = "test-region\nzone-b"
+    limits = Constraints(regions=[location], compliance=["business-policy"], data_residency=["site-c"])
+    Architect(llm=llm, two_stage=two_stage, repair=False).design(GENERATED_DESCRIPTION, limits, provider="aws")
+    assert all("Cloud provider: aws." in prompt for prompt in llm.system_prompts)
+    assert all("test-region" not in prompt and "business-policy" not in prompt for prompt in llm.system_prompts)
+    assert all('"test-region\\nzone-b"' in prompt and "business-policy" in prompt for prompt in llm.user_prompts)
 
 
 def test_product_comparison_feature_does_not_override_template_intent():

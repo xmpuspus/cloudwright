@@ -327,11 +327,20 @@ _PRICING_QUANTITIES = {
 def has_invalid_pricing_quantities(spec: ArchSpec) -> bool:
     """Detect invalid quantities before they can appear as a negative or nonfinite charge."""
     return any(
-        isinstance(value, (int, float)) and (value < 0 or (isinstance(value, float) and not math.isfinite(value)))
+        not _valid_pricing_quantity(value)
         for component in spec.components
         for key, value in component.config.items()
         if key in _PRICING_QUANTITIES
     )
+
+
+def _valid_pricing_quantity(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _apply_profile(comp: Component, profile: str) -> Component:

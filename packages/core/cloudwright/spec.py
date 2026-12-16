@@ -124,7 +124,7 @@ class CostEstimate(BaseModel):
 
 class Alternative(BaseModel):
     provider: str
-    monthly_total: float | None
+    monthly_total: float | None = None
     total_complete: bool = True
     priced_subtotal: float | None = None
     spec: ArchSpec | None = None

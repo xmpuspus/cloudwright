@@ -30,9 +30,18 @@ ASSOCIATIONS = {"MEMBER", "OWNER", "COLLABORATOR"}
 FIELDS = {"config.count", "config.multi_az", "config.backup", "config.encryption", "tier", "port"}
 DECISIONS = {"advisory", "satisfied", "violated", "missing-evidence"}
 DISPOSITIONS = {"existing", "introduced", "resolved", "worsened", "improved", "unknown"}
-PLAN_STATES = {"complete", "partial", "missing", "stale", "invalid", "unsupported"}
+PLAN_PREVIEW = {
+    "complete": "passed",
+    "partial": "partial",
+    "missing": "skipped",
+    "stale": "unavailable",
+    "invalid": "failed",
+    "unsupported": "unavailable",
+}
 CHECK_STATES = {"passed", "failed", "partial", "unavailable", "skipped"}
-CALM_STATES = CHECK_STATES | {"error"}
+CALM_STATES = {"passed", "failed", "unavailable", "skipped", "error"}
+CALM_SCHEMA_DIGEST = "75b94dadad753299bc4d81e8ba3f0051812ef7860d7ff06ab1381394517bc25a"
+CALM_VALIDATOR_VERSION = "1.75.0"
 PLAN_COUNT_FIELDS = ("create", "update", "delete", "replace", "read", "move")
 PRODUCER_VERSION = re.compile(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:[-+][a-zA-Z0-9.+-]{1,40})?")
 SHA256 = re.compile(r"[a-f0-9]{64}")
@@ -246,8 +255,12 @@ def _plan_lines(plan, changed_count, head):
         lines.append(f"- Terraform-related paths changed: {count(changed_count)}.")
     plan = dictionary(plan)
     status, preview = plan.get("status"), plan.get("preview_status")
-    require(status in PLAN_STATES and preview in CHECK_STATES, "Unexpected Terraform coverage state.")
-    lines.append(f"- Terraform plan coverage: `{status}`. Preview check: `{preview}`.")
+    require(
+        isinstance(status, str) and status in PLAN_PREVIEW and PLAN_PREVIEW[status] == preview,
+        "Inconsistent Terraform coverage and preview state.",
+    )
+    lines.append(f"- Candidate-reported Terraform plan coverage: `{status}`. Preview check: `{preview}`.")
+    lines.append("- Independent saved-plan verification unavailable.")
     if status == "missing":
         lines.append("- Terraform plan evidence unavailable.")
     version, source, digest = (plan.get(key) for key in ("producer_version", "source_revision", "digest"))
@@ -262,25 +275,35 @@ def _plan_lines(plan, changed_count, head):
         lines.append(f"- Terraform plan source: `{source}`.")
     if digest is not None:
         lines.append(f"- Terraform plan digest: `{_digest(digest)}`.")
-    if status == "complete" or preview == "passed":
+    sizes = plan.get("examined_resources"), plan.get("unsupported_actions")
+    if status in ("complete", "partial"):
+        examined, unsupported = map(count, sizes)
         require(
-            status == "complete"
-            and source == head
+            source == head
             and digest is not None
             and version is not None
             and counts is not None
             and plan.get("revision_status") == "matched"
             and plan.get("producer") == "terraform",
-            "Complete or passing preview evidence does not match the reviewed head.",
+            "Terraform summary evidence does not match the reviewed head.",
         )
-        require(count(plan.get("unsupported_actions")) == 0, "Complete Terraform coverage has unsupported actions.")
-    if counts is not None:
+        require(status != "complete" or unsupported == 0, "Complete Terraform coverage has unsupported actions.")
         counts = dictionary(counts)
-        counts_text = ", ".join(f"{count(counts.get(action))} {action}" for action in PLAN_COUNT_FIELDS)
-        lines.append(
-            f"- Examined resources: {count(plan.get('examined_resources'))}. Unsupported actions: {count(plan.get('unsupported_actions'))}."
-        )
+        require(counts.keys() == set(PLAN_COUNT_FIELDS), "Unexpected Terraform action counts.")
+        actions = {action: count(counts[action]) for action in PLAN_COUNT_FIELDS}
+        require(sum(actions.values()) + unsupported <= examined, "Terraform action counts exceed examined resources.")
+        counts_text = ", ".join(f"{value} {action}" for action, value in actions.items())
+        lines.append(f"- Examined resources: {examined}. Unsupported actions: {unsupported}.")
         lines.append(f"- Planned actions: {counts_text}.")
+    else:
+        require(
+            counts is None and all(size is None or count(size) == 0 for size in sizes),
+            "Terraform plan state cannot include action counts.",
+        )
+        if status == "stale":
+            require(
+                source != head and plan.get("revision_status") == "mismatch", "Inconsistent stale Terraform source."
+            )
     return lines
 
 
@@ -290,14 +313,24 @@ def _calm_lines(report):
         return []
     calm = dictionary(evidence)
     schema, pattern = calm.get("schema"), calm.get("pattern")
-    require(schema in CALM_STATES and pattern in CALM_STATES, "Unexpected CALM check state.")
-    if pattern == "passed":
+    require(
+        all(isinstance(state, str) and state in CALM_STATES for state in (schema, pattern)),
+        "Unexpected CALM check state.",
+    )
+    if pattern in ("passed", "failed"):
         require(
             schema == "passed"
             and all(calm.get(key) is not None for key in ("schema_digest", "pattern_digest", "validator_version")),
-            "Passing CALM pattern evidence is missing its pinned provenance.",
+            "CALM pattern verdict lacks its schema result or provenance.",
         )
-    lines = [f"- CALM schema: `{schema}`. Approved CALM pattern: `{pattern}`."]
+    if schema == "passed":
+        require(
+            calm.get("schema_digest") == CALM_SCHEMA_DIGEST and calm.get("validator_version") == CALM_VALIDATOR_VERSION,
+            "CALM schema digest or validator version does not match the release pin.",
+        )
+    lines = [f"- Candidate-reported CALM schema: `{schema}`. Pattern result: `{pattern}`."]
+    if pattern in ("passed", "failed"):
+        lines.append("- Independent approval of the CALM pattern unavailable.")
     for key, label in (("schema_digest", "CALM schema digest"), ("pattern_digest", "CALM pattern digest")):
         if calm.get(key) is not None:
             lines.append(f"- {label}: `{_digest(calm[key])}`.")
@@ -332,7 +365,7 @@ def render(report, repository, run_id, pair):
             "Unexpected architecture spec path.",
         )
         lines.append(f"- Architecture spec: `{spec_path}`")
-    plan = report.get("terraform_plan")
+    plan, calm = report.get("terraform_plan"), report.get("calm")
     lines.extend(_plan_lines(plan, report.get("terraform_changes"), head))
     lines.extend(_calm_lines(report))
     result = report.get("review")
@@ -381,21 +414,18 @@ def render(report, repository, run_id, pair):
                 lines.append(f"- `{identifier(finding['code'])}`, {severity}, {position}")
         decision = result.get("decision")
         require(decision in DECISIONS, "Unexpected architecture policy verdict.")
-        lines.append(f"- Policy verdict: `{decision}`")
+        verdict_label = "Candidate policy verdict" if plan is not None or calm is not None else "Policy verdict"
+        lines.append(f"- {verdict_label}: `{decision}`")
         for check in list_of(result.get("checks"), 25):
             check = dictionary(check)
             name, check_status = identifier(check.get("name")), check.get("status")
-            require(
-                check_status in ("passed", "failed", "partial", "unavailable", "skipped"),
-                "Unexpected review check status.",
-            )
-            # Terraform and CALM results come from the validated evidence above.
-            # Preserve the old skipped rows for reviews without that evidence.
-            if name in ("comparison", "pricing", "findings", "compliance") or (
-                check_status == "skipped"
-                and ((name == "preview" and plan is None) or (name == "pattern" and report.get("calm") is None))
-            ):
-                lines.append(f"- `{name}`: `{check_status}`")
+            legacy = (name == "preview" and plan is None) or (name == "pattern" and calm is None)
+            if name not in ("comparison", "pricing", "findings", "compliance") and not legacy:
+                continue
+            require(isinstance(check_status, str) and check_status in CHECK_STATES, "Unexpected review check status.")
+            if legacy and check_status == "passed":
+                continue
+            lines.append(f"- `{name}`: `{check_status}`")
     label = ("completed", "required check failed", "execution failed")[outcome]
     lines.extend(
         (

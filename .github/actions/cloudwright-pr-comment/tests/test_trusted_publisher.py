@@ -24,7 +24,7 @@ PLAN = {
     "status": "complete",
     "preview_status": "passed",
     "source_revision": PAIR[1],
-    "digest": "0" * 64,
+    "digest": "3" * 64,
     "producer": "terraform",
     "producer_version": "1.9.8",
     "revision_status": "matched",
@@ -35,10 +35,16 @@ PLAN = {
 PASSING_CALM = {
     "schema": "passed",
     "pattern": "passed",
-    "schema_digest": "1" * 64,
+    "schema_digest": "75b94dadad753299bc4d81e8ba3f0051812ef7860d7ff06ab1381394517bc25a",
     "pattern_digest": "2" * 64,
     "validator_version": "1.75.0",
     "diagnostics": [],
+}
+STALE_PLAN = {
+    "status": "stale",
+    "preview_status": "unavailable",
+    "source_revision": "e" * 64,
+    "revision_status": "mismatch",
 }
 REPORT = {
     "base_sha": PAIR[0],
@@ -125,7 +131,7 @@ def test_hidden_spec_path_and_price_delta_are_checked_for_publication():
 def test_publishes_only_bound_plan_counts_and_calm_routes():
     plan = {**PLAN, "changes": [{"resource": "PRIVATE_ADDRESS", "value": "PRIVATE_DATA"}]}
     calm = {
-        "schema": "passed",
+        **PASSING_CALM,
         "pattern": "failed",
         "diagnostics": [
             {
@@ -138,26 +144,24 @@ def test_publishes_only_bound_plan_counts_and_calm_routes():
     }
     report = {**REPORT, "terraform_changes": 1, "terraform_plan": plan, "calm": calm}
     comment = publisher.render(report, REPO, RUN, PAIR)
-    assert "Terraform plan coverage: `complete`" in comment and "2 replace" in comment
+    assert "Candidate-reported Terraform plan coverage: `complete`. Preview check: `passed`." in comment
+    assert "Independent saved-plan verification unavailable." in comment
+    assert "Planned actions: 1 create, 1 update, 1 delete, 2 replace, 0 read, 1 move." in comment
     assert "- Terraform producer version: `1.9.8`." in comment
     assert f"- Terraform plan digest: `{PLAN['digest']}`." in comment
     assert comment.count("`database-access` expects `web → db`. Actual `alb → db`.") == 1
     assert "PRIVATE" not in comment
     with pytest.raises(publisher.PublishError, match="reviewed head"):
         publisher.render({**report, "terraform_plan": {**plan, "source_revision": "a" * 64}}, REPO, RUN, PAIR)
-    with pytest.raises(publisher.PublishError, match="pinned provenance"):
-        publisher.render({**report, "calm": {**calm, "pattern": "passed"}}, REPO, RUN, PAIR)
+    with pytest.raises(publisher.PublishError, match="provenance"):
+        publisher.render({**report, "calm": {**calm, "pattern_digest": None}}, REPO, RUN, PAIR)
 
 
 def test_can_publish_stale_plan_provenance_without_claiming_coverage():
     report = {
         **REPORT,
         "terraform_changes": 1,
-        "terraform_plan": {
-            "status": "stale",
-            "preview_status": "unavailable",
-            "source_revision": "e" * 64,
-        },
+        "terraform_plan": STALE_PLAN,
     }
     result = publisher.render(report, REPO, RUN, PAIR)
     assert "Terraform plan coverage: `stale`. Preview check: `unavailable`" in result
@@ -170,7 +174,7 @@ def test_legacy_terraform_report_keeps_the_unavailable_bullet():
 
 
 @pytest.mark.parametrize("name", ["preview", "Terraform preview", "terraform-plan-preview"])
-@pytest.mark.parametrize("plan", [None, {"status": "stale", "preview_status": "unavailable"}])
+@pytest.mark.parametrize("plan", [None, STALE_PLAN])
 def test_generic_checks_cannot_publish_a_passing_preview(name, plan):
     review = {**REPORT["review"], "checks": [{"name": name, "status": "passed"}]}
     report = {**REPORT, "review": review, "terraform_changes": 1, "terraform_plan": plan}
@@ -179,15 +183,32 @@ def test_generic_checks_cannot_publish_a_passing_preview(name, plan):
     assert "Preview evidence unavailable." in body if plan is None else "Preview check: `unavailable`" in body
 
 
+@pytest.mark.parametrize("status", ["failed", "skipped", "partial", "unavailable"])
+def test_preserves_legacy_preview_and_pattern_rows(status):
+    review = {**REPORT["review"], "checks": [{"name": name, "status": status} for name in ("preview", "pattern")]}
+    report = {**REPORT, "exit": 1, "review": review}
+    body = publisher.render(report, REPO, RUN, PAIR)
+    assert f"- `preview`: `{status}`" in body
+    assert f"- `pattern`: `{status}`" in body
+    assert "- Policy verdict: `advisory`" in body
+    assert "Review outcome: **required check failed**." in body
+
+
 @pytest.mark.parametrize(
     ("overrides", "message"),
     [
         ({"producer_version": None}, "reviewed head"),
         ({"digest": None}, "reviewed head"),
         ({"digest": "x" * 64}, "Unexpected evidence digest"),
-        ({"source_revision": PAIR[0], "preview_status": "skipped"}, "reviewed head"),
+        ({"source_revision": PAIR[0]}, "reviewed head"),
+        ({"counts": None}, "reviewed head"),
+        ({"producer": None}, "reviewed head"),
+        ({"revision_status": "unverified"}, "reviewed head"),
         ({"unsupported_actions": 1}, "unsupported actions"),
-        ({"unsupported_actions": 1, "preview_status": "skipped"}, "unsupported actions"),
+        ({"preview_status": "skipped"}, "coverage and preview state"),
+        ({"status": "partial"}, "coverage and preview state"),
+        ({"examined_resources": 0}, "exceed examined resources"),
+        ({"status": "partial", "preview_status": "partial", "unsupported_actions": 1}, "exceed examined resources"),
     ],
 )
 def test_rejects_complete_plan_without_head_bound_supported_evidence(overrides, message):
@@ -196,9 +217,27 @@ def test_rejects_complete_plan_without_head_bound_supported_evidence(overrides, 
         publisher.render(report, REPO, RUN, PAIR)
 
 
+@pytest.mark.parametrize(
+    ("status", "preview"),
+    [("missing", "skipped"), ("stale", "unavailable"), ("invalid", "failed"), ("unsupported", "unavailable")],
+)
+def test_unexamined_plan_states_reject_action_counts(status, preview):
+    plan = {"status": status, "preview_status": preview, "counts": PLAN["counts"]}
+    with pytest.raises(publisher.PublishError, match="cannot include action counts"):
+        publisher.render({**REPORT, "terraform_plan": plan}, REPO, RUN, PAIR)
+
+
+def test_unchanged_resources_need_no_action_count():
+    plan = {**PLAN, "examined_resources": 7}
+    body = publisher.render({**REPORT, "terraform_plan": plan}, REPO, RUN, PAIR)
+    assert "- Examined resources: 7. Unsupported actions: 0." in body
+
+
 def test_passing_calm_publishes_pinned_digests_and_version():
     body = publisher.render({**REPORT, "calm": PASSING_CALM}, REPO, RUN, PAIR)
-    assert "Approved CALM pattern: `passed`" in body
+    assert "Candidate-reported CALM schema: `passed`. Pattern result: `passed`" in body
+    assert "Independent approval of the CALM pattern unavailable." in body
+    assert "Candidate policy verdict:" in body
     assert f"CALM schema digest: `{PASSING_CALM['schema_digest']}`" in body
     assert f"CALM pattern digest: `{PASSING_CALM['pattern_digest']}`" in body
     assert "CALM validator version: `1.75.0`" in body
@@ -207,13 +246,26 @@ def test_passing_calm_publishes_pinned_digests_and_version():
 def test_generic_calm_checks_cannot_contradict_dedicated_evidence():
     review = {
         **REPORT["review"],
-        "checks": [{"name": name, "status": "passed"} for name in ("calm-schema", "pattern")],
+        "checks": [{"name": "calm-schema", "status": "error"}, {"name": "pattern", "status": "passed"}],
     }
-    calm = {**PASSING_CALM, "pattern": "failed"}
+    calm = {**PASSING_CALM, "schema": "error", "pattern": "skipped"}
     body = publisher.render({**REPORT, "calm": calm, "review": review}, REPO, RUN, PAIR)
-    assert "Approved CALM pattern: `failed`" in body
+    assert "Candidate-reported CALM schema: `error`. Pattern result: `skipped`" in body
     assert "- `calm-schema`:" not in body
     assert "- `pattern`:" not in body
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"schema": "failed"}, "lacks its schema result"),
+        ({"schema_digest": "0" * 64}, "release pin"),
+        ({"validator_version": "0.0.0"}, "release pin"),
+    ],
+)
+def test_rejects_calm_verdicts_without_the_pinned_schema_and_validator(overrides, message):
+    with pytest.raises(publisher.PublishError, match=message):
+        publisher.render({**REPORT, "calm": {**PASSING_CALM, **overrides}}, REPO, RUN, PAIR)
 
 
 def test_passing_calm_cannot_include_a_mismatched_relationship():

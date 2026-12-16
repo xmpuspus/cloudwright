@@ -33,15 +33,16 @@ Or add to your MCP client configuration:
 }
 ```
 
-## Available Tools
+## Selected tools
 
-- **design**: Generate cloud architecture from natural language
-- **cost**: Forecast architecture charges and compare providers
+- `design_architecture` generates a cloud architecture from a natural-language request.
+- `estimate_cost` forecasts monthly infrastructure charges.
 - **reconcile_aws_focus**: Match explicitly supplied AWS FOCUS charges to a scoped forecast and return a redacted report
 - **compare_inference_costs**: Compare hosted and GPU rates and assess the supplied capacity and latency limits
-- **validate**: Check compliance against HIPAA, PCI-DSS, SOC 2, FedRAMP, GDPR
-- **export**: Export to Terraform, CloudFormation, Mermaid, D2, C4, SBOM, or import a FINOS CALM architecture with a mapping report and recoverable input
-- **compare**: Compare architectures across cloud providers
+- `validate_compliance` checks an architecture against HIPAA, PCI DSS, SOC 2, FedRAMP, or GDPR.
+- `export_architecture` exports Terraform, CloudFormation, Mermaid, D2, C4, or an SBOM.
+- `import_calm_architecture` imports a FINOS CALM architecture with a mapping report and recoverable input.
+- `compare_provider_costs` compares estimated costs across cloud providers.
 - **review_architecture**: free, offline scorer + linter + validator critique (no LLM)
 - **review_change**: compares baseline and proposed ArchSpecs with current prices, field changes and paired findings. Hosts supporting MCP Apps can open the bundled read-only diagram, focus a component or connection, and recheck the same inputs. Text and structured results also work over stdio with no UI.
 - **scan_compliance_controls**: Map findings to framework control IDs with optional OSCAL 1.1.2 output

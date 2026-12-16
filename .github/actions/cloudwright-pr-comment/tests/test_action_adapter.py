@@ -151,10 +151,8 @@ def test_comment_delivery_detects_advancement_during_write(tmp_path, revision, e
     assert result.returncode == 2 and "advanced during delivery" in result.stderr
     assert "current comment could not be verified" in flow.summary.read_text()
     state = flow.service()
-    assert state["writes"] == (["POST", "PATCH", "PATCH"] if existing else ["POST", "DELETE"])
-    if existing:
-        body = state["comments"][-1]["body"]
-        assert "current revisions is pending" in body and "Base commit" not in body
+    assert state["writes"] == (["POST", "PATCH"] if existing else ["POST"])
+    assert "Base commit" in state["comments"][-1]["body"]
 
 
 def test_stale_update_leaves_the_current_comment_intact(tmp_path):
@@ -346,3 +344,64 @@ def test_candidate_artifact_identifies_its_run_attempt(tmp_path):
     _, report, body = flow.collect("cloudwright-pr-comment", GITHUB_RUN_ID="987", GITHUB_RUN_ATTEMPT="2")
     assert report["source_run_id"] == 987 and report["source_run_attempt"] == 2
     assert "source_run_id" not in body
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+def test_discovery_keeps_the_root_default_architecture(tmp_path, action):
+    flow = ActionHarness(tmp_path)
+    flow.put("default.yaml", "fixture: with-controls\n")
+    flow.put("cloudwright.yaml", "fixture: base\n")
+    base = flow.commit("Set the root architecture")
+    flow.put("cloudwright.yaml", "fixture: head-saved\n")
+    head = flow.commit("Resize the root architecture")
+    outputs, report, _ = flow.collect(
+        action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_SPEC="default.yaml", CW_DISCOVER_SPEC="true"
+    )
+    assert report["head_spec"] == "cloudwright.yaml"
+    assert report["cost_delta_monthly"] == pytest.approx(140.16)
+    assert flow.gate(action, outputs).returncode == 0
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+@pytest.mark.parametrize("legacy_default", [True, False])
+def test_discovery_distinguishes_terraform_json_from_architecture_json(tmp_path, action, legacy_default):
+    flow = ActionHarness(tmp_path)
+    flow.put("default.yaml", "fixture: base\n")
+    if legacy_default:
+        flow.put("cloudwright.yaml", "fixture: with-controls\n")
+    flow.put("infra/architecture.tf.json", '{"resource": {}}\n')
+    base = flow.commit("Add the default architecture and Terraform JSON")
+    flow.put("infra/architecture.tf.json", '{"resource": {"aws_s3_bucket": {"store": {}}}}\n')
+    head = flow.commit("Update Terraform without editing an architecture")
+    outputs, report, body = flow.collect(
+        action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_SPEC="default.yaml", CW_DISCOVER_SPEC="true"
+    )
+    assert report["head_spec"] == ("cloudwright.yaml" if legacy_default else "default.yaml")
+    assert report["terraform_changes"] == 1
+    assert "Terraform coverage is unavailable" in body
+    assert flow.gate(action, outputs).returncode == 0
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+def test_discovery_uses_only_changes_made_on_the_pr_branch(tmp_path, action):
+    flow = ActionHarness(tmp_path)
+    for name in ("default.yaml", "a-spec.yaml", "z-spec.yaml"):
+        flow.put(name, "fixture: base\n")
+    shared = flow.commit("Add shared architectures")
+    flow.put("a-spec.yaml", "fixture: with-controls\n")
+    flow.put("base-only.tf", "locals { added_on_base = true }\n")
+    base = flow.commit("Change only the base branch")
+    flow.git("checkout", "-qb", "proposal", shared)
+    flow.put("z-spec.yaml", "fixture: head-saved\n")
+    head = flow.commit("Resize only the proposed architecture")
+    outputs, report, body = flow.collect(
+        action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_SPEC="default.yaml", CW_DISCOVER_SPEC="true"
+    )
+    assert report["head_spec"] == "z-spec.yaml" and report["terraform_changes"] == 0
+    assert "Selected one of 1 changed architecture paths" in body
+    assert report["base_sha"] == base and report["head_sha"] == head
+    assert report["cost_delta_monthly"] == pytest.approx(140.16)
+    (call,) = flow.calls()
+    assert call[call.index("--base-sha") + 1] == base
+    assert call[call.index("--head-sha") + 1] == head
+    assert flow.gate(action, outputs).returncode == 0

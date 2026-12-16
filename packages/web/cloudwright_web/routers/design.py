@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from copy import copy
 
 from cloudwright import ArchSpec, Constraints
+from cloudwright.designer import Architect, _normalize_provider, design_provider_default
+from cloudwright.prompts import DESIGN_SYSTEM
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 import cloudwright_web.singletons as _singletons
 from cloudwright_web.middleware import check_api_key, check_component_limit, check_rate_limit, error_response
@@ -31,6 +34,17 @@ class DesignRequest(BaseModel):
     budget_monthly: float | None = None
     compliance: list[str] = Field(default_factory=list)
 
+    @field_validator("provider")
+    @classmethod
+    def normalize_provider(cls, provider: str | None) -> str | None:
+        return _normalize_provider(provider)
+
+    def provider_options(self) -> dict[str, str]:
+        provider = self.provider
+        if provider is None and Architect._select_system_prompt(self.description) == DESIGN_SYSTEM:
+            provider = design_provider_default(self.description)
+        return {"provider": provider} if provider is not None else {}
+
     def constraints(self) -> Constraints | None:
         if self.region is None and self.budget_monthly is None and not self.compliance:
             return None
@@ -46,17 +60,28 @@ class ModifyRequest(BaseModel):
     instruction: str = Field(..., min_length=3, max_length=2000)
 
 
+def _request_architect() -> Architect:
+    # A configured provider client can be reused. Each Architect records its
+    # own last_usage, so separate requests need separate wrappers.
+    return copy(_singletons.get_architect())
+
+
+async def _price_modified_spec(spec: ArchSpec) -> ArchSpec:
+    estimate = await asyncio.to_thread(_singletons.get_cost_engine().estimate, spec)
+    return spec.model_copy(update={"cost_estimate": estimate})
+
+
 @router.post("/design")
 async def design(req: DesignRequest, request: Request):
     check_api_key(request)
     if err := check_rate_limit(request):
         return err
     try:
-        architect = _singletons.get_architect()
-        options = {"provider": req.provider} if req.provider is not None else {}
+        architect = _request_architect()
         try:
             spec = await asyncio.wait_for(
-                asyncio.to_thread(architect.design, req.description, req.constraints(), **options), timeout=120
+                asyncio.to_thread(architect.design, req.description, req.constraints(), **req.provider_options()),
+                timeout=120,
             )
         except asyncio.TimeoutError:
             return error_response("llm_timeout", "Request timed out", "Try a simpler architecture description", 504)
@@ -86,12 +111,10 @@ async def design_stream(req: DesignRequest, request: Request):
         return err
 
     async def event_generator():
-        options = {"provider": req.provider} if req.provider is not None else {}
-
         yield sse_event("generating", message="Generating architecture...")
 
         try:
-            architect = _singletons.get_architect()
+            architect = _request_architect()
             # ``asyncio.wait_for`` cancels the awaitable on timeout, which
             # propagates ``CancelledError`` into the ``to_thread`` shim. The
             # underlying ``architect.design`` is still a sync SDK call, so it
@@ -99,7 +122,7 @@ async def design_stream(req: DesignRequest, request: Request):
             # waiting on it. Once ``Architect`` exposes an async path this
             # becomes truly cancel-safe.
             spec = await asyncio.wait_for(
-                asyncio.to_thread(architect.design, req.description, req.constraints(), **options),
+                asyncio.to_thread(architect.design, req.description, req.constraints(), **req.provider_options()),
                 timeout=_LLM_DESIGN_TIMEOUT_S,
             )
         except asyncio.TimeoutError:
@@ -160,7 +183,7 @@ async def modify(req: ModifyRequest, request: Request):
     if err := check_rate_limit(request):
         return err
     try:
-        architect = _singletons.get_architect()
+        architect = _request_architect()
         spec = ArchSpec.model_validate(req.spec)
         if err := check_component_limit(spec):
             return err
@@ -169,6 +192,12 @@ async def modify(req: ModifyRequest, request: Request):
         except asyncio.TimeoutError:
             return error_response("llm_timeout", "Request timed out", "Try a simpler architecture description", 504)
         usage = getattr(architect, "last_usage", None) or {}
+        if "requirements" not in updated.metadata:
+            updated = updated.model_copy(update={"cost_estimate": None})
+            try:
+                updated = await _price_modified_spec(updated)
+            except Exception:
+                log.warning("Cost estimation failed in modify endpoint", exc_info=True)
         return {"spec": updated.model_dump(exclude_none=True), "yaml": updated.to_yaml(), "usage": usage}
     except Exception:
         log.exception("Modify endpoint failed")
@@ -192,11 +221,10 @@ async def modify_stream(req: ModifyRequest, request: Request):
         return err
 
     async def event_generator():
-        architect = _singletons.get_architect()
-
         yield sse_event("modifying", message="Applying modifications...")
 
         try:
+            architect = _request_architect()
             updated = await asyncio.wait_for(
                 asyncio.to_thread(architect.modify, spec, req.instruction),
                 timeout=_LLM_DESIGN_TIMEOUT_S,
@@ -222,10 +250,9 @@ async def modify_stream(req: ModifyRequest, request: Request):
 
         yield sse_event("costing", message="Estimating cost...")
         try:
-            cost_estimate = updated.cost_estimate
             if needs_price:
-                cost_estimate = await asyncio.to_thread(_singletons.get_cost_engine().estimate, updated)
-                updated = updated.model_copy(update={"cost_estimate": cost_estimate})
+                updated = await _price_modified_spec(updated)
+            cost_estimate = updated.cost_estimate
             yield sse_event("costed", cost_estimate=cost_estimate.model_dump() if cost_estimate else None)
         except Exception:
             log.warning("Cost estimation failed in modify stream", exc_info=True)

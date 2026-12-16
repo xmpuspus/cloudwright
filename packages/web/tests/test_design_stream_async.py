@@ -80,6 +80,45 @@ def test_design_stream_reports_a_missing_provider_for_nontemplate_requests(clien
     provider.assert_called_once()
 
 
+@pytest.mark.parametrize("path", ["/api/design", "/api/design/stream"])
+def test_named_provider_excludes_templates_from_other_clouds(client, monkeypatch, path):
+    from cloudwright_web import singletons
+
+    monkeypatch.setattr(singletons, "_architect", None)
+    with patch("cloudwright.designer.get_llm", side_effect=RuntimeError("No LLM provider configured")) as provider:
+        response = client.post(path, json={"description": "Google Cloud three-tier 3-tier web app with RDS and ALB"})
+    if path.endswith("/stream"):
+        assert response.status_code == 200
+        stages = _events(response)
+        assert "generated" not in stages
+        assert stages["error"]["code"] == "missing_api_key"
+    else:
+        assert response.status_code == 503, response.text
+        assert response.json()["code"] == "missing_api_key"
+    provider.assert_called_once()
+
+
+@pytest.mark.parametrize("path", ["/api/design", "/api/design/stream"])
+def test_invalid_provider_fails_request_validation(client, path):
+    with patch("cloudwright_web.singletons.get_architect") as architect:
+        response = client.post(path, json={"description": "Design a web app", "provider": "unsupported-cloud"})
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"][0]["loc"] == ["body", "provider"]
+    architect.assert_not_called()
+
+
+@pytest.mark.parametrize("description", ["Migrate our workload to GCP", "Compare a web app on AWS and GCP"])
+def test_design_does_not_default_the_provider_for_other_intents(client, description):
+    updated = _sample_spec().model_copy(update={"metadata": {"requirements": []}})
+    architect = MagicMock(last_usage={})
+    architect.design.return_value = updated
+    with patch("cloudwright_web.singletons.get_architect", return_value=architect):
+        response = client.post("/api/design", json={"description": description})
+    assert response.status_code == 200, response.text
+    assert "provider" not in architect.design.call_args.kwargs
+    assert architect.design.call_args.args[1] is None
+
+
 def test_design_stream_uses_wait_for_for_cancel_safe_timeout():
     src = inspect.getsource(design_router)
     assert "asyncio.wait_for" in src, (
@@ -265,7 +304,7 @@ def test_design_keeps_automatic_provider_choice_and_the_assessed_quote(client, r
     assert response.status_code == 200
     price_engine.assert_not_called()
     request = architect.design.call_args
-    assert "provider" not in request.kwargs
+    assert request.kwargs["provider"] == "gcp"
     assert request.args[1] is None
 
     if route.endswith("/stream"):

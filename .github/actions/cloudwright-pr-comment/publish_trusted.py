@@ -338,9 +338,11 @@ def _calm_lines(report):
             and all(calm.get(key) is not None for key in ("schema_digest", "pattern_digest", "validator_version")),
             "CALM pattern verdict lacks its schema result or provenance.",
         )
-    if schema == "passed":
+    validator_version = calm.get("validator_version")
+    if schema == "passed" or validator_version is not None:
         require(
-            calm.get("schema_digest") == CALM_SCHEMA_DIGEST and calm.get("validator_version") == CALM_VALIDATOR_VERSION,
+            validator_version == CALM_VALIDATOR_VERSION
+            and (schema != "passed" or calm.get("schema_digest") == CALM_SCHEMA_DIGEST),
             "CALM schema digest or validator version does not match the release pin.",
         )
     lines = [f"- Candidate-reported CALM schema: `{schema}`. Pattern result: `{pattern}`."]
@@ -349,11 +351,14 @@ def _calm_lines(report):
     for key, label in (("schema_digest", "CALM schema digest"), ("pattern_digest", "CALM pattern digest")):
         if calm.get(key) is not None:
             lines.append(f"- {label}: `{_digest(calm[key])}`.")
-    if calm.get("validator_version") is not None:
-        lines.append(f"- CALM validator version: `{identifier(calm['validator_version'])}`.")
+    if validator_version is not None:
+        lines.append(f"- CALM validator version: `{validator_version}`.")
+    relationships = set()
     for diagnostic in list_of(calm.get("diagnostics"), 8):
         row = dictionary(diagnostic)
         relationship = identifier(row.get("relationship"))
+        require(relationship not in relationships, "Duplicate CALM relationship diagnostic.")
+        relationships.add(relationship)
         expected, actual = (list_of(row.get(side), 2) for side in ("expected", "actual"))
         require(len(expected) == len(actual) == 2, "Unexpected CALM relationship endpoints.")
         require(pattern == "failed" and expected != actual, "CALM endpoint mismatch contradicts the pattern result.")
@@ -429,8 +434,8 @@ def render(report, repository, run_id, pair):
                 lines.append(f"- `{identifier(finding['code'])}`, {severity}, {position}")
         decision = result.get("decision")
         require(decision in DECISIONS, "Unexpected architecture policy verdict.")
-        verdict_label = "Candidate policy verdict" if plan is not None or calm is not None else "Policy verdict"
-        lines.append(f"- {verdict_label}: `{decision}`")
+        checks = []
+        candidate_verdict = plan is not None or calm is not None
         for check in list_of(result.get("checks"), 25):
             check = dictionary(check)
             name, check_status = identifier(check.get("name")), check.get("status")
@@ -439,8 +444,11 @@ def render(report, repository, run_id, pair):
                 continue
             require(isinstance(check_status, str) and check_status in CHECK_STATES, "Unexpected review check status.")
             if legacy and check_status == "passed":
+                candidate_verdict = True
                 continue
-            lines.append(f"- `{name}`: `{check_status}`")
+            checks.append(f"- `{name}`: `{check_status}`")
+        verdict_label = "Candidate policy verdict" if candidate_verdict else "Policy verdict"
+        lines.extend((f"- {verdict_label}: `{decision}`", *checks))
     label = ("completed", "required check failed", "execution failed")[outcome]
     lines.extend(
         (

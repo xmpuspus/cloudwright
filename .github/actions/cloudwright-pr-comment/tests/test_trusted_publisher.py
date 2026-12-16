@@ -205,6 +205,14 @@ def test_preserves_legacy_preview_and_pattern_rows(status):
     assert "Review outcome: **required check failed**." in body
 
 
+@pytest.mark.parametrize("name", ["preview", "pattern"])
+def test_unsubstantiated_legacy_pass_keeps_candidate_attribution(name):
+    review = {**REPORT["review"], "decision": "satisfied", "checks": [{"name": name, "status": "passed"}]}
+    body = publisher.render({**REPORT, "review": review, "terraform_changes": 1}, REPO, RUN, PAIR)
+    assert f"- `{name}`: `passed`" not in body
+    assert "- Candidate policy verdict: `satisfied`" in body
+
+
 @pytest.mark.parametrize(
     ("overrides", "message"),
     [
@@ -403,6 +411,20 @@ def test_calm_mismatch_requires_distinct_routes_with_both_endpoints(expected, ac
     diagnostic = {"relationship": "database-access", "expected": expected, "actual": actual}
     calm = {**PASSING_CALM, "pattern": "failed", "diagnostics": [diagnostic]}
     with pytest.raises(publisher.PublishError, match=message):
+        publisher.render({**REPORT, "calm": calm}, REPO, RUN, PAIR)
+
+
+def test_rejects_conflicting_calm_diagnostics_for_one_relationship():
+    diagnostic = {"relationship": "database-access", "expected": ["web", "db"], "actual": ["alb", "db"]}
+    duplicate = {**diagnostic, "actual": ["worker", "db"]}
+    calm = {**PASSING_CALM, "pattern": "failed", "diagnostics": [diagnostic, duplicate]}
+    with pytest.raises(publisher.PublishError, match="Duplicate CALM relationship diagnostic"):
+        publisher.render({**REPORT, "calm": calm}, REPO, RUN, PAIR)
+
+
+def test_rejects_unpinned_validator_text_in_failed_calm_evidence():
+    calm = {**PASSING_CALM, "schema": "error", "pattern": "skipped", "validator_version": "Arbitrary published caption"}
+    with pytest.raises(publisher.PublishError, match="does not match the release pin"):
         publisher.render({**REPORT, "calm": calm}, REPO, RUN, PAIR)
 
 

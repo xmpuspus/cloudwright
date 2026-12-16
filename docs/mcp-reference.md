@@ -47,7 +47,7 @@ Restart Claude Desktop after editing the file.
 ## Start the server manually
 
 ```bash
-# All 25 tools, stdio transport (default)
+# All 27 tools, stdio transport (default)
 cloudwright mcp
 
 # Subset of tool groups

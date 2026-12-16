@@ -1,6 +1,7 @@
 """Exercise the stacked product surfaces against each checkout's actual code."""
 
 import hashlib
+import json
 import os
 import shutil
 import site
@@ -27,6 +28,11 @@ ACTION_CASES = (
     "test_candidate_assesses_labeled_pairs",
     "test_candidate_preserves_redacted_review_when_pricing_fails",
     "test_trusted_publisher_accepts_a_real_candidate_artifact",
+    "test_dispatch_assesses_an_uncommitted_generated_spec",
+    "test_discovery",
+    "test_custom_budget",
+    "test_dispatch_uses_tracked_policy_with_a_local_comparison_spec",
+    "test_head_only_cost_distinguishes_a_complete_total_and_a_partial_subtotal",
 )
 BROWSER_CASES = {
     "App.tsx": "",
@@ -120,7 +126,7 @@ def category(path):
         return "metadata"
     if path == "packages/core/cloudwright/spec.py":
         return "schema"
-    if path.startswith("packages/web/frontend/") and Path(path).name in BROWSER_CASES:
+    if path.startswith("packages/web/frontend/") and Path(path).suffix in {".ts", ".tsx", ".css", ".mjs"}:
         return "browser"
     return "all"
 
@@ -225,12 +231,68 @@ def browser_against_mutant(offline, tmp_path, changed):
             server.wait(timeout=10)
 
 
+def run_actions(installed, runtime, *, complete, test_site=None):
+    runner = [str(installed), "-m", "pytest"]
+    if test_site is not None:
+        # Keep application imports inside the clean wheel environment. Only
+        # append the prepared test tooling after that environment's packages.
+        runner = [
+            str(installed),
+            "-c",
+            "import sys; sys.path.append(sys.argv.pop(1)); "
+            "from pytest import console_main; raise SystemExit(console_main())",
+            str(test_site),
+        ]
+    action = [*runner, "-xq", ".github/actions/cloudwright-pr-comment/tests"]
+    if not complete:
+        action += ["-k", " or ".join(ACTION_CASES)]
+    execute(action, runtime, timeout=420)
+    execute([*runner, "-xq", ".github/actions/cloudwright/tests"], runtime)
+
+
+def installed_action_runtime(offline, installed, tmp_path):
+    return offline | {
+        "PATH": str(installed.parent) + os.pathsep + offline.get("PATH", os.defpath),
+        "CLOUDWRIGHT_CHECK_CANDIDATE": "1",
+        "CLOUDWRIGHT_CHECK_FIXTURES": str(ROOT / "examples/change-review"),
+        "CLOUDWRIGHT_RELEASE_ARTIFACTS": str(tmp_path / "evidence"),
+    }
+
+
 def test_built_wheels_actions_and_browser(offline, tmp_path, gate_scope):
     changed, groups = gate_scope
     if groups == {"metadata"}:
         pytest.skip("Version markers are covered by release metadata checks")
     if groups == {"browser"}:
         browser_against_mutant(offline, tmp_path, changed)
+        return
+    if groups == {"actions"} and offline.get("CLOUDWRIGHT_ACTION_TEST_INSTALL"):
+        candidate = Path(offline["CLOUDWRIGHT_ACTION_TEST_INSTALL"]).resolve(strict=True)
+        manifest = json.loads((candidate / "manifest.json").read_text())
+        revision = manifest["revision"]
+        assert manifest["version"] == VERSION
+        execute(["git", "diff", "--exit-code", revision, "HEAD", "--", "packages"], offline)
+        execute(["git", "diff", "--exit-code", "HEAD", "--", "packages"], offline)
+        execute(
+            [
+                sys.executable,
+                "scripts/release_wheels.py",
+                "verify",
+                "--revision",
+                revision,
+                "--version",
+                VERSION,
+                str(candidate),
+            ],
+            offline,
+        )
+        installed = candidate / "installed/bin/python"
+        run_actions(
+            installed,
+            installed_action_runtime(offline, installed, tmp_path),
+            complete=False,
+            test_site=Path(pytest.__file__).resolve().parents[1],
+        )
         return
     all_surfaces = "all" in groups
     web_stage = stage_frontend(offline, tmp_path) if groups != {"actions"} else ROOT / "packages/web"
@@ -278,18 +340,9 @@ def test_built_wheels_actions_and_browser(offline, tmp_path, gate_scope):
         ],
         offline,
     )
-    runtime = offline | {
-        "PATH": str(venv / "bin") + os.pathsep + offline.get("PATH", os.defpath),
-        "CLOUDWRIGHT_CHECK_CANDIDATE": "1",
-        "CLOUDWRIGHT_CHECK_FIXTURES": str(ROOT / "examples/change-review"),
-        "CLOUDWRIGHT_RELEASE_ARTIFACTS": str(tmp_path / "evidence"),
-    }
+    runtime = installed_action_runtime(offline, installed, tmp_path)
     if groups & {"all", "actions", "schema"}:
-        action = [str(installed), "-m", "pytest", "-xq", ".github/actions/cloudwright-pr-comment/tests"]
-        if not all_surfaces:
-            action += ["-k", " or ".join(ACTION_CASES)]
-        execute(action, runtime, timeout=420)
-        execute([str(installed), "-m", "pytest", "-xq", ".github/actions/cloudwright/tests"], runtime)
+        run_actions(installed, runtime, complete=all_surfaces)
     if groups == {"actions"}:
         return
     execute(

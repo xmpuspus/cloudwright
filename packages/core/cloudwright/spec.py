@@ -106,6 +106,8 @@ class CostEstimate(BaseModel):
     breakdown: list[ComponentCost] = Field(default_factory=list)
     data_transfer_monthly: float = 0.0
     currency: str = "USD"
+    pricing_tier: str | None = None
+    workload_profile: str | None = None
     # Historically stamped with date.today(), which claimed same-day freshness
     # for pricing data that may be months stale. Now set from the catalog's own
     # refresh timestamp when available (see CostEngine.estimate), falling back

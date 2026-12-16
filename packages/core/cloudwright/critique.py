@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from cloudwright.linter import lint
 from cloudwright.scorer import Scorer
-from cloudwright.validator import ConnectionSubject, Validator, parallel_connection_subjects
+from cloudwright.validator import ConnectionReviewScope, Validator, connection_review_scope
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec
@@ -82,11 +82,11 @@ def critique(
     *,
     compliance: list[str] | None = None,
     well_architected: bool = False,
-    parallel_connections: frozenset[ConnectionSubject] | None = None,
+    connection_scope: ConnectionReviewScope | None = None,
 ) -> CritiqueReport:
     """Run scorer + linter + validator and merge into one severity-ranked report."""
     result = Scorer().score(spec)
-    parallel = parallel_connection_subjects(spec) if parallel_connections is None else parallel_connections
+    scope = connection_scope or connection_review_scope(spec)
     findings: list[CritiqueFinding] = []
 
     for w in lint(spec):
@@ -117,8 +117,11 @@ def critique(
                     region = subject if ch.subject_kind == "region" else None
                     code = f"{vr.framework}:{ch.name}"
                     rule_id = f"{code}:{region}" if region else None
-                    if connection in parallel and qualifier is not None:
-                        digest = hashlib.sha256(json.dumps(qualifier).encode()).hexdigest()
+                    if connection in scope.parallel and qualifier is not None:
+                        kind, label = qualifier
+                        if scope.stable_labels is not None and (connection, kind, label) not in scope.stable_labels:
+                            label = ""
+                        digest = hashlib.sha256(json.dumps((kind, label)).encode()).hexdigest()
                         rule_id = f"{code}:parallel:{digest}"
                     findings.append(
                         CritiqueFinding(

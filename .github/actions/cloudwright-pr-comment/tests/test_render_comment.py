@@ -20,8 +20,8 @@ from render_comment import (  # type: ignore  # noqa: E402
     DEFAULT_MARKER,
     _format_delta,
     _format_money,
-    _summarize_components,
     _summarize_compliance,
+    _summarize_components,
     _summarize_cost,
     _unwrap,
     render,
@@ -153,6 +153,7 @@ def head_validate():
 
 # --- helpers ----------------------------------------------------------------
 
+
 def test_unwrap_handles_envelope():
     assert _unwrap({"data": {"x": 1}}) == {"x": 1}
     assert _unwrap({"x": 1}) == {"x": 1}
@@ -200,9 +201,8 @@ def test_summarize_compliance(head_validate):
 
 # --- end-to-end render ------------------------------------------------------
 
-def test_render_full_diff(
-    base_spec, head_spec, base_cost, head_cost, base_validate, head_validate
-):
+
+def test_render_full_diff(base_spec, head_spec, base_cost, head_cost, base_validate, head_validate):
     body, delta = render(
         head_cost=head_cost,
         head_validate=head_validate,
@@ -263,6 +263,34 @@ def test_render_new_spec_no_base(head_cost, head_validate, head_spec):
     assert delta["monthly_delta"] == 440.74
 
 
+def test_existing_architecture_with_failed_price_is_not_reported_as_removed(base_cost, base_spec, head_spec):
+    body, delta = render(
+        head_cost=None,
+        base_cost=base_cost,
+        head_validate=None,
+        base_validate=None,
+        head_spec=head_spec,
+        base_spec=base_spec,
+    )
+    assert delta["head_monthly"] is None and delta["monthly_delta"] is None
+    assert "The difference is unknown." in body
+    assert "Spec removed" not in body
+
+
+def test_legacy_renderer_hides_delta_when_transfer_pricing_coverage_changes(base_cost, head_cost, base_spec, head_spec):
+    head_cost["data"]["estimate"]["omitted_transfer_connections"] = [0]
+    body, delta = render(
+        head_cost=head_cost,
+        base_cost=base_cost,
+        head_validate=None,
+        base_validate=None,
+        head_spec=head_spec,
+        base_spec=base_spec,
+    )
+    assert delta["monthly_delta"] is None
+    assert "The difference is unknown." in body
+
+
 def test_render_no_compliance_input(base_spec, head_spec, base_cost, head_cost):
     body, _ = render(
         head_cost=head_cost,
@@ -278,12 +306,20 @@ def test_render_no_compliance_input(base_spec, head_spec, base_cost, head_cost):
 
 def test_render_idempotent_marker(base_spec, head_spec, base_cost, head_cost):
     body1, _ = render(
-        head_cost=head_cost, head_validate=None, base_cost=base_cost, base_validate=None,
-        head_spec=head_spec, base_spec=base_spec,
+        head_cost=head_cost,
+        head_validate=None,
+        base_cost=base_cost,
+        base_validate=None,
+        head_spec=head_spec,
+        base_spec=base_spec,
     )
     body2, _ = render(
-        head_cost=head_cost, head_validate=None, base_cost=base_cost, base_validate=None,
-        head_spec=head_spec, base_spec=base_spec,
+        head_cost=head_cost,
+        head_validate=None,
+        base_cost=base_cost,
+        base_validate=None,
+        head_spec=head_spec,
+        base_spec=base_spec,
     )
     # Re-rendering the same inputs yields identical output (modulo nothing) so
     # the GitHub-side update-in-place can detect "no change" cheaply.
@@ -292,8 +328,12 @@ def test_render_idempotent_marker(base_spec, head_spec, base_cost, head_cost):
 
 def test_render_custom_marker(base_spec, head_spec, base_cost, head_cost):
     body, _ = render(
-        head_cost=head_cost, head_validate=None, base_cost=base_cost, base_validate=None,
-        head_spec=head_spec, base_spec=base_spec,
+        head_cost=head_cost,
+        head_validate=None,
+        base_cost=base_cost,
+        base_validate=None,
+        head_spec=head_spec,
+        base_spec=base_spec,
         marker="<!-- my-custom -->",
     )
     assert body.startswith("<!-- my-custom -->")
@@ -307,21 +347,30 @@ def test_cli_writes_files(tmp_path, base_spec, head_spec, base_cost, head_cost):
     (tmp_path / "base-cost.json").write_text(json.dumps(base_cost))
     (tmp_path / "base-validate.json").write_text("")
     import yaml  # type: ignore
+
     (tmp_path / "head-spec.yaml").write_text(yaml.safe_dump(head_spec))
     (tmp_path / "base-spec.yaml").write_text(yaml.safe_dump(base_spec))
     out = tmp_path / "comment.md"
 
     sys.argv = [
         "render_comment.py",
-        "--head-cost", str(tmp_path / "head-cost.json"),
-        "--head-validate", str(tmp_path / "head-validate.json"),
-        "--base-cost", str(tmp_path / "base-cost.json"),
-        "--base-validate", str(tmp_path / "base-validate.json"),
-        "--head-spec", str(tmp_path / "head-spec.yaml"),
-        "--base-spec", str(tmp_path / "base-spec.yaml"),
-        "--output", str(out),
+        "--head-cost",
+        str(tmp_path / "head-cost.json"),
+        "--head-validate",
+        str(tmp_path / "head-validate.json"),
+        "--base-cost",
+        str(tmp_path / "base-cost.json"),
+        "--base-validate",
+        str(tmp_path / "base-validate.json"),
+        "--head-spec",
+        str(tmp_path / "head-spec.yaml"),
+        "--base-spec",
+        str(tmp_path / "base-spec.yaml"),
+        "--output",
+        str(out),
     ]
     from render_comment import main  # re-import for clarity
+
     assert main() == 0
     assert out.exists()
     body = out.read_text()

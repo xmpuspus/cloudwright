@@ -1,9 +1,19 @@
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from cloudwright.spec import ArchSpec
 from cloudwright_mcp.tools import design
 from mcp.server.fastmcp import FastMCP
+
+
+def test_mcp_design_uses_a_shipped_template_before_resolving_a_provider(register_tools):
+    tool = register_tools(design)["design_architecture"]
+    with patch("cloudwright.designer.get_llm", side_effect=RuntimeError("No LLM provider configured")) as provider:
+        result = tool(description="AWS three-tier 3-tier web app with RDS and ALB")
+    assert result["metadata"]["template_name"] == "3-Tier Web Application (AWS)"
+    assert result["cost_estimate"]["monthly_total"] > 0
+    provider.assert_not_called()
 
 
 @pytest.mark.parametrize("provider", ["gcp", "GCP"])
@@ -18,7 +28,7 @@ def test_mcp_design_uses_the_selected_providers_default_region(register_tools, m
             metadata={"requirements": []},
         )
 
-    monkeypatch.setattr("cloudwright.architect.Architect", lambda: SimpleNamespace(design=generate))
+    monkeypatch.setattr("cloudwright.architect.Architect", lambda **_: SimpleNamespace(design=generate))
     tool = register_tools(design)["design_architecture"]
     result = tool(description="Design an example", provider=provider)
     assert result["region"] == "us-central1"
@@ -31,7 +41,7 @@ def test_mcp_migration_does_not_inherit_aws_when_provider_is_omitted(register_to
         assert constraints.regions == []
         return ArchSpec(name="Migration", provider="gcp", region="us-central1", metadata={"requirements": []})
 
-    monkeypatch.setattr("cloudwright.architect.Architect", lambda: SimpleNamespace(design=generate))
+    monkeypatch.setattr("cloudwright.architect.Architect", lambda **_: SimpleNamespace(design=generate))
     tool = register_tools(design)["design_architecture"]
     assert tool(description="Migrate our EC2 workload to GCP")["provider"] == "gcp"
 

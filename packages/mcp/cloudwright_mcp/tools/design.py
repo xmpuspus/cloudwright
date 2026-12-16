@@ -79,9 +79,9 @@ def register(mcp: FastMCP) -> None:
         an existing spec, or `chat_create_session` + `chat_send` for multi-turn
         refinement.
 
-        Behavior: Calls an LLM provider (Anthropic or OpenAI depending on
-        configured keys) — incurs API costs per invocation. Deterministic
-        post-processing layers (cost engine, catalog lookup) apply safe defaults
+        Behavior: Uses a bundled template when the request matches. Other
+        requests call the configured Anthropic or OpenAI provider and can incur
+        API costs. Cost and catalog checks apply safe defaults
         like encryption-at-rest, multi-AZ on databases, and auto-scaling. Does
         not deploy or modify any cloud resources.
         """
@@ -100,7 +100,7 @@ def register(mcp: FastMCP) -> None:
         constraints = Constraints(
             regions=[region] if region else [], budget_monthly=budget_monthly, compliance=compliance or []
         )
-        spec = Architect().design(description, constraints=constraints, provider=provider)
+        spec = Architect(defer_provider=True).design(description, constraints=constraints, provider=provider)
         if spec.cost_estimate is None and "requirements" not in spec.metadata:
             spec = spec.model_copy(update={"cost_estimate": CostEngine().estimate(spec)})
         return spec.model_dump(exclude_none=True)
@@ -183,12 +183,11 @@ def register(mcp: FastMCP) -> None:
         `compare_provider_costs` returns only numeric **cost totals** per
         provider — use that when you only care about the bill, not the shape.
 
-        Behavior: Calls an LLM to resolve ambiguous service mappings where the
-        static equivalence table is insufficient. Does not deploy.
+        Behavior: Uses the local service mappings and pricing catalog. Does not deploy.
         """
         from cloudwright.architect import Architect
         from cloudwright.spec import ArchSpec
 
         spec = ArchSpec.model_validate(spec_json)
-        alternatives = Architect().compare(spec, providers)
-        return [a.model_dump(exclude_none=True) for a in alternatives]
+        alternatives = Architect(defer_provider=True).compare(spec, providers)
+        return [a.model_dump(exclude_none=True) | {"monthly_total": a.monthly_total} for a in alternatives]

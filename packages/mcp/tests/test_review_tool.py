@@ -17,6 +17,18 @@ def _flawed_spec_dict() -> dict:
     return spec.model_dump(exclude_none=True)
 
 
+def test_provider_comparison_preserves_an_explicitly_unknown_total(register_tools):
+    from cloudwright_mcp.tools import cost, design
+
+    architecture = _flawed_spec_dict()
+    architecture["connections"] = [{"source": "web", "target": "db", "protocol": "HTTPS", "port": 443}]
+    for module, name in ((cost, "compare_provider_costs"), (design, "compare_providers")):
+        compare = register_tools(module)[name]
+        [result] = compare(spec_json=architecture, providers=["gcp"])
+        assert result["monthly_total"] is None
+        assert result["total_complete"] is False and result["priced_subtotal"] > 0
+
+
 class TestReviewArchitecture:
     def test_valid_spec_returns_expected_shape(self, register_tools):
         import cloudwright_mcp.tools.review as mod

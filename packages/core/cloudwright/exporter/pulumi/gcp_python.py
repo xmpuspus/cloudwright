@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cloudwright.exporter.pulumi.common import _dns_name, _py_string, _safe_comment, _var_name
+from cloudwright.providers.gcp import compute_machine_type
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -30,7 +31,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
     lines: list[str] = []
 
     if svc == "compute_engine":
-        machine_type = cfg.get("machine_type", "e2-medium")
+        machine_type = compute_machine_type(cfg)
         zone = cfg.get("zone", "us-central1-a")
         lines += [
             f"{var} = gcp.compute.Instance(",
@@ -133,8 +134,8 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
     else:
         lines += [
-            f"# Unsupported GCP service: {svc}",
-            f"# component: {c.id} ({_safe_comment(label)})",
+            "# " + _safe_comment(f"Unsupported GCP service: {svc}"),
+            "# " + _safe_comment(f"component: {c.id} ({label})"),
         ]
 
     return "\n".join(lines)

@@ -403,9 +403,9 @@ def _saved_pricing_inputs(spec: ArchSpec) -> tuple[object, object]:
     if estimate is not None and estimate.pricing_tier is not None:
         return estimate.pricing_tier, estimate.workload_profile
     previous = spec.metadata.get("design_pricing")
-    if isinstance(previous, dict):
-        return previous.get("pricing_tier"), previous.get("workload_profile")
-    return None, None
+    hints = previous if isinstance(previous, dict) else {}
+    profile = estimate.workload_profile if estimate is not None else None
+    return hints.get("pricing_tier"), profile if profile is not None else hints.get("workload_profile")
 
 
 def _paired_cost(

@@ -88,9 +88,23 @@ def _summarize_cost(env: dict[str, Any] | None) -> CostSummary | None:
 
 def _omitted_connections(summary, spec):
     edges = spec.get("connections", []) if spec else []
-    if any(type(index) is not int or index < 0 or index >= len(edges) for index in summary.omitted_transfers):
-        return None
-    return sorted(json.dumps(edges[index], sort_keys=True) for index in summary.omitted_transfers)
+    components = _summarize_components(spec)
+    provider = spec.get("provider", "") if spec else ""
+    comparable = []
+    for index in summary.omitted_transfers:
+        if type(index) is not int or index < 0 or index >= len(edges) or not isinstance(edges[index], dict):
+            return None
+        edge = edges[index]
+        source_id, target_id = edge.get("source"), edge.get("target")
+        if not isinstance(source_id, str) or not isinstance(target_id, str):
+            return None
+        source, target = components.get(source_id), components.get(target_id)
+        if source is None or target is None:
+            return None
+        rate = (source["provider"] or provider, source["service"], target["provider"] or provider)
+        fields = {key: value for key, value in edge.items() if key not in {"label", "estimated_monthly_gb"}}
+        comparable.append((rate, json.dumps(fields, sort_keys=True)))
+    return sorted(comparable)
 
 
 def _summarize_components(spec: dict[str, Any] | None) -> dict[str, dict[str, str]]:

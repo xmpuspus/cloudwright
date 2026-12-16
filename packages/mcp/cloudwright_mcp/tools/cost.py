@@ -91,5 +91,5 @@ def register(mcp: FastMCP) -> None:
         from cloudwright.spec import ArchSpec
 
         spec = ArchSpec.model_validate(spec_json)
-        comparisons = CostEngine().compare_providers(spec, providers)
+        comparisons = CostEngine().compare_providers(spec, providers, require_known=True)
         return [c.model_dump(exclude_none=True) | {"monthly_total": c.monthly_total} for c in comparisons]

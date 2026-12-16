@@ -26,6 +26,12 @@ def test_packaged_example_opens_without_generation(client):
     assert sample.json()["spec"] == ArchSpec.from_yaml(template.read_text(encoding="utf-8")).model_dump(mode="json")
 
 
+def test_invalid_architecture_returns_a_pricing_input_error(client):
+    response = client.post("/api/cost", json={"spec": {"provider": "bogus"}})
+    assert response.status_code == 422, response.text
+    assert response.json() == {"detail": "Invalid ArchSpec for pricing."}
+
+
 @pytest.mark.parametrize("format", ["json", "yaml"])
 def test_open_spec_preserves_zero_and_unknown_fields_supported_by_archspec(client, format):
     spec = ArchSpec.model_validate(client.get("/api/spec/example").json()["spec"])

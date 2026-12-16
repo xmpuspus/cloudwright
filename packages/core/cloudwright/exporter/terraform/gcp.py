@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cloudwright.deployment_regions import gcp_resource_location
+from cloudwright.exporter.comments import line_comment
 from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote
 from cloudwright.providers.gcp import compute_machine_type
 
@@ -66,12 +67,28 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
     elif svc == "cloud_sql":
         db_version = cfg.get("database_version", "POSTGRES_15")
         tier = cfg.get("tier", cfg.get("instance_class", "db-f1-micro"))
+        settings = [f"    tier = {_hcl_quote(tier)}"]
+        availability = cfg.get("availability_type")
+        if availability is not None:
+            availability = str(availability).strip().upper()
+            if availability not in {"ZONAL", "REGIONAL"}:
+                raise ValueError("Cloud SQL availability_type must be ZONAL or REGIONAL.")
+            settings.append(f"    availability_type = {_hcl_quote(availability)}")
+            if availability == "REGIONAL":
+                recovery = (
+                    "binary_log_enabled"
+                    if str(db_version).upper().startswith("MYSQL")
+                    else "point_in_time_recovery_enabled"
+                )
+                settings.extend(
+                    ["    backup_configuration {", "      enabled = true", f"      {recovery} = true", "    }"]
+                )
         lines += [
             f'resource "google_sql_database_instance" "{c.id}" {{',
             f"  name             = {_hcl_quote(safe_id)}",
             f"  database_version = {_hcl_quote(db_version)}",
             "  settings {",
-            f"    tier = {_hcl_quote(tier)}",
+            *settings,
             "  }",
             "  deletion_protection = false",
             "}",
@@ -173,10 +190,9 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     else:
-        safe_label = (c.label or "").replace("\n", " ").replace("\r", " ")
         lines += [
-            f"# Unsupported GCP service: {svc}",
-            f"# component: {c.id} ({safe_label})",
+            "# " + line_comment(f"Unsupported GCP service: {svc}"),
+            "# " + line_comment(f"component: {c.id} ({c.label})"),
         ]
 
     return "\n".join(lines)

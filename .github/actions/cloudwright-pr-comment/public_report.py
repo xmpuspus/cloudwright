@@ -82,6 +82,14 @@ def project_expense(cost):
     }
 
 
+def _visible_scalar(value):
+    if type(value) in (int, bool) and abs(value) <= 10**9:
+        return value
+    if type(value) is float and abs(value) <= 10**9 and value.is_integer():
+        return int(value)
+    return None
+
+
 def _change(row):
     path = tuple(list_or_empty(row.get("path")))
     if path and path[0] == row.get("subject"):
@@ -95,8 +103,8 @@ def _change(row):
         "subject": safe_id(row.get("subject")),
         "operation": operation if isinstance(operation, str) and operation in OPERATION_STATES else "change",
         "field": ".".join(path) if scalar_field else None,
-        "before": before if scalar_field and type(before) in (int, bool) and abs(before) <= 10**9 else None,
-        "after": after if scalar_field and type(after) in (int, bool) and abs(after) <= 10**9 else None,
+        "before": _visible_scalar(before) if scalar_field else None,
+        "after": _visible_scalar(after) if scalar_field else None,
     }
 
 

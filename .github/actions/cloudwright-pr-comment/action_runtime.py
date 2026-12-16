@@ -5,12 +5,16 @@ from __future__ import annotations
 import json
 import os
 import re
+import selectors
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path, PurePosixPath
 
+import yaml
 from public_report import (
     DEFAULT_MARKER,
     MARKER_RE,
@@ -35,12 +39,53 @@ class ReviewError(ValueError):
 
 
 def _run(args, *, stdin=None, timeout=90):
-    try:
-        return subprocess.run(args, input=stdin, capture_output=True, timeout=timeout, check=False)
-    except subprocess.TimeoutExpired:
-        raise ReviewError(f"{args[0]} timed out.") from None
-    except OSError:
-        raise ReviewError(f"{args[0]} could not start.") from None
+    deadline = time.monotonic() + timeout
+    # A file supplies the small request body without blocking either output pipe.
+    with tempfile.TemporaryFile() as request:
+        if stdin is not None:
+            request.write(stdin)
+            request.seek(0)
+        try:
+            child = subprocess.Popen(
+                args,
+                stdin=request if stdin is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+            )
+        except OSError:
+            raise ReviewError(f"{args[0]} could not start.") from None
+        with child, selectors.DefaultSelector() as streams:
+            try:
+                for pipe in (child.stdout, child.stderr):
+                    streams.register(pipe, selectors.EVENT_READ, bytearray())
+                stdout, stderr = (streams.get_key(pipe).data for pipe in (child.stdout, child.stderr))
+                remaining = LIMIT
+                while streams.get_map():
+                    ready = streams.select(max(0, deadline - time.monotonic()))
+                    if not ready or time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(args, timeout)
+                    for key, _ in ready:
+                        chunk = os.read(key.fd, min(65536, remaining + 1))
+                        if not chunk:
+                            streams.unregister(key.fd)
+                            continue
+                        remaining -= len(chunk)
+                        if remaining < 0:
+                            raise ReviewError(f"{args[0]} exceeded the 2 MB output limit.")
+                        key.data.extend(chunk)
+                code = child.wait(timeout=max(0, deadline - time.monotonic()))
+                return subprocess.CompletedProcess(args, code, bytes(stdout), bytes(stderr))
+            except subprocess.TimeoutExpired:
+                raise ReviewError(f"{args[0]} timed out.") from None
+            except OSError:
+                raise ReviewError(f"{args[0]} output could not be read.") from None
+            finally:
+                if child.returncode is None:
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
 
 
 def _csv(value, options=None):
@@ -323,7 +368,61 @@ def _candidate_architecture(path):
     )
 
 
-def _inputs(report, scratch, opts):
+def _discovery_shape(content, path):
+    if content is None:
+        return "absent"
+    try:
+        data = json.loads(content) if PurePosixPath(path).suffix.lower() == ".json" else yaml.safe_load(content)
+    except (ValueError, yaml.YAMLError, RecursionError):
+        return "invalid"
+    if isinstance(data, dict) and (
+        isinstance(data.get("components"), list)
+        or (
+            "name" in data
+            and (
+                len(data) == 1
+                or any(name in data for name in ("components", "connections", "constraints", "provider", "region"))
+            )
+        )
+    ):
+        return "architecture"
+    return "other"
+
+
+def _discover_path(report, base, head, path, renames, paths):
+    candidates = sorted(
+        {
+            renames.get(item, item)
+            for item in paths
+            if _candidate_architecture(item) and not _terraform_path(renames.get(item, item))
+        }
+    )
+    if len(candidates) > 100:
+        raise ReviewError("Architecture discovery found more than 100 possible paths. Configure the architecture path.")
+    originals = {new: old for old, new in renames.items()}
+    current, historical, invalid = [], [], []
+    for candidate in candidates:
+        original = originals.get(candidate, candidate)
+        head_shape = _discovery_shape(_blob(head, candidate), candidate)
+        if head_shape == "architecture":
+            current.append(candidate)
+        elif _discovery_shape(_blob(base, original), original) == "architecture":
+            historical.append(candidate)
+        elif head_shape == "invalid":
+            invalid.append(candidate)
+    if current or historical:
+        report["diagnostics"].append(f"Selected one of {len(current) + len(historical)} changed architecture paths.")
+        return (current or historical)[0]
+    if len(invalid) == 1:
+        # Let the CLI give its normal input error for a lone malformed candidate.
+        return invalid[0]
+    if any(_blob(revision, DEFAULT_ARCHITECTURE) is not None for revision in (head, base)):
+        path = DEFAULT_ARCHITECTURE
+    report["diagnostics"].append("Used the default architecture because no changed path matched discovery.")
+    return path
+
+
+def _inputs(report, scratch, opts, *, needs_baseline):
     pr = opts.get("CW_EVENT") == "pull_request"
     base_input, head_input = opts.get("CW_BASE_SHA", ""), opts.get("CW_HEAD_SHA", "")
     if pr and (not SHA.fullmatch(base_input) or not SHA.fullmatch(head_input)):
@@ -342,7 +441,7 @@ def _inputs(report, scratch, opts):
         else:
             current = _git("cat-file", "commit", head)
             headers = current.stdout.split(b"\n\n", 1)[0].splitlines()
-            if not manual_baseline and (current.returncode or any(header.startswith(b"parent ") for header in headers)):
+            if current.returncode or (needs_baseline and any(header.startswith(b"parent ") for header in headers)):
                 raise ReviewError(
                     "The baseline revision is unavailable. Check out the repository with its base history."
                 )
@@ -353,20 +452,7 @@ def _inputs(report, scratch, opts):
 
     path = _path(opts.get("CW_SPEC", ""))
     if pr and opts.get("CW_DISCOVER_SPEC") == "true":
-        candidates = sorted(
-            {
-                renames.get(item, item)
-                for item in paths
-                if _candidate_architecture(item) and not _terraform_path(renames.get(item, item))
-            }
-        )
-        if candidates:
-            path = candidates[0]
-            report["diagnostics"].append(f"Selected one of {len(candidates)} changed architecture paths.")
-        else:
-            if _blob(head, DEFAULT_ARCHITECTURE) is not None:
-                path = DEFAULT_ARCHITECTURE
-            report["diagnostics"].append("Used the default architecture because no changed path matched discovery.")
+        path = _discover_path(report, base, head, path, renames, paths)
     old_path = next((old for old, new in renames.items() if new == path), path)
     new_path = renames.get(path, path)
     report["head_spec"] = public_path(new_path)
@@ -420,7 +506,8 @@ def assess(scratch: Path, opts: dict[str, str]) -> tuple[dict, int]:
         workload = opts.get("CW_WORKLOAD", "")
         if fail_on not in ("error", "warning", "none") or (workload and not safe_id(workload)):
             raise ReviewError("The single-spec severity or workload option was invalid.")
-        base, head, policy_file = _inputs(report, scratch, opts)
+        needs_baseline = bool(requirements or "diff" in checks or opts.get("CW_POLICY_FILE"))
+        base, head, policy_file = _inputs(report, scratch, opts, needs_baseline=needs_baseline)
         decision = 0
         if not base or not head:
             report["scope"] = "single head architecture" if head else "architecture spec unavailable at head"
@@ -612,7 +699,10 @@ def post():
     if not _contains_pair(body, base, head):
         raise ReviewError("The redacted comment describes a different pair of revisions.")
     comments = f"repos/{repo}/issues/{number}/comments"
-    existing = _find_comment(comments, marker, author)
+    # A stale duplicate can have an older ID than the current report.
+    existing = _find_comment(comments, marker, author, pair=(base, head))
+    if existing is None:
+        existing = _find_comment(comments, marker, author)
     live = _live_pair(repo, number)
     if live != (base, head):
         label = "base" if live[0] != base else "head"

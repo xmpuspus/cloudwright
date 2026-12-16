@@ -5,9 +5,9 @@ from __future__ import annotations
 import logging
 import math
 from datetime import date
-from typing import Any
+from typing import Any, Literal
 
-from cloudwright.catalog import _PRICING_MULTIPLIERS, Catalog
+from cloudwright.catalog import _PRICING_MULTIPLIERS, REGION_MAP, Catalog
 from cloudwright.catalog.formula import PRICING_FORMULAS, default_managed_price, has_managed_fallback
 from cloudwright.deployment_regions import gcp_deployment_region, gcp_provider_region
 from cloudwright.providers import get_equivalent
@@ -16,6 +16,19 @@ from cloudwright.registry import ServiceRegistry, get_registry
 from cloudwright.spec import Alternative, ArchSpec, Component, ComponentCost, CostEstimate
 
 log = logging.getLogger(__name__)
+
+ProviderComparisonTarget = Literal["aws", "gcp", "azure", "databricks"]
+MAX_COMPARISON_PROVIDERS = 16
+
+_GCP_COMPARISON_LOCATION_FIELDS = {
+    "compute_engine": "zone",
+    "gke": "location",
+    "cloud_functions": "location",
+    "cloud_run": "location",
+    "memorystore": "region",
+    "bigquery": "location",
+}
+_COMPONENT_LOCATION_KEYS = {"region", "zone", "location", "availability_zone"}
 
 _CONTAINER_ORCHESTRATION = {"eks", "gke", "aks", "ecs", "databricks_cluster"}
 
@@ -361,6 +374,26 @@ def _apply_profile(comp: Component, profile: str) -> Component:
     return comp.model_copy(update={"config": merged})
 
 
+def _comparison_region(spec: ArchSpec, target_provider: str) -> str:
+    target_regions = REGION_MAP.get(target_provider)
+    if not target_regions:
+        return spec.region
+    google_region = spec.metadata.get("gcp_region")
+    if target_provider == "gcp" and isinstance(google_region, str) and google_region in target_regions:
+        return google_region
+    source_region = gcp_provider_region(spec) if spec.provider == "gcp" else spec.region
+    if not isinstance(source_region, str):
+        source_region = spec.region
+    if source_region in target_regions:
+        return source_region
+    source_placement = REGION_MAP.get(spec.provider, {}).get(source_region)
+    if source_placement:
+        for region, (area, _) in target_regions.items():
+            if area == source_placement[0]:
+                return region
+    return next(iter(target_regions))
+
+
 class CostEngine:
     def __init__(self, catalog: Catalog | None = None, registry: ServiceRegistry | None = None):
         self.catalog = catalog or Catalog()
@@ -498,42 +531,54 @@ class CostEngine:
         pricing_tier: str = "on_demand",
         require_known: bool = False,
     ) -> list[Alternative]:
-        """Price the architecture across multiple cloud providers."""
+        """Price alternatives in matching catalog regions or the target's default region.
+
+        Permissive comparisons keep a numeric total for existing consumers.
+        Check total_complete and priced_subtotal for coverage. Pass require_known
+        to represent an incomplete total as unknown.
+        """
         alternatives: list[Alternative] = []
 
         for target_provider in dict.fromkeys(providers):
             if target_provider == spec.provider:
                 continue
 
+            region = _comparison_region(spec, target_provider)
+            metadata = {key: value for key, value in spec.metadata.items() if key != "gcp_region"}
             mapped_components: list[Component] = []
             differences: list[str] = []
             unmapped = set()
 
             for comp in spec.components:
-                equiv_service = get_equivalent(comp.service, comp.provider, target_provider)
-                if equiv_service:
-                    new_config = dict(comp.config) if comp.config else {}
-                    new_config = self._map_instance_config(new_config, comp.provider, target_provider)
-                    new_comp = comp.model_copy(
-                        update={
-                            "service": equiv_service,
-                            "provider": target_provider,
-                            "config": new_config,
-                        }
-                    )
-                    mapped_components.append(new_comp)
-                    if equiv_service != comp.service:
-                        differences.append(f"{equiv_service} instead of {comp.service}")
+                source_provider = comp.provider or spec.provider
+                if source_provider == target_provider:
+                    mapped_components.append(comp.model_copy(deep=True, update={"provider": target_provider}))
+                    continue
+                equivalent = get_equivalent(comp.service, source_provider, target_provider)
+                service = equivalent or comp.service
+                config = {key: value for key, value in comp.config.items() if key not in _COMPONENT_LOCATION_KEYS}
+                if equivalent:
+                    config = self._map_instance_config(config, source_provider, target_provider)
+                    if equivalent != comp.service:
+                        differences.append(f"{equivalent} instead of {comp.service}")
                 else:
-                    mapped_components.append(comp.model_copy(update={"provider": target_provider}))
                     differences.append(f"No direct equivalent for {comp.service}")
                     if require_known and self.registry.get(target_provider, comp.service) is None:
                         unmapped.add(comp.id)
+                if target_provider == "gcp":
+                    field = _GCP_COMPARISON_LOCATION_FIELDS.get(service)
+                    if field:
+                        config[field] = f"{region}-a" if field == "zone" else region
+                mapped_components.append(
+                    comp.model_copy(update={"service": service, "provider": target_provider, "config": config})
+                )
 
             alt_spec = spec.model_copy(
                 update={
                     "provider": target_provider,
+                    "region": region,
                     "components": mapped_components,
+                    "metadata": metadata,
                 }
             )
             alt_estimate = self.estimate(
@@ -548,7 +593,7 @@ class CostEngine:
             alternatives.append(
                 Alternative(
                     provider=target_provider,
-                    monthly_total=alt_estimate.monthly_total if complete else None,
+                    monthly_total=None if require_known and not complete else alt_estimate.monthly_total,
                     total_complete=complete,
                     priced_subtotal=None if complete else alt_estimate.monthly_total,
                     spec=alt_spec.model_copy(update={"cost_estimate": alt_estimate}),

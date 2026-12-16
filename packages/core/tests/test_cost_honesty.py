@@ -327,3 +327,76 @@ def test_provider_comparison_uses_requested_tier_and_workload():
     assert priced.unpriced_components == []
     assert alternative.monthly_total == priced.monthly_total
     assert alternative.monthly_total != default.monthly_total
+
+
+def test_default_comparison_keeps_numeric_subtotals_and_strict_reports_unknown():
+    from cloudwright.spec import Connection
+
+    spec = _ec2_spec()
+    spec.components.append(spec.components[0].model_copy(update={"id": "api", "label": "API"}))
+    spec.connections = [Connection(source="web", target="api")]
+    engine = CostEngine()
+    [legacy] = engine.compare_providers(spec, ["gcp"])
+    [strict] = engine.compare_providers(spec, ["gcp"], require_known=True)
+    assert isinstance(legacy.monthly_total, float)
+    assert legacy.monthly_total == legacy.priced_subtotal == strict.priced_subtotal > 0
+    assert not legacy.total_complete and not strict.total_complete
+    assert strict.monthly_total is None
+    assert strict.spec.cost_estimate.omitted_transfer_connections == [0]
+
+
+@pytest.mark.parametrize(
+    ("target", "target_region", "rendered_location"),
+    [
+        ("gcp", "europe-west1", 'zone="europe-west1-a"'),
+        ("azure", "westeurope", 'location="WestEurope"'),
+    ],
+)
+def test_comparison_quotes_the_catalog_equivalent_region_used_by_terraform(target, target_region, rendered_location):
+    from cloudwright.exporter.terraform import render
+
+    spec = _ec2_spec("eu-west-1")
+    spec.metadata["gcp_region"] = "us-east-1"
+    spec.components[0].config.update(zone="eu-west-1a", region="eu-west-1", location="eu-west-1")
+    engine = CostEngine()
+    [alternative] = engine.compare_providers(spec, [target], require_known=True)
+    projected = alternative.spec
+    assert alternative.total_complete
+    assert projected.region == projected.cost_estimate.region == target_region
+    hcl = render(projected).replace(" ", "")
+    assert "eu-west-1" not in hcl and "us-east-1" not in hcl
+    assert rendered_location in hcl
+    if target == "gcp":
+        assert f'region="{target_region}"' in hcl
+    assert spec.region == "eu-west-1" and spec.components[0].config["zone"] == "eu-west-1a"
+    assert spec.metadata["gcp_region"] == "us-east-1"
+
+
+def test_comparison_keeps_a_valid_target_override_and_placement_already_on_target():
+    from cloudwright.exporter.terraform import render
+
+    spec = _ec2_spec()
+    spec.metadata["gcp_region"] = "europe-west1"
+    other = Component(
+        id="existing",
+        label="Existing GCP workload",
+        provider="gcp",
+        service="compute_engine",
+        config={"machine_type": "e2-medium", "zone": "us-west1-a"},
+    )
+    spec.components.append(other)
+    [alternative] = CostEngine().compare_providers(spec, ["gcp"])
+    projected = alternative.spec
+    assert projected.region == projected.cost_estimate.region == "europe-west1"
+    assert projected.components[1].config == other.config
+    hcl = render(projected).replace(" ", "")
+    assert 'region="europe-west1"' in hcl
+    assert 'zone="europe-west1-a"' in hcl
+    assert 'zone="us-west1-a"' in hcl
+
+
+def test_comparison_falls_back_to_a_supported_target_region():
+    spec = _ec2_spec("us-gov-west-1")
+    [alternative] = CostEngine().compare_providers(spec, ["gcp"])
+    assert alternative.spec.region == "us-central1"
+    assert alternative.spec.components[0].config["zone"] == "us-central1-a"

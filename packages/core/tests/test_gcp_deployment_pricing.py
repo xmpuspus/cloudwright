@@ -12,6 +12,51 @@ from cloudwright.spec import ArchSpec, Component, Constraints
 from cloudwright.validator import Validator
 
 
+def test_export_treats_instance_sku_as_a_literal_string():
+    spec = ArchSpec(
+        name="Quoted input",
+        provider="gcp",
+        region="us-central1",
+        components=[
+            Component(
+                id="vm",
+                label="VM",
+                provider="gcp",
+                service="compute_engine",
+                config={"instance_type": "family-${label}-%{literal}"},
+            )
+        ],
+    )
+    assert 'machine_type = "family-$${label}-%%{literal}"' in render(spec)
+
+
+def test_azure_region_evidence_matches_the_resource_group():
+    spec = ArchSpec(
+        name="Azure regional design",
+        provider="azure",
+        region="westeurope",
+        constraints=Constraints(regions=["westeurope"]),
+        components=[Component(id="account", label="Account", provider="azure", service="storage")],
+    )
+    assert 'location = "West Europe"' in render(spec)
+    [result] = Validator().validate(spec, compliance=["gdpr"])
+    assert next(check.passed for check in result.checks if check.name == "data_residency")
+
+
+def test_gdpr_recognizes_the_bigquery_eu_location():
+    spec = ArchSpec(
+        name="EU warehouse",
+        provider="gcp",
+        region="europe-west1",
+        components=[
+            Component(id="warehouse", label="Warehouse", provider="gcp", service="bigquery", config={"location": "EU"})
+        ],
+    )
+    assert 'location   = "EU"' in render(spec)
+    [result] = Validator().validate(spec, compliance=["gdpr"])
+    assert next(check.passed for check in result.checks if check.name == "data_residency")
+
+
 @pytest.mark.parametrize(
     ("service", "config", "field", "exported_location", "approved"),
     [
@@ -141,11 +186,29 @@ def test_legacy_compute_instance_alias_remains_exportable_and_priceable(regional
                 label="Web",
                 service="compute_engine",
                 provider="gcp",
-                config={"instance_type": "e2-medium", "zone": "europe-west2-a"},
+                config={"instance_type": "n2-standard-8", "zone": "europe-west2-a"},
             )
         ],
     )
-    assert 'machine_type="e2-medium"' in render(spec).replace(" ", "")
+    assert 'machine_type="n2-standard-8"' in render(spec).replace(" ", "")
     quote = CostEngine(catalog=regional_catalog).estimate(spec, require_known=True)
     assert quote.unpriced_components == []
-    assert quote.monthly_total == 182.50
+    assert quote.monthly_total == 1460.0
+
+
+def test_cloud_sql_exports_a_nondefault_legacy_instance_class_without_a_tier():
+    spec = ArchSpec(
+        name="Legacy Cloud SQL",
+        provider="gcp",
+        region="us-central1",
+        components=[
+            Component(
+                id="db",
+                label="DB",
+                service="cloud_sql",
+                provider="gcp",
+                config={"instance_class": "db-custom-4-16384"},
+            )
+        ],
+    )
+    assert 'tier="db-custom-4-16384"' in render(spec).replace(" ", "")

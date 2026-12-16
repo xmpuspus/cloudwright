@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from cloudwright.catalog.store import REGION_MAP
+
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
 
@@ -48,17 +50,30 @@ def gcp_deployment_region(component: Component, spec: ArchSpec) -> str | None:
     return location
 
 
+def azure_resource_group_region(spec: ArchSpec) -> str:
+    """Choose the supported Azure region for the shared resource group."""
+    regions = REGION_MAP["azure"]
+    if spec.provider.lower() == "azure" and spec.region in regions:
+        return spec.region
+    return "eastus"
+
+
 def deployment_locations(spec: ArchSpec) -> list[tuple[str, str | None]]:
     """Return locations declared by the design and effective Terraform locations."""
     locations = [(spec.provider, spec.region)]
-    providers = {spec.provider, *(component.provider for component in spec.components)}
+    providers = {spec.provider.lower(), *(component.provider.lower() for component in spec.components)}
     if "gcp" in providers and "gcp_region" in spec.metadata:
         region_override = gcp_provider_region(spec)
         locations.append(("gcp", region_override if isinstance(region_override, str) else None))
     for component in spec.components:
         provider = component.provider or spec.provider
-        declared = component.config.get("region", spec.region)
-        locations.append((provider, declared if isinstance(declared, str) else None))
-        if provider == "gcp":
+        if "region" in component.config:
+            declared = component.config["region"]
+            locations.append((provider, declared if isinstance(declared, str) else None))
+        if provider.lower() == "gcp":
             locations.append((provider, gcp_deployment_region(component, spec)))
+        elif provider.lower() == "azure":
+            locations.append((provider, azure_resource_group_region(spec)))
+        elif "region" not in component.config:
+            locations.append((provider, spec.region))
     return locations

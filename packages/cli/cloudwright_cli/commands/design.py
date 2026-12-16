@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Annotated
 
 import typer
 from cloudwright import Architect, Constraints
 from cloudwright.ascii_diagram import render_ascii, render_next_steps
+from cloudwright.design_constraints import validate_design_pricing
 from cloudwright.designer import (
     TEMPLATE_MIN_CONFIDENCE,
     _build_constraint_prompt,
@@ -14,6 +14,7 @@ from cloudwright.designer import (
     _design_input,
     _match_template_for_design,
     _normalize_provider,
+    design_provider_default,
 )
 from cloudwright.llm import configured_provider
 from cloudwright.prompts import DESIGN_REASONING_SYSTEM, DESIGN_SYSTEM
@@ -28,25 +29,6 @@ from cloudwright_cli.completions import complete_provider as _complete_provider
 from cloudwright_cli.output import emit_dry_run, emit_error, emit_success, is_json_mode
 
 console = Console()
-_PROVIDER_NAMES = {
-    "aws": r"aws|amazon web services",
-    "gcp": r"gcp|google cloud(?: platform)?",
-    "azure": r"(?:microsoft )?azure",
-    "databricks": r"databricks",
-}
-
-
-def _designer_default_provider(description: str) -> str | None:
-    named = [
-        provider
-        for provider, names in _PROVIDER_NAMES.items()
-        if re.search(rf"\b(?:{names})\b", description, flags=re.IGNORECASE)
-    ]
-    if len(named) == 1:
-        return named[0]
-    if not named:
-        return "aws"
-    return None
 
 
 def design(
@@ -80,10 +62,11 @@ def design(
     system = Architect._select_system_prompt(description)
     try:
         provider = _normalize_provider(provider)
+        validate_design_pricing(pricing_tier, workload_profile)
     except ValueError as e:
         emit_error(ctx, e)
     if provider is None and system == DESIGN_SYSTEM:
-        provider = _designer_default_provider(description)
+        provider = design_provider_default(description)
     if region is None and provider is not None:
         region = _default_region(provider)
     constraints = Constraints(
@@ -104,26 +87,30 @@ def design(
         template = _match_template_for_design(description, provider) if system == DESIGN_SYSTEM else None
         if template is not None and template[1] >= TEMPLATE_MIN_CONFIDENCE:
             emit_dry_run(ctx, {**details, "template": template[0]["name"], "stages": []})
-        if configured_provider() == "openai":
-            from cloudwright.llm.openai import FAST_MODEL, GENERATE_MODEL
-        else:
-            from cloudwright.llm.anthropic import FAST_MODEL, GENERATE_MODEL
+        model = projection_model = None
+        model_provider = configured_provider()
+        if model_provider == "openai":
+            from cloudwright.llm import openai
+
+            model, projection_model = openai.GENERATE_MODEL, openai.FAST_MODEL
+        elif model_provider == "anthropic":
+            from cloudwright.llm import anthropic
+
+            model, projection_model = anthropic.GENERATE_MODEL, anthropic.FAST_MODEL
 
         two_stage = system == DESIGN_SYSTEM
         prompt = (DESIGN_REASONING_SYSTEM if two_stage else system) + _build_constraint_prompt(
             constraints, provider=provider, include_locations=False
         )
         max_tokens = 4000 if two_stage else 10000
-        stages = [
-            {"name": "reasoning" if two_stage else "generation", "model": GENERATE_MODEL, "max_tokens": max_tokens}
-        ]
+        stages = [{"name": "reasoning" if two_stage else "generation", "model": model, "max_tokens": max_tokens}]
         if two_stage:
-            stages.append({"name": "projection", "model": FAST_MODEL, "max_tokens": 10000})
+            stages.append({"name": "projection", "model": projection_model, "max_tokens": 10000})
         emit_dry_run(
             ctx,
             {
                 **details,
-                "model": GENERATE_MODEL,
+                "model": model,
                 "estimated_tokens": len(prompt + details["user_prompt_preview"]) // 4,
                 "max_tokens": max_tokens,
                 "system_prompt_preview": prompt[:200],

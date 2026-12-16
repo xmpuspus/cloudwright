@@ -179,6 +179,30 @@ def test_dry_run_reports_the_configured_openai_model(monkeypatch):
     ]
 
 
+def test_dry_run_without_model_configuration_leaves_the_model_unknown(monkeypatch):
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    for key in ("CLOUDWRIGHT_LLM_PROVIDER", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr("cloudwright_cli.commands.design._match_template_for_design", lambda *_: None)
+    result = CliRunner().invoke(app, ["--json", "--dry-run", "design", "AWS web app"])
+    assert result.exit_code == 0, result.output
+    dry_run = json.loads(result.stdout)["data"]["dry_run"]
+    assert dry_run["model"] is None and all(stage["model"] is None for stage in dry_run["stages"])
+
+
+@pytest.mark.parametrize("option", ["--pricing-tier", "--workload-profile"])
+def test_dry_run_rejects_pricing_selectors_that_execution_rejects(option):
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    for switches in (["--json"], ["--json", "--dry-run"]):
+        result = CliRunner().invoke(app, [*switches, "design", "AWS web app", option, "unsupported"])
+        assert result.exit_code != 0, result.output
+        assert "Unsupported" in result.stdout and "unsupported" in result.stdout
+
+
 def test_compare_exposes_priced_subtotals_without_a_model(tmp_path):
     file = FIXTURES / "head-saved.yaml"
     args = ("compare", file, "--providers", "gcp")
@@ -187,7 +211,9 @@ def test_compare_exposes_priced_subtotals_without_a_model(tmp_path):
     for provider in ("aws", "gcp"):
         row = data["providers"][provider]
         assert row["monthly_total"] is None and row["priced_subtotal"] > 0
-    assert "Priced Subtotal" in _run(tmp_path, *args)
+    human = " ".join(_run(tmp_path, *args).split())
+    assert "Priced Subtotal" in human
+    assert "Unknown" in human and "$715.75" in human
 
 
 @pytest.mark.parametrize("missing_sku", [False, True])
@@ -235,3 +261,43 @@ def test_design_dry_run_discloses_requirements_and_pricing_inputs(tmp_path):
     assert request["constraints"]["regions"] == ["us-central1"]
     assert request["pricing_tier"] == "reserved_1yr"
     assert request["workload_profile"] == "large"
+
+
+def test_multicloud_cost_uses_the_requested_tier_for_the_alternative_column(tmp_path):
+    spec = ArchSpec.from_file(FIXTURES / "base.yaml")
+    web = next(component for component in spec.components if component.id == "web")
+    web.config = {"instance_type": "t3.medium"}
+    spec.components = [web]
+    spec.connections = []
+    filename = tmp_path / "compare.yaml"
+    filename.write_text(spec.to_yaml())
+
+    engine = CostEngine()
+    [selected] = engine.compare_providers(
+        spec, ["gcp"], pricing_tier="reserved_1yr", workload_profile="large", require_known=True
+    )
+    [default] = engine.compare_providers(spec, ["gcp"])
+    assert selected.monthly_total is not None
+    assert selected.monthly_total != default.monthly_total
+    result = _run(
+        tmp_path, "cost", filename, "--compare", "gcp", "--pricing-tier", "reserved_1yr", "--workload-profile", "large"
+    )
+    total = next(line for line in result.splitlines() if "TOTAL" in line)
+    assert f"${selected.monthly_total:,.2f}" in total
+
+
+def test_human_dry_run_discloses_its_model_projection_and_offline_template(monkeypatch):
+    from cloudwright.llm.openai import FAST_MODEL
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    runner = CliRunner()
+    template = runner.invoke(app, ["--dry-run", "design", "AWS three-tier 3-tier web app with RDS and ALB"])
+    assert template.exit_code == 0, template.output
+    assert "Template:" in template.output
+
+    monkeypatch.setenv("CLOUDWRIGHT_LLM_PROVIDER", "openai")
+    monkeypatch.setattr("cloudwright_cli.commands.design._match_template_for_design", lambda *_: None)
+    generated = runner.invoke(app, ["--dry-run", "design", "AWS web app"])
+    assert generated.exit_code == 0, generated.output
+    assert f"Projection: {FAST_MODEL}" in generated.output

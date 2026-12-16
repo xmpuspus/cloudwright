@@ -420,6 +420,7 @@ def _slim_for_modify(spec: ArchSpec) -> str:
         cfg = comp.get("config", {})
         keep_keys = {
             "instance_type",
+            "machine_type",
             "instance_class",
             "node_type",
             "storage_gb",

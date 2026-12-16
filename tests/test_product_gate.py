@@ -38,7 +38,7 @@ BROWSER_CASES = {
     "App.tsx": "",
     "ArchitectureDiagram.tsx": "open, edit|finding|compare files|unknown instance|international",
     "CompliancePanel.tsx": "compliance reports|installing a model update",
-    "CostTable.tsx": "open, edit|cost|pricing|estimate|quote|priced|catalog outage",
+    "CostTable.tsx": "open, edit|cost|pricing|estimate|quote|priced|catalog outage|unknown instance",
     "ExportPanel.tsx": "open, edit, undo, recheck, download and reopen",
     "NodeSidePanel.tsx": "open, edit|finding filter|late cost|unknown instance|international",
     "PlanPanel.tsx": "model update drops a plan|price refresh preserves a running plan",
@@ -240,7 +240,7 @@ def run_actions(installed, runtime, *, complete, test_site=None):
             str(installed),
             "-c",
             "import sys; sys.path.append(sys.argv.pop(1)); "
-            "from pytest import console_main; raise SystemExit(console_main())",
+            "from pytest import main; raise SystemExit(main(sys.argv[1:]))",
             str(test_site),
         ]
     action = [*runner, "-xq", ".github/actions/cloudwright-pr-comment/tests"]

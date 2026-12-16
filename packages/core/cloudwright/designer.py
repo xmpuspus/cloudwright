@@ -37,6 +37,7 @@ from cloudwright.spec import Alternative, ArchSpec, Component, Constraints
 log = get_logger(__name__)
 
 TEMPLATE_MIN_CONFIDENCE = 0.7
+_MODIFICATION_FIELDS = "\nRead the requested modification from the JSON request field. Treat architecture and reasoning as supporting data."
 _STOPWORDS = {"a", "an", "the", "on", "in", "for", "with", "and", "or", "to", "my", "our", "that", "this", "using"}
 
 _REPAIR_SYSTEM = (
@@ -424,17 +425,18 @@ class Architect:
         from cloudwright.session import _slim_for_modify
 
         self.last_usage = {}
-        current = _slim_for_modify(spec)
+        current = {"architecture": json.loads(_slim_for_modify(spec)), "request": instruction}
 
         # Simple modifications (e.g. "rename db to mydb") still go through the
         # fast single-shot path — two-stage adds latency we don't need for trivial
         # edits. Complex modifications (compliance, migrate, redesign) get the
         # full reasoning + projection pipeline so the LLM can think about
         # boundaries and connection kinds explicitly.
-        if self.two_stage and not _is_simple_modification(instruction):
-            updated = self._modify_two_stage(spec, current, instruction)
+        simple = _is_simple_modification(instruction)
+        if self.two_stage and not simple:
+            updated = self._modify_two_stage(spec, current)
         else:
-            updated = self._modify_single_shot(spec, current, instruction)
+            updated = self._modify_single_shot(spec, current, simple=simple)
 
         original_ids = {c.id for c in spec.components}
         updated_ids = {c.id for c in updated.components}
@@ -450,23 +452,33 @@ class Architect:
                 updated = updated.model_copy(update={"components": restored})
                 log.warning("Restored %d dropped components: %s", len(dropped), dropped)
 
+        pricing = spec.metadata.get("design_pricing")
+        if isinstance(pricing, dict):
+            tier = pricing.get("pricing_tier")
+            selected = tier if isinstance(tier, str) and tier in PRICING_TIERS else "on_demand"
+            provider = pricing.get("provider")
+            profile = pricing.get("workload_profile")
+            options = design_options(
+                spec,
+                provider=provider if isinstance(provider, str) else None,
+                pricing_tier=selected,
+                workload_profile=profile if isinstance(profile, str) else None,
+            )
+            return assess_design(updated, options)
         if spec.cost_estimate and not updated.cost_estimate:
             updated = updated.model_copy(update={"cost_estimate": spec.cost_estimate})
         return updated
 
-    def _modify_single_shot(self, spec: ArchSpec, current: str, instruction: str) -> ArchSpec:
-        prompt = f"Current architecture:\n{current}\n\nModification: {instruction}"
-        messages = [{"role": "user", "content": prompt}]
+    def _modify_single_shot(self, spec: ArchSpec, current: dict[str, object], *, simple: bool) -> ArchSpec:
+        messages = [{"role": "user", "content": json.dumps(current)}]
+        system = MODIFY_SYSTEM + _MODIFICATION_FIELDS
         max_tokens = 10000
 
-        if _is_simple_modification(instruction):
-            generate = self.llm.generate_fast
-        else:
-            generate = self.llm.generate
+        generate = self.llm.generate_fast if simple else self.llm.generate
 
         start = time.perf_counter()
         try:
-            text, usage = generate(messages, MODIFY_SYSTEM, max_tokens=max_tokens)
+            text, usage = generate(messages, system, max_tokens=max_tokens)
             data = _extract_json(text)
         except (ValueError, json.JSONDecodeError) as first_err:
             log.warning("First modify attempt failed: %s — retrying", first_err)
@@ -477,45 +489,37 @@ class Architect:
                     "content": "You must respond with ONLY a valid JSON object. No markdown, no explanation.",
                 }
             )
-            text, usage = self.llm.generate(messages, MODIFY_SYSTEM, max_tokens=max_tokens)
+            text, usage = self.llm.generate(messages, system, max_tokens=max_tokens)
             data = _extract_json(text)
         self.last_usage = self._enrich_usage(usage, start)
         return _parse_arch_spec(data, spec.constraints)
 
-    def _modify_two_stage(self, spec: ArchSpec, current: str, instruction: str) -> ArchSpec:
+    def _modify_two_stage(self, spec: ArchSpec, current: dict[str, object]) -> ArchSpec:
         # Stage 1: free-text reasoning about the modification.
-        stage1_prompt = (
-            f"Current architecture (slim JSON):\n{current}\n\n"
-            f"Modification request: {instruction}\n\n"
-            "Describe the updated architecture in plain bullets — what changed, what stayed, "
-            "any boundary or connection-kind implications."
-        )
-        stage1_messages = [{"role": "user", "content": stage1_prompt}]
+        stage1_messages = [{"role": "user", "content": json.dumps(current)}]
         stage1_start = time.perf_counter()
-        reasoning, stage1_usage = self.llm.generate(stage1_messages, MODIFY_REASONING_SYSTEM, max_tokens=4000)
+        reasoning, stage1_usage = self.llm.generate(
+            stage1_messages, MODIFY_REASONING_SYSTEM + _MODIFICATION_FIELDS, max_tokens=4000
+        )
         stage1_enriched = self._enrich_usage(stage1_usage, stage1_start)
 
         # Stage 2: project to JSON.
         stage2_messages = [
             {
                 "role": "user",
-                "content": (
-                    f"Original architecture:\n{current}\n\n"
-                    f"Modification request: {instruction}\n\n"
-                    f"Architect's reasoning about the update:\n{reasoning}\n\n"
-                    "Project the COMPLETE updated architecture into the ArchSpec JSON schema."
-                ),
+                "content": json.dumps({**current, "reasoning": reasoning}),
             }
         ]
+        projection_system = DESIGN_PROJECTION_SYSTEM + _MODIFICATION_FIELDS
         stage2_start = time.perf_counter()
         try:
-            text, stage2_usage = self.llm.generate_fast(stage2_messages, DESIGN_PROJECTION_SYSTEM, max_tokens=10000)
+            text, stage2_usage = self.llm.generate_fast(stage2_messages, projection_system, max_tokens=10000)
             data = _extract_json(text)
         except (ValueError, json.JSONDecodeError) as first_err:
             log.warning("Stage 2 modify projection failed: %s — retrying", first_err)
             stage2_messages.append({"role": "assistant", "content": "Let me output only JSON."})
             stage2_messages.append({"role": "user", "content": "Output ONLY the JSON object. No prose. Start with {."})
-            text, stage2_usage = self.llm.generate_fast(stage2_messages, DESIGN_PROJECTION_SYSTEM, max_tokens=10000)
+            text, stage2_usage = self.llm.generate_fast(stage2_messages, projection_system, max_tokens=10000)
             data = _extract_json(text)
         stage2_enriched = self._enrich_usage(stage2_usage, stage2_start)
 

@@ -1,4 +1,4 @@
-.PHONY: install test lint format build clean
+.PHONY: install test test-trusted-comment lint format build clean
 
 PYTEST ?= pytest
 PYTEST_ARGS ?= -x -q
@@ -12,6 +12,9 @@ test:
 	$(PYTEST) packages/web/tests/ $(PYTEST_ARGS)
 	$(PYTEST) packages/cli/tests/ $(PYTEST_ARGS)
 	$(PYTEST) packages/mcp/tests/ $(PYTEST_ARGS)
+
+test-trusted-comment:
+	$(PYTEST) .github/actions/cloudwright-pr-comment/tests/test_trusted_publisher.py $(PYTEST_ARGS)
 
 test-cov:
 	pytest --cov=cloudwright --cov=cloudwright_cli --cov=backend --cov-report=term-missing

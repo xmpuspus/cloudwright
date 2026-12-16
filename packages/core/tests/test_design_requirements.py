@@ -119,6 +119,26 @@ def test_csv_import_feature_keeps_the_offline_template():
     assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
 
 
+def test_modify_reprices_with_the_original_design_settings():
+    from cloudwright.cost import CostEngine
+    from cloudwright.spec import CostEstimate
+
+    original = ArchSpec.from_file(FIXTURES / "head-saved.yaml")
+    original.metadata["design_pricing"] = {
+        "pricing_tier": "reserved_1yr",
+        "workload_profile": "large",
+        "provider": "aws",
+    }
+    original.cost_estimate = CostEstimate(monthly_total=1)
+    proposal = original.model_copy(update={"name": "Updated", "metadata": {}})
+    llm = ModelDouble(repaired=proposal.to_json())
+    changed = Architect(llm=llm, repair=False).modify(original, "Rename the architecture to Updated")
+    expected = CostEngine().estimate(changed, pricing_tier="reserved_1yr", workload_profile="large", require_known=True)
+    assert changed.name == "Updated"
+    assert changed.cost_estimate.monthly_total == expected.monthly_total != 1
+    assert changed.metadata["design_pricing"] == original.metadata["design_pricing"]
+
+
 @pytest.mark.parametrize("two_stage", [False, True])
 def test_location_input_stays_in_the_user_messages(two_stage):
     raw = ArchSpec.from_file(FIXTURES / "base.yaml").to_json()

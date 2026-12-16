@@ -30,9 +30,18 @@ ASSOCIATIONS = {"MEMBER", "OWNER", "COLLABORATOR"}
 FIELDS = {"config.count", "config.multi_az", "config.backup", "config.encryption", "tier", "port"}
 DECISIONS = {"advisory", "satisfied", "violated", "missing-evidence"}
 DISPOSITIONS = {"existing", "introduced", "resolved", "worsened", "improved", "unknown"}
-PLAN_STATES = {"complete", "partial", "missing", "stale", "invalid", "unsupported"}
+PLAN_PREVIEW = {
+    "complete": "passed",
+    "partial": "partial",
+    "missing": "skipped",
+    "stale": "unavailable",
+    "invalid": "failed",
+    "unsupported": "unavailable",
+}
 CHECK_STATES = {"passed", "failed", "partial", "unavailable", "skipped"}
-CALM_STATES = CHECK_STATES | {"error"}
+CALM_STATES = {"passed", "failed", "unavailable", "skipped", "error"}
+CALM_SCHEMA_DIGEST = "75b94dadad753299bc4d81e8ba3f0051812ef7860d7ff06ab1381394517bc25a"
+CALM_VALIDATOR_VERSION = "1.75.0"
 PLAN_COUNT_FIELDS = ("create", "update", "delete", "replace", "read", "move")
 PRODUCER_VERSION = re.compile(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:[-+][a-zA-Z0-9.+-]{1,40})?")
 SHA256 = re.compile(r"[a-f0-9]{64}")
@@ -235,20 +244,27 @@ def _digest(value):
 
 
 def _plan_lines(plan, changed_count, head):
+    if plan is None:
+        return (
+            [f"- Terraform-related paths changed: {count(changed_count)}. Preview evidence unavailable."]
+            if changed_count
+            else []
+        )
     lines = []
     if changed_count:
         lines.append(f"- Terraform-related paths changed: {count(changed_count)}.")
-    if plan is None:
-        if lines:
-            lines.append("- Terraform plan evidence unavailable.")
-        return lines
     plan = dictionary(plan)
     status, preview = plan.get("status"), plan.get("preview_status")
-    require(status in PLAN_STATES and preview in CHECK_STATES, "Unexpected Terraform coverage state.")
-    lines.append(f"- Terraform plan coverage: `{status}`. Preview check: `{preview}`.")
+    require(
+        isinstance(status, str) and status in PLAN_PREVIEW and PLAN_PREVIEW[status] == preview,
+        "Inconsistent Terraform coverage and preview state.",
+    )
+    lines.append(f"- Candidate-reported Terraform plan coverage: `{status}`. Preview check: `{preview}`.")
+    lines.append("- Independent saved-plan verification unavailable.")
     if status == "missing":
         lines.append("- Terraform plan evidence unavailable.")
     version, source, digest = (plan.get(key) for key in ("producer_version", "source_revision", "digest"))
+    revision_status = plan.get("revision_status", "unverified")
     counts = plan.get("counts")
     if version is not None:
         require(
@@ -257,27 +273,52 @@ def _plan_lines(plan, changed_count, head):
         lines.append(f"- Terraform producer version: `{version}`.")
     if source is not None:
         require(isinstance(source, str) and GIT_OBJECT.fullmatch(source), "Unexpected Terraform source revision.")
-        lines.append(f"- Terraform plan source: `{source}`.")
+        if revision_status in ("matched", "mismatch"):
+            lines.append(f"- Terraform plan source: `{source}`.")
     if digest is not None:
         lines.append(f"- Terraform plan digest: `{_digest(digest)}`.")
-    if preview == "passed":
+    matched_head = source == head and digest is not None and revision_status == "matched"
+    sizes = plan.get("examined_resources"), plan.get("unsupported_actions")
+    if status in ("complete", "partial"):
+        examined, unsupported = map(count, sizes)
         require(
-            status == "complete"
-            and source == head
-            and digest is not None
-            and version is not None
-            and counts is not None
-            and plan.get("revision_status") == "matched"
-            and plan.get("producer") == "terraform",
-            "Passing preview evidence does not match the reviewed head.",
+            matched_head and version is not None and counts is not None and plan.get("producer") == "terraform",
+            "Terraform summary evidence does not match the reviewed head.",
         )
-    if counts is not None:
+        require(status != "complete" or unsupported == 0, "Complete Terraform coverage has unsupported actions.")
         counts = dictionary(counts)
-        counts_text = ", ".join(f"{count(counts.get(action))} {action}" for action in PLAN_COUNT_FIELDS)
-        lines.append(
-            f"- Examined resources: {count(plan.get('examined_resources'))}. Unsupported actions: {count(plan.get('unsupported_actions'))}."
-        )
+        require(counts.keys() == set(PLAN_COUNT_FIELDS), "Unexpected Terraform action counts.")
+        actions = {action: count(counts[action]) for action in PLAN_COUNT_FIELDS}
+        require(sum(actions.values()) + unsupported <= examined, "Terraform action counts exceed examined resources.")
+        counts_text = ", ".join(f"{value} {action}" for action, value in actions.items())
+        lines.append(f"- Examined resources: {examined}. Unsupported actions: {unsupported}.")
         lines.append(f"- Planned actions: {counts_text}.")
+    else:
+        require(
+            counts is None and all(size is None or count(size) == 0 for size in sizes),
+            "Terraform plan state cannot include action counts.",
+        )
+        if status == "stale":
+            require(
+                source is not None
+                and source != head
+                and digest is not None
+                and version is None
+                and revision_status == "mismatch",
+                "Inconsistent stale Terraform source or digest.",
+            )
+        elif status == "missing":
+            require(
+                source is None and digest is None and version is None and revision_status == "unverified",
+                "Missing Terraform evidence cannot include plan metadata.",
+            )
+        elif status == "unsupported":
+            require(matched_head and version is None, "Unsupported Terraform evidence must match the reviewed head.")
+        elif status == "invalid":
+            require(
+                matched_head or (revision_status == "unverified" and digest is None and version is None),
+                "Inconsistent invalid Terraform source or digest.",
+            )
     return lines
 
 
@@ -287,26 +328,70 @@ def _calm_lines(report):
         return []
     calm = dictionary(evidence)
     schema, pattern = calm.get("schema"), calm.get("pattern")
-    require(schema in CALM_STATES and pattern in CALM_STATES, "Unexpected CALM check state.")
-    if pattern == "passed":
+    require(
+        all(isinstance(state, str) and state in CALM_STATES for state in (schema, pattern)),
+        "Unexpected CALM check state.",
+    )
+    if pattern in ("passed", "failed"):
         require(
             schema == "passed"
             and all(calm.get(key) is not None for key in ("schema_digest", "pattern_digest", "validator_version")),
-            "Passing CALM pattern evidence is missing its pinned provenance.",
+            "CALM pattern verdict lacks its schema result or provenance.",
         )
-    lines = [f"- CALM schema: `{schema}`. Approved CALM pattern: `{pattern}`."]
+    validator_version = calm.get("validator_version")
+    if schema == "passed" or validator_version is not None:
+        require(
+            validator_version == CALM_VALIDATOR_VERSION
+            and (schema != "passed" or calm.get("schema_digest") == CALM_SCHEMA_DIGEST),
+            "CALM schema digest or validator version does not match the release pin.",
+        )
+    lines = [f"- Candidate-reported CALM schema: `{schema}`. Pattern result: `{pattern}`."]
+    if pattern in ("passed", "failed"):
+        lines.append("- Independent approval of the CALM pattern unavailable.")
     for key, label in (("schema_digest", "CALM schema digest"), ("pattern_digest", "CALM pattern digest")):
         if calm.get(key) is not None:
             lines.append(f"- {label}: `{_digest(calm[key])}`.")
-    if calm.get("validator_version") is not None:
-        lines.append(f"- CALM validator version: `{identifier(calm['validator_version'])}`.")
+    if validator_version is not None:
+        lines.append(f"- CALM validator version: `{validator_version}`.")
+    relationships = set()
     for diagnostic in list_of(calm.get("diagnostics"), 8):
         row = dictionary(diagnostic)
         relationship = identifier(row.get("relationship"))
+        require(relationship not in relationships, "Duplicate CALM relationship diagnostic.")
+        relationships.add(relationship)
         expected, actual = (list_of(row.get(side), 2) for side in ("expected", "actual"))
         require(len(expected) == len(actual) == 2, "Unexpected CALM relationship endpoints.")
+        require(pattern == "failed" and expected != actual, "CALM endpoint mismatch contradicts the pattern result.")
         expected_route, actual_route = (" → ".join(map(identifier, endpoints)) for endpoints in (expected, actual))
         lines.append(f"- `{relationship}` expects `{expected_route}`. Actual `{actual_route}`.")
+    return lines
+
+
+def pricing_coverage(label, estimate, currency):
+    lines = []
+    subtotal = estimate.get("priced_subtotal")
+    if subtotal is not None:
+        lines.append(f"- {label} priced subtotal: {price(subtotal, currency)}.")
+    priced, reported = estimate.get("priced_rows"), estimate.get("reported_rows")
+    if priced is not None or reported is not None:
+        priced = count(priced) if priced is not None else None
+        reported = count(reported) if reported is not None else None
+        require(priced is None or reported is None or priced <= reported, "Priced rows exceed reported rows.")
+        priced_label = "unknown" if priced is None else priced
+        reported_label = "unknown" if reported is None else reported
+        lines.append(f"- {label} priced rows: {priced_label}/{reported_label}.")
+    unpriced = estimate.get("unpriced_count")
+    if unpriced is not None:
+        lines.append(f"- {label} unpriced components: {count(unpriced)}.")
+    omitted = estimate.get("omitted_transfers")
+    if omitted is not None:
+        connections = count(omitted)
+        unit = "connection" if connections == 1 else "connections"
+        lines.append(f"- {label} omitted transfer estimates for {connections} {unit}.")
+    confidence = estimate.get("confidence")
+    if confidence is not None:
+        require(confidence in ("high", "low"), "Unexpected pricing confidence.")
+        lines.append(f"- {label} pricing confidence: `{confidence}`.")
     return lines
 
 
@@ -328,7 +413,8 @@ def render(report, repository, run_id, pair):
             "Unexpected architecture spec path.",
         )
         lines.append(f"- Architecture spec: `{spec_path}`")
-    lines.extend(_plan_lines(report.get("terraform_plan"), report.get("terraform_changes"), head))
+    plan, calm = report.get("terraform_plan"), report.get("calm")
+    lines.extend(_plan_lines(plan, report.get("terraform_changes"), head))
     lines.extend(_calm_lines(report))
     result = report.get("review")
     if result is None:
@@ -337,8 +423,10 @@ def render(report, repository, run_id, pair):
         result = dictionary(result)
         cost = dictionary(result.get("cost"))
         currency = cost.get("currency")
-        base_total = dictionary(cost.get("base")).get("monthly_total")
-        head_total = dictionary(cost.get("head")).get("monthly_total")
+        base_expense = dictionary(cost.get("base"))
+        head_expense = dictionary(cost.get("head"))
+        base_total = base_expense.get("monthly_total")
+        head_total = head_expense.get("monthly_total")
         delta_total = cost.get("delta_monthly")
         baseline = price(base_total, currency)
         proposal = price(head_total, currency)
@@ -349,6 +437,9 @@ def render(report, repository, run_id, pair):
                 "Published price change does not match the paired estimates.",
             )
         lines.extend(("", "### Monthly estimates", "", f"{baseline} → {proposal} (change {delta})"))
+        coverage = pricing_coverage("Base", base_expense, currency) + pricing_coverage("Head", head_expense, currency)
+        if coverage:
+            lines.extend(("", *coverage))
         lines.extend(("", f"### Architecture changes ({count(result.get('change_count'))})", ""))
         for row in list_of(result.get("changes"), 30):
             row = dictionary(row)
@@ -376,15 +467,21 @@ def render(report, repository, run_id, pair):
                 lines.append(f"- `{identifier(finding['code'])}`, {severity}, {position}")
         decision = result.get("decision")
         require(decision in DECISIONS, "Unexpected architecture policy verdict.")
-        lines.append(f"- Policy verdict: `{decision}`")
+        checks = []
+        candidate_verdict = plan is not None or calm is not None
         for check in list_of(result.get("checks"), 25):
             check = dictionary(check)
-            check_status = check.get("status")
-            require(
-                check_status in ("passed", "failed", "partial", "unavailable", "skipped"),
-                "Unexpected review check status.",
-            )
-            lines.append(f"- `{identifier(check.get('name'))}`: `{check_status}`")
+            name, check_status = identifier(check.get("name")), check.get("status")
+            legacy = (name == "preview" and plan is None) or (name == "pattern" and calm is None)
+            if name not in ("comparison", "pricing", "findings", "compliance") and not legacy:
+                continue
+            require(isinstance(check_status, str) and check_status in CHECK_STATES, "Unexpected review check status.")
+            if legacy and check_status == "passed":
+                candidate_verdict = True
+                continue
+            checks.append(f"- `{name}`: `{check_status}`")
+        verdict_label = "Candidate policy verdict" if candidate_verdict else "Policy verdict"
+        lines.extend((f"- {verdict_label}: `{decision}`", *checks))
     label = ("completed", "required check failed", "execution failed")[outcome]
     lines.extend(
         (

@@ -4,6 +4,10 @@ inputs:
   spec-file:
     description: Repository-relative ArchSpec path
     required: true
+  discover-spec:
+    description: Prefer a changed architecture path on pull requests and use spec-file as a fallback
+    required: false
+    default: 'false'
   old-spec-file:
     description: Optional local baseline spec on non-PR runs
     required: false
@@ -134,6 +138,7 @@ runs:
               github.actor != 'dependabot[bot]' &&
               contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association) }}
         CW_SPEC: ${{ inputs.spec-file }}
+        CW_DISCOVER_SPEC: ${{ inputs.discover-spec }}
         CW_OLD_SPEC: ${{ inputs.old-spec-file }}
         CW_CHECKS: ${{ inputs.checks }}
         CW_POLICY_FILE: ${{ inputs.policy-file }}

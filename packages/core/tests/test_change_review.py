@@ -6,13 +6,42 @@ from pathlib import Path
 
 import pytest
 from cloudwright.critique import CritiqueFinding
-from cloudwright.spec import ArchSpec, Component, Connection
+from cloudwright.spec import ArchSpec, Component, Connection, Constraints
 
 FIXTURES = Path(__file__).parents[3] / "examples" / "change-review"
 
 
 def spec(name):
     return ArchSpec.from_file(FIXTURES / f"{name}.yaml")
+
+
+def test_both_revisions_use_the_heads_workload_when_no_override_is_supplied():
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+    from cloudwright.cost import CostEngine
+
+    base, head = spec("base"), spec("head-saved")
+    base.metadata["workload_profile"] = "small"
+    head.metadata["workload_profile"] = "large"
+    report = review_change(base, head)
+    assert report.cost.base.monthly_total == CostEngine().estimate(base, workload_profile="large").monthly_total
+    assert report.cost.head.monthly_total == CostEngine().estimate(head, workload_profile="large").monthly_total
+    overridden = review_change(base, head, ChangeReviewOptions(workload_profile="small"))
+    assert overridden.cost.head.monthly_total == CostEngine().estimate(head, workload_profile="small").monthly_total
+
+
+@pytest.mark.parametrize("selection", [[], ["hipaa"]])
+def test_required_review_always_assesses_the_declared_baseline_framework(selection):
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+
+    base = spec("with-controls")
+    base.constraints = Constraints(compliance=["soc2"])
+    options = ChangeReviewOptions(compliance=selection, requirements=["no-introduced-blockers"])
+    report = review_change(base, spec("with-logging"), options)
+    assert report.decision == "violated"
+    assert any(
+        row.disposition == "introduced" and row.after and row.after.code == "SOC 2:access_controls"
+        for row in report.findings
+    )
 
 
 @pytest.mark.parametrize("head_name", ["head-saved", "head-fresh"])
@@ -247,6 +276,37 @@ def test_dropping_transfer_measurement_does_not_look_like_savings():
     assert next(check for check in report.checks if check.name == "pricing").status == "partial"
     head = base.model_copy(update={"connections": list(reversed(base.connections))})
     assert review_change(base, head).cost.delta_monthly == 0
+
+
+def test_omitted_transfer_cannot_cancel_a_rate_change(monkeypatch):
+    from cloudwright.change_review import review_change
+    from cloudwright.cost import CostEngine
+    from cloudwright.spec import CostEstimate
+
+    base = spec("base")
+    head = base.model_copy(deep=True)
+    source = next(component for component in head.components if component.id == head.connections[0].source)
+    assert source.service == "cloudfront"
+    source.service = "ec2"
+
+    def estimate(*args, **kwargs):
+        return CostEstimate(monthly_total=500, omitted_transfer_connections=[0])
+
+    monkeypatch.setattr(CostEngine, "estimate", estimate)
+    report = review_change(base, head)
+    assert report.cost.base.monthly_total == report.cost.head.monthly_total == 500
+    assert report.cost.delta_monthly is None
+
+
+def test_review_keeps_architecture_changes_when_pricing_overflows(monkeypatch):
+    from cloudwright.change_review import review_change
+    from cloudwright.cost import CostEngine
+    from cloudwright.spec import CostEstimate
+
+    monkeypatch.setattr(CostEngine, "estimate", lambda *args, **kwargs: CostEstimate(monthly_total=float("inf")))
+    report = review_change(spec("base"), spec("head-saved"))
+    assert report.cost.head.status == "failed"
+    assert report.cost.head.monthly_total is None and report.changes
 
 
 def test_yaml_native_deployment_metadata_compares_with_json_equivalent():

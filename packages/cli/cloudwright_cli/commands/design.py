@@ -7,8 +7,16 @@ from typing import Annotated
 import typer
 from cloudwright import Architect, Constraints
 from cloudwright.ascii_diagram import render_ascii, render_next_steps
-from cloudwright.designer import _build_constraint_prompt, _default_region, _normalize_provider
-from cloudwright.prompts import DESIGN_SYSTEM
+from cloudwright.designer import (
+    TEMPLATE_MIN_CONFIDENCE,
+    _build_constraint_prompt,
+    _default_region,
+    _design_input,
+    _match_template_for_design,
+    _normalize_provider,
+)
+from cloudwright.llm import configured_provider
+from cloudwright.prompts import DESIGN_REASONING_SYSTEM, DESIGN_SYSTEM
 from cloudwright.validator import Validator
 from rich.console import Console
 from rich.panel import Panel
@@ -87,20 +95,39 @@ def design(
 
     # Dry-run: show what the LLM call would look like
     if ctx.obj and ctx.obj.get("dry_run"):
-        from cloudwright.llm.anthropic import GENERATE_MODEL
+        details = {
+            "constraints": constraints.model_dump(exclude_none=True),
+            "pricing_tier": pricing_tier,
+            "workload_profile": workload_profile,
+            "user_prompt_preview": _design_input(description, constraints),
+        }
+        template = _match_template_for_design(description, provider) if system == DESIGN_SYSTEM else None
+        if template is not None and template[1] >= TEMPLATE_MIN_CONFIDENCE:
+            emit_dry_run(ctx, {**details, "template": template[0]["name"], "stages": []})
+        if configured_provider() == "openai":
+            from cloudwright.llm.openai import FAST_MODEL, GENERATE_MODEL
+        else:
+            from cloudwright.llm.anthropic import FAST_MODEL, GENERATE_MODEL
 
-        system += _build_constraint_prompt(constraints, provider=provider)
+        two_stage = system == DESIGN_SYSTEM
+        prompt = (DESIGN_REASONING_SYSTEM if two_stage else system) + _build_constraint_prompt(
+            constraints, provider=provider, include_locations=False
+        )
+        max_tokens = 4000 if two_stage else 10000
+        stages = [
+            {"name": "reasoning" if two_stage else "generation", "model": GENERATE_MODEL, "max_tokens": max_tokens}
+        ]
+        if two_stage:
+            stages.append({"name": "projection", "model": FAST_MODEL, "max_tokens": 10000})
         emit_dry_run(
             ctx,
             {
+                **details,
                 "model": GENERATE_MODEL,
-                "estimated_tokens": len(system + description) // 4,
-                "max_tokens": 10000,
-                "system_prompt_preview": system[:200],
-                "user_prompt_preview": description,
-                "constraints": constraints.model_dump(exclude_none=True),
-                "pricing_tier": pricing_tier,
-                "workload_profile": workload_profile,
+                "estimated_tokens": len(prompt + details["user_prompt_preview"]) // 4,
+                "max_tokens": max_tokens,
+                "system_prompt_preview": prompt[:200],
+                "stages": stages,
             },
         )
 
@@ -181,7 +208,8 @@ def _print_cost_table(spec) -> None:
         console.print("Current cost estimate unavailable.")
         return
 
-    table = Table(title="Cost Estimate", show_footer=True)
+    partial = estimate.unpriced_components or estimate.omitted_transfer_connections
+    table = Table(title="Cost Estimate (priced subtotal)" if partial else "Cost Estimate", show_footer=True)
     table.add_column("Component", style="cyan")
     table.add_column("Service")
     table.add_column("Monthly", justify="right", footer=f"${estimate.monthly_total:,.2f}")

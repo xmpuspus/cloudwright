@@ -299,8 +299,12 @@ else:
         comment = next(entry for entry in state["comments"] if entry["id"] == 12)
         comment.update(payload)
     state["writes"].append(method)
-    if state.get("advance_during_write"):
-        state[state["advance_during_write"]] = "0" * 40
+    written = dict(comment)
+    revision = state.pop("advance_during_write", None)
+    if revision:
+        state[revision] = "0" * 40
+        if state.get("current_comment_after_advance"):
+            comment["body"] = state["current_comment_after_advance"]
     path.write_text(json.dumps(state))
-    print(json.dumps({**comment, "body": "Different response body"} if state.get("wrong_write_body") else comment))
+    print(json.dumps({**written, "body": "Different response body"} if state.get("wrong_write_body") else written))
 """

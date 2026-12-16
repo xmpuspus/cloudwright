@@ -33,11 +33,36 @@ def test_policy_change_is_reported_and_base_rules_are_used(tmp_path):
     flow.put("policy.yaml", f"rules: [{{name: {CANARY}, severity: deny, check: max_components, value: 0}}]\n")
     head = flow.commit("Change policy in the proposal")
     outputs, report, markdown = flow.collect(
-        "cloudwright", CW_HEAD_SHA=head, CW_BASE_SHA=base, CW_CHECKS="policy", CW_POLICY_FILE="policy.yaml"
+        "cloudwright",
+        CW_HEAD_SHA=head,
+        CW_BASE_SHA=base,
+        CW_CHECKS="policy",
+        CW_POLICY_FILE="policy.yaml",
+        CW_FAIL_ON="error",
     )
-    assert report["policy"] == {"source": "base", "changed": True}
+    assert report["policy"] == {"source": "base", "changed": True, "evaluated": True}
     assert "This PR changes the custom policy file" in markdown
+    assert "0 denied" in markdown and CANARY not in markdown
     assert flow.gate("cloudwright", outputs).returncode == 0
+
+
+def test_unreadable_review_does_not_claim_a_policy_evaluation(tmp_path):
+    flow = ActionHarness(tmp_path)
+    flow.pair()
+    flow.put("policy.yaml", "rules: []\n")
+    base = flow.commit("Approve baseline policy")
+    head = flow.commit("Review proposal")
+    outputs, report, markdown = flow.collect(
+        "cloudwright",
+        CW_HEAD_SHA=head,
+        CW_BASE_SHA=base,
+        CW_CHECKS="policy",
+        CW_POLICY_FILE="policy.yaml",
+        TEST_MODE="invalid_spec",
+    )
+    assert report["policy"] == {"source": "base", "changed": False}
+    assert "remains unevaluated" in markdown
+    assert flow.gate("cloudwright", outputs).returncode == 2
 
 
 def test_budget_check_prices_the_proposal_instead_of_using_its_saved_quote(tmp_path):

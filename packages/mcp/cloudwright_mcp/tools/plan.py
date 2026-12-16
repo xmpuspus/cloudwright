@@ -53,7 +53,8 @@ def register(mcp: FastMCP) -> None:
 
         Exports the spec to a throwaway temp directory and runs `terraform init
         -backend=false` and `validate` for Terraform targets. Validation needs no
-        provider credentials. Initialization can download dependencies.
+        provider credentials. Initialization can download providers. Terraform
+        module declarations require planning from a trusted local file.
 
         The result carries `initialization`, `validation`, and `preview` states
         with a status, reason, message, and elapsed seconds where applicable.
@@ -77,7 +78,7 @@ def register(mcp: FastMCP) -> None:
             return {"error": f"Invalid spec: {exc}"}
 
         try:
-            result = run_plan_fn(spec, target=target, run_plan=run_plan, timeout=timeout)
+            result = run_plan_fn(spec, target=target, run_plan=run_plan, timeout=timeout, allow_terraform_modules=False)
         except ValueError as exc:
             return {"error": str(exc)}
 

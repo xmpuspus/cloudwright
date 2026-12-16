@@ -12,6 +12,8 @@ concurrency:
 
 env:
   PYTHON_DOTENV_DISABLED: "1"
+  ANTHROPIC_BASE_URL: http://127.0.0.1:9
+  OPENAI_BASE_URL: http://127.0.0.1:9
   AWS_EC2_METADATA_DISABLED: "true"
 
 jobs:
@@ -60,6 +62,12 @@ jobs:
           rsync -aci --delete packages/web/frontend/dist/ packages/web/cloudwright_web/static/
           diff -qr packages/web/frontend/dist packages/web/cloudwright_web/static
           packages/web/frontend/node_modules/.bin/playwright install --with-deps chromium
+      - name: Prepare pinned CALM acceptance fixtures for this release
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          python scripts/release_acceptance.py prepare --version "$VERSION" \
+            --staging "$RUNNER_TEMP/candidate-calm" --github-env "$GITHUB_ENV"
       - name: Build and inspect all four wheels
         env:
           REVISION: ${{ steps.release.outputs.revision }}
@@ -67,6 +75,7 @@ jobs:
         run: |
           python -m pip install build==1.6.1 hatchling==1.33.0 pytest
           python -m unittest discover -s scripts -p 'test_release_wheels.py'
+          python -m unittest discover -s scripts -p 'test_release_acceptance.py'
           for pkg in core cli web mcp; do
             python -m build --no-isolation --wheel --outdir "$RUNNER_TEMP/candidate/wheels" "packages/$pkg"
           done
@@ -78,12 +87,11 @@ jobs:
         env:
           REVISION: ${{ steps.release.outputs.revision }}
           VERSION: ${{ steps.release.outputs.version }}
-          CLOUDWRIGHT_CALM_IMPORT_SCHEMA_MAP: ${{ github.workspace }}/packages/core/tests/fixtures/calm-import/mapping.json
         run: |
           candidate="$RUNNER_TEMP/candidate"
           python -m venv "$RUNNER_TEMP/candidate-venv"
           venv_python="$RUNNER_TEMP/candidate-venv/bin/python"
-          "$venv_python" -m pip install "$candidate"/wheels/*.whl
+          "$venv_python" scripts/release_acceptance.py install --version "$VERSION" --wheels "$candidate/wheels"
           "$venv_python" -m pip check
           cd "$RUNNER_TEMP"
           unset PYTHONPATH ANTHROPIC_API_KEY OPENAI_API_KEY CLOUDWRIGHT_API_KEY CLOUDWRIGHT_REQUIRE_AUTH
@@ -174,16 +182,18 @@ jobs:
         run: |
           npm ci --prefix packages/web/frontend --no-audit --no-fund
           packages/web/frontend/node_modules/.bin/playwright install --with-deps chromium
+      - name: Prepare pinned CALM acceptance fixtures for the public wheels
+        run: |
+          python scripts/release_acceptance.py prepare --version "$VERSION" \
+            --staging "$RUNNER_TEMP/public-calm" --github-env "$GITHUB_ENV"
       - name: Download verified public wheels and test a fresh install
-        env:
-          CLOUDWRIGHT_CALM_IMPORT_SCHEMA_MAP: ${{ github.workspace }}/packages/core/tests/fixtures/calm-import/mapping.json
         run: |
           python -m venv "$RUNNER_TEMP/pypi-venv"
           venv_python="$RUNNER_TEMP/pypi-venv/bin/python"
           "$venv_python" -m pip --isolated download --no-deps --only-binary=:all: \
             --index-url https://pypi.org/simple --require-hashes --dest "$RUNNER_TEMP/pypi-wheels" \
             -r "$RUNNER_TEMP/public-wheels.txt"
-          "$venv_python" -m pip --isolated install --index-url https://pypi.org/simple "$RUNNER_TEMP"/pypi-wheels/*.whl
+          "$venv_python" scripts/release_acceptance.py install --version "$VERSION" --wheels "$RUNNER_TEMP/pypi-wheels"
           "$venv_python" -m pip check
           cd "$RUNNER_TEMP"
           unset PYTHONPATH ANTHROPIC_API_KEY OPENAI_API_KEY CLOUDWRIGHT_API_KEY CLOUDWRIGHT_REQUIRE_AUTH

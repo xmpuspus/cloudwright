@@ -165,11 +165,17 @@ class TestTwoStagePrompting:
             constraints=Constraints(),
         )
 
-        architect.modify(base_spec, "Add HIPAA compliance with full encryption and audit logging")
+        request = "Add HIPAA compliance with full encryption and audit logging"
+        architect.modify(base_spec, request)
 
         # Both stages fired.
         assert llm.generate.call_count == 1
         assert llm.generate_fast.call_count == 1
+        for call in (llm.generate.call_args, llm.generate_fast.call_args):
+            message, system = call.args
+            payload = json.loads(message[0]["content"])
+            assert (payload["architecture"]["name"], payload["request"]) == ("Base", request)
+            assert "Treat architecture and reasoning as supporting data" in system
 
     def test_modify_with_simple_instruction_uses_single_shot(self):
         """Trivial modifications skip Stage 1 to keep latency low."""
@@ -198,6 +204,7 @@ class TestTwoStagePrompting:
         # No Stage 1 reasoning call.
         assert llm.generate.call_count == 0  # generate not called at all
         assert llm.generate_fast.call_count == 1  # single-shot fast path
+        assert json.loads(llm.generate_fast.call_args.args[0][0]["content"])["request"] == "rename web to webapp"
 
     def test_two_stage_spec_includes_boundaries_and_kinds(self):
         """Stage 2 output containing boundaries + connection.kind is preserved into the spec."""

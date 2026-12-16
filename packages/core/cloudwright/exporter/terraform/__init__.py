@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from cloudwright.deployment_regions import gcp_provider_region
 from cloudwright.exporter.terraform import aws, azure, databricks, gcp
 from cloudwright.exporter.terraform.common import _REQUIRED_PROVIDERS, _hcl_quote
 
@@ -109,7 +110,7 @@ def render(spec: "ArchSpec") -> str:
             parts.append(f'provider "aws" {{\n  region = {_hcl_quote(spec.region)}\n}}')
         elif p == "gcp":
             project = spec.metadata.get("gcp_project", "my-gcp-project")
-            region = spec.metadata.get("gcp_region", spec.region)
+            region = gcp_provider_region(spec)
             parts.append(
                 f'provider "google" {{\n  project = {_hcl_quote(project)}\n  region  = {_hcl_quote(region)}\n}}'
             )

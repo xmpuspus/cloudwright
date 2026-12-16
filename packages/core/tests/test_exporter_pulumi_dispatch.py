@@ -7,9 +7,12 @@ writes a Python Pulumi project.
 
 from __future__ import annotations
 
+import ast
+import json
 from pathlib import Path
 
 import pytest
+import yaml
 from cloudwright.exporter import FORMATS, export_spec
 from cloudwright.spec import ArchSpec, Component
 
@@ -138,3 +141,59 @@ def test_pulumi_python_multi_provider_renders_all_three(tmp_path: Path):
     assert "pulumi_aws" in out
     assert "pulumi_gcp" in out
     assert "pulumi_azure_native" in out
+
+
+@pytest.mark.parametrize("target", ["pulumi-python", "pulumi-ts", "terraform"])
+def test_unsupported_provider_is_written_as_one_comment(target):
+    spec = _demo_spec()
+    spec.components = [
+        Component(id="resource", service="bucket", provider="example\r\n(\u2028)", label="Demonstration")
+    ]
+    source = export_spec(spec, target)
+    matching = [line for line in source.splitlines() if "Unsupported provider" in line]
+    assert len(matching) == 1
+    assert "example ( )" in matching[0]
+    assert "component: resource" in matching[0]
+    if target == "pulumi-python":
+        ast.parse(source)
+
+
+@pytest.mark.parametrize(
+    ("target", "provider"),
+    [
+        (target, provider)
+        for target in ("pulumi-python", "pulumi-ts", "terraform")
+        for provider in ("aws", "gcp", "azure")
+    ]
+    + [("terraform", "databricks")],
+)
+def test_unsupported_service_and_label_are_comment_text(target, provider):
+    spec = _demo_spec()
+    spec.name = "Architecture\u2028(\u2029)"
+    spec.components = [
+        Component(id="resource", service="unsupported\n(\u2028)", provider=provider, label="Label\u2029(\n)")
+    ]
+    source = export_spec(spec, target)
+    lines = source.splitlines()
+    prefix = "//" if target == "pulumi-ts" else "#"
+    assert f"{prefix} Architecture: Architecture ( )" in lines
+    display = {"aws": "AWS", "gcp": "GCP", "azure": "Azure", "databricks": "Databricks"}[provider]
+    assert f"{prefix} Unsupported {display} service: unsupported ( )" in lines
+    assert f"{prefix} component: resource (Label ( ))" in lines
+    if target == "pulumi-python":
+        ast.parse(source)
+
+
+@pytest.mark.parametrize(("target", "runtime"), [("pulumi-python", "python"), ("pulumi-ts", "nodejs")])
+@pytest.mark.parametrize(("name", "slug"), [('Billing: "review"', "billing-review"), ("2026", "2026")])
+def test_pulumi_project_uses_a_project_slug_and_preserves_the_description(tmp_path, target, runtime, name, slug):
+    spec = _demo_spec()
+    spec.name = name
+    export_spec(spec, target, output_dir=str(tmp_path))
+    project = yaml.safe_load((tmp_path / "Pulumi.yaml").read_text())
+    assert project == {"name": slug, "runtime": runtime, "description": name}
+    if target == "pulumi-ts":
+        package = json.loads((tmp_path / "package.json").read_text())
+        assert package["name"] == project["name"]
+        assert package["main"] == "index.ts"
+        assert "@pulumi/aws" in package["dependencies"]

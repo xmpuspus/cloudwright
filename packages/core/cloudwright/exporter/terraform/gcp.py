@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cloudwright.deployment_regions import gcp_resource_location
+from cloudwright.exporter.comments import line_comment
 from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote
 from cloudwright.providers.gcp import compute_machine_type
 
@@ -173,10 +174,9 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     else:
-        safe_label = (c.label or "").replace("\n", " ").replace("\r", " ")
         lines += [
-            f"# Unsupported GCP service: {svc}",
-            f"# component: {c.id} ({safe_label})",
+            "# " + line_comment(f"Unsupported GCP service: {svc}"),
+            "# " + line_comment(f"component: {c.id} ({c.label})"),
         ]
 
     return "\n".join(lines)

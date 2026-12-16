@@ -151,7 +151,7 @@ class Architect:
         """Run deterministic critics and keep the last design that passed the repair comparison."""
         from cloudwright.change_review import compare_findings
         from cloudwright.critique import critique
-        from cloudwright.validator import parallel_connection_subjects
+        from cloudwright.validator import connection_review_scope
 
         if options is None:
             options = design_options(spec)
@@ -162,7 +162,7 @@ class Architect:
             log.debug("critique skipped: %s", exc)
             return spec
 
-        report_scope = parallel_connection_subjects(spec)
+        report_scope = connection_review_scope(spec)
         meta = {
             "score": round(report.score, 1),
             "grade": report.grade,
@@ -178,9 +178,9 @@ class Architect:
                 break
             try:
                 repaired = assess_design(repaired, options)
-                scope = parallel_connection_subjects(spec) | parallel_connection_subjects(repaired)
-                previous_report = report if report_scope == scope else critique(spec, parallel_connections=scope)
-                new_report = critique(repaired, parallel_connections=scope)
+                scope = connection_review_scope(repaired, spec)
+                previous_report = report if report_scope == scope else critique(spec, connection_scope=scope)
+                new_report = critique(repaired, connection_scope=scope)
             except Exception:
                 break
             blocker_regression = any(

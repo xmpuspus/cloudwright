@@ -492,3 +492,30 @@ def test_repair_checks_parallel_links_without_reclassifying_an_existing_blocker(
     links = [(edge.label, edge.protocol) for edge in result.connections if (edge.source, edge.target) == ("web", "db")]
     assert links == ([("API", "HTTP"), ("Events", "HTTPS")] if accepted else [("API", "HTTP")])
     assert result.metadata["critique"]["repair_iterations"] == 1
+
+
+def test_repair_accepts_a_parallel_display_label_change(monkeypatch):
+    original = ArchSpec.from_file(FIXTURES / "with-controls.yaml")
+    original.connections = [
+        Connection(
+            source="web",
+            target="db",
+            protocol=protocol,
+            port=8080,
+            label=label,
+            kind="sync_request",
+            estimated_monthly_gb=0,
+        )
+        for protocol, label in [("HTTP", "API"), ("HTTPS", "Events")]
+    ]
+    repair = original.model_copy(deep=True)
+    repair.name = "Renamed API connection"
+    repair.connections[0].label = "API main route"
+    monkeypatch.setattr("cloudwright.designer._match_template_for_design", lambda *_: None)
+    llm = ModelDouble(generated=original.to_json(), repaired=repair.to_json())
+
+    result = Architect(llm=llm, two_stage=False, max_repair_iters=1).design(
+        GENERATED_DESCRIPTION, Constraints(compliance=["hipaa"])
+    )
+    assert result.name == repair.name
+    assert any(edge.label == "API main route" and edge.protocol == "HTTP" for edge in result.connections)

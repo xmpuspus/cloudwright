@@ -296,6 +296,8 @@ def test_existing_baseline_with_failed_price_is_not_reported_as_new(head_cost, b
 
 
 def test_legacy_renderer_hides_delta_when_transfer_pricing_coverage_changes(base_cost, head_cost, base_spec, head_spec):
+    connection = {"source": "web", "target": "db", "protocol": "HTTPS"}
+    base_spec["connections"] = head_spec["connections"] = [connection]
     head_cost["data"]["estimate"]["omitted_transfer_connections"] = [0]
     body, delta = render(
         head_cost=head_cost,
@@ -309,12 +311,37 @@ def test_legacy_renderer_hides_delta_when_transfer_pricing_coverage_changes(base
     assert "The difference is unknown." in body
 
 
-def test_omitted_transfer_accounts_for_endpoint_service(base_cost, head_cost, base_spec, head_spec):
+def test_omitted_transfer_displays_subtotals_even_with_matching_coverage(base_cost, head_cost, base_spec, head_spec):
     connection = {"source": "web", "target": "db", "protocol": "HTTPS"}
     base_spec["connections"] = head_spec["connections"] = [connection]
     for quote in (base_cost, head_cost):
         quote["data"]["estimate"]["omitted_transfer_connections"] = [0]
-    head_spec["components"][0]["service"] = "ecs"
+    body, delta = render(
+        head_cost=head_cost,
+        base_cost=base_cost,
+        head_validate=None,
+        base_validate=None,
+        head_spec=head_spec,
+        base_spec=base_spec,
+    )
+    assert delta["monthly_delta"] is None
+    assert delta["base_monthly"] is None and delta["head_monthly"] is None
+    assert "Base priced subtotal: $260.74." in body
+    assert "Head priced subtotal: $440.74." in body
+    assert "The difference is unknown." in body
+
+
+@pytest.mark.parametrize(
+    ("key", "values"),
+    [
+        ("workload_profile", ("small", "large")),
+        ("pricing_tier", ("on_demand", "reserved_1yr")),
+    ],
+)
+def test_legacy_renderer_compares_quotes_with_the_same_assumptions(
+    base_cost, head_cost, base_spec, head_spec, key, values
+):
+    base_cost["data"]["estimate"][key], head_cost["data"]["estimate"][key] = values
     body, delta = render(
         head_cost=head_cost,
         base_cost=base_cost,
@@ -325,6 +352,20 @@ def test_omitted_transfer_accounts_for_endpoint_service(base_cost, head_cost, ba
     )
     assert delta["monthly_delta"] is None
     assert "The difference is unknown." in body
+
+
+def test_report_explicit_partial_coverage_without_a_transfer_index(base_cost, head_cost, base_spec, head_spec):
+    head_cost["data"]["estimate"]["total_complete"] = False
+    body, delta = render(
+        head_cost=head_cost,
+        base_cost=base_cost,
+        head_validate=None,
+        base_validate=None,
+        head_spec=head_spec,
+        base_spec=base_spec,
+    )
+    assert delta["head_monthly"] is None and delta["monthly_delta"] is None
+    assert "Head priced subtotal: $440.74." in body
 
 
 def test_render_no_compliance_input(base_spec, head_spec, base_cost, head_cost):

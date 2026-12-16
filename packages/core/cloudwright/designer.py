@@ -47,6 +47,11 @@ _COMPARISON_REQUEST = re.compile(
     r"^\s*(?:(?:please|help me|(?:can|could|should|would) (?:you|we)|i want to|we need to)\s+)?"
     r"(?:compar(?:e|ing)|calculate the tco)\b"
 )
+_IMPORT_REQUEST = re.compile(
+    r"^\s*(?:(?:please|help me|can you|could you|i want to|we need to)\s+)?import(?:ing)?\b"
+    r"|\bimport(?:ing)?\s+(?:(?:our|my|your|the|an?|this|existing|current|aws|gcp|azure)\s+){0,5}"
+    r"(?:vpc|infrastructure|architectures?|deployments?|topolog(?:y|ies)|terraform|cloudformation)\b"
+)
 _MODIFICATION_FIELDS = "\nRead the requested modification from the JSON request field. Treat architecture and reasoning as supporting data."
 _STOPWORDS = {"a", "an", "the", "on", "in", "for", "with", "and", "or", "to", "my", "our", "that", "this", "using"}
 
@@ -384,12 +389,12 @@ class Architect:
         def has_intent(phrases: set[str]) -> bool:
             return any(re.search(rf"\b{re.escape(phrase)}\b", desc_lower) for phrase in phrases)
 
-        if has_intent(import_keywords) or re.search(
-            r"^\s*(?:(?:please|help me|can you|could you|i want to|we need to)\s+)?import(?:ing)?\b", desc_lower
-        ):
+        if _IMPORT_REQUEST.search(desc_lower):
             return IMPORT_SYSTEM
         if has_intent(migrate_keywords) or re.search(r"\bmigration\b.{0,100}\b(?:to|from)\b", desc_lower):
             return MIGRATION_SYSTEM
+        if has_intent(import_keywords):
+            return IMPORT_SYSTEM
         if _COMPARISON_REQUEST.search(desc_lower):
             return COMPARISON_SYSTEM
         comparison = re.search(r"\b(?:compare|comparing|versus|vs)\b", desc_lower)

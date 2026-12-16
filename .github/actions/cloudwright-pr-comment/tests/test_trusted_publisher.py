@@ -87,8 +87,85 @@ def test_validated_archive_is_rendered_locally_and_never_repeats_candidate_free_
     assert "`web.config.count` updated (2 → 4)" in comment
     assert "`SOC 2:access_controls`, high, existing" in comment and "Introduced blockers: 0" in comment
     assert "PRIVATE" not in comment and "<img" not in comment
+    assert "priced subtotal" not in comment and "omitted transfer estimates" not in comment
     with pytest.raises(publisher.PublishError, match="identities"):
         publisher.render(checked, REPO, RUN, tuple(reversed(PAIR)))
+
+
+def test_trusted_comment_reports_pricing_coverage_from_the_redacted_archive():
+    review = REPORT["review"]
+    result = {
+        **REPORT,
+        "review": {
+            **review,
+            "cost": {
+                **review["cost"],
+                "base": {
+                    "monthly_total": 575.59,
+                    "priced_subtotal": 575.59,
+                    "priced_rows": 4,
+                    "reported_rows": 4,
+                    "unpriced_count": 0,
+                    "omitted_transfers": 3,
+                    "confidence": "high",
+                    "pricing_confidence_detail": "PRIVATE_CATALOG_DESCRIPTION",
+                },
+                "head": {
+                    "monthly_total": 715.75,
+                    "priced_subtotal": 715.75,
+                    "priced_rows": 3,
+                    "reported_rows": 4,
+                    "unpriced_count": 1,
+                    "omitted_transfers": 3,
+                    "confidence": "low",
+                },
+            },
+        },
+    }
+    checked = publisher.unpack_review(*archive(json.dumps(result)))
+    body = publisher.render(checked, REPO, RUN, PAIR)
+    assert "USD 575.59 → USD 715.75 (change USD +140.16)" in body
+    assert "- Base priced subtotal: USD 575.59." in body
+    assert "- Head priced subtotal: USD 715.75." in body
+    assert "- Base priced rows: 4/4." in body
+    assert "- Head priced rows: 3/4." in body
+    assert "- Base unpriced components: 0." in body
+    assert "- Head unpriced components: 1." in body
+    assert "- Base omitted transfer estimates for 3 connections." in body
+    assert "- Head omitted transfer estimates for 3 connections." in body
+    assert "- Base pricing confidence: `high`." in body
+    assert "- Head pricing confidence: `low`." in body
+    assert "PRIVATE_CATALOG_DESCRIPTION" not in body
+
+
+def test_partial_pricing_keeps_unknown_total_and_zero_subtotal_distinct():
+    review = REPORT["review"]
+    cost = {
+        **review["cost"],
+        "head": {"monthly_total": None, "priced_subtotal": 0, "omitted_transfers": 0},
+        "delta_monthly": None,
+    }
+    body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
+    assert "USD 575.59 → unknown (change unknown)" in body
+    assert "- Head priced subtotal: USD 0.00." in body
+    assert "- Head omitted transfer estimates for 0 connections." in body
+
+
+@pytest.mark.parametrize(
+    ("coverage", "message"),
+    [
+        ({"priced_subtotal": 10**13}, "Unexpected published price"),
+        ({"unpriced_count": True}, "Unexpected published count"),
+        ({"omitted_transfers": -1}, "Unexpected published count"),
+        ({"priced_rows": 5, "reported_rows": 4}, "Priced rows exceed"),
+        ({"confidence": "PRIVATE_FAKE_DETAIL"}, "Unexpected pricing confidence"),
+    ],
+)
+def test_rejects_unsafe_pricing_coverage(coverage, message):
+    review = REPORT["review"]
+    cost = {**review["cost"], "head": {**review["cost"]["head"], **coverage}}
+    with pytest.raises(publisher.PublishError, match=message):
+        publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
 
 
 def test_hidden_spec_path_and_price_delta_are_checked_for_publication():

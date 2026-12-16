@@ -30,7 +30,8 @@ def _run(directory, *args):
     return result.stdout
 
 
-def test_offline_template_has_matching_machine_and_human_requirements(tmp_path):
+@pytest.mark.parametrize("output_flags", [(), ("--yaml",)])
+def test_offline_template_has_matching_machine_and_human_requirements(tmp_path, output_flags):
     args = (
         "design",
         "AWS three-tier 3-tier web app with RDS and ALB",
@@ -52,7 +53,7 @@ def test_offline_template_has_matching_machine_and_human_requirements(tmp_path):
     assert requirements["policy"]["status"] == "violated"
 
     output = tmp_path / "offline-template.yaml"
-    human = _run(tmp_path, *args, "--output", output)
+    human = _run(tmp_path, *args, *output_flags, "--output", output)
     assert "Design Requirements" in human and "Budget" in human and "violated" in human
     assert "Availability" in human and "unknown" in human
     assert f"{requirements['budget']['overrun']:.2f}" in human
@@ -129,6 +130,7 @@ def test_multicloud_comparison_discloses_incomplete_totals(tmp_path, missing_sku
     output = _run(tmp_path, "cost", filename, "--compare", "gcp")
     total = next(line for line in output.splitlines() if "TOTAL" in line)
     if missing_sku:
+        assert "A subtotal excludes unpriced components and unknown transfers." in " ".join(output.split())
         assert "Unknown" in total and "$435.43" not in total
         assert any("Priced subtotal" in line and "$435.43" in line for line in output.splitlines())
     else:

@@ -49,6 +49,18 @@ class TestPlanInfrastructure:
         assert reply == {"error": "Timeout must be between 1 and 180 seconds."}
         plan.assert_not_called()
 
+    @pytest.mark.asyncio
+    async def test_registered_timeout_schema_matches_handler_limits(self):
+        from cloudwright_mcp.tools import plan
+        from mcp.server.fastmcp import FastMCP
+
+        server = FastMCP("plan-test")
+        plan.register(server)
+        tool = next(tool for tool in await server.list_tools() if tool.name == "plan_infrastructure")
+        timeout = tool.inputSchema["properties"]["timeout"]
+        assert timeout["minimum"] == 1
+        assert timeout["maximum"] == 180
+
     def test_missing_binary_returns_structured_not_available(self, register_tools):
         import cloudwright_mcp.tools.plan as mod
 

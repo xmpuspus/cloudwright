@@ -30,7 +30,7 @@ components:
   tier: 2
   config:
     instance_type: m5.large
-    count: 2
+    count: 4
     auto_scaling: true
 - id: db
   service: rds

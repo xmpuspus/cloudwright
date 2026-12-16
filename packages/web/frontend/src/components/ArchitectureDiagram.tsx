@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useCallback, useEffect } from "react";
+import React, { useMemo, useState, useCallback, useEffect, useRef } from "react";
 import {
   ReactFlow,
   Background,
@@ -605,12 +605,14 @@ function FitOnChange({ signature, component }: { signature: string; component?: 
 
 function ArchitectureDiagram({
   spec,
+  revision,
   onSpecChange,
   reviewMode = false,
   reviewComponent,
   onCloseReview,
 }: {
   spec: ArchSpec;
+  revision: number;
   onSpecChange: (spec: ArchSpec) => void | Promise<void>;
   reviewMode?: boolean;
   reviewComponent?: string;
@@ -618,11 +620,17 @@ function ArchitectureDiagram({
 }) {
   const [showBoundaries, setShowBoundaries] = useState(true);
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
-  const [standardsResult, setStandardsResult] = useState<StandardsResult | null>(null);
+  const [standardsReport, setStandardsReport] = useState<{ revision: number; result: StandardsResult } | null>(null);
+  const standardsRequest = useRef<{ revision: number; controller: AbortController } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<
     { kind: "component"; id: string; label: string } | { kind: "edges"; ids: string[] } | null
   >(null);
   const { notify } = useToast();
+
+  useEffect(() => () => {
+    const request = standardsRequest.current;
+    if (request?.revision === revision) request.controller.abort();
+  }, [revision]);
 
   useEffect(() => {
     if (reviewComponent) setSelectedNode(reviewComponent);
@@ -640,7 +648,6 @@ function ArchitectureDiagram({
   }, [closeInspector, reviewComponent, spec.components]);
 
   const applySpec = useCallback((nextSpec: ArchSpec) => {
-    setStandardsResult(null);
     void onSpecChange(nextSpec);
   }, [onSpecChange]);
 
@@ -906,30 +913,40 @@ function ArchitectureDiagram({
   }, [applySpec, notify, spec]);
 
   const handleCheckStandards = useCallback(async () => {
+    standardsRequest.current?.controller.abort();
+    const controller = new AbortController();
+    standardsRequest.current = { revision, controller };
     try {
       const response = await fetch(`${API_BASE}/canvas/validate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ spec }),
+        signal: controller.signal,
       });
       if (!response.ok) {
-        notify(await parseApiError(response));
+        const error = await parseApiError(response);
+        if (!controller.signal.aborted) notify(error);
         return;
       }
-      setStandardsResult((await response.json()) as StandardsResult);
+      const result = await response.json() as StandardsResult;
+      if (!controller.signal.aborted) setStandardsReport({ revision, result });
     } catch {
-      setStandardsResult({
-        passed: false,
-        violations: [{ code: "request_failed", severity: "error", message: "Standards check failed." }],
-      });
+      if (!controller.signal.aborted) {
+        setStandardsReport({ revision, result: {
+          passed: false,
+          violations: [{ code: "request_failed", severity: "error", message: "Standards check failed." }],
+        } });
+      }
+    } finally {
+      if (standardsRequest.current?.controller === controller) standardsRequest.current = null;
     }
-  }, [notify, spec]);
+  }, [notify, revision, spec]);
 
   return (
     <div style={{ width: "100%", height: "100%", position: "relative" }}>
       <CatalogDrawer
         provider={spec.provider || "aws"}
-        standardsResult={standardsResult}
+        standardsResult={standardsReport?.revision === revision ? standardsReport.result : null}
         onAddResource={handleAddResource}
         onAddModule={handleAddModule}
         onCheckStandards={handleCheckStandards}

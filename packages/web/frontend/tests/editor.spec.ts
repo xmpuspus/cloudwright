@@ -16,6 +16,31 @@ async function openExample(page: Page) {
   await expect(page.locator(".summary")).toContainText("$576/mo");
 }
 
+async function holdArchitectureResponse(page: Page, path: string) {
+  await page.addInitScript((target) => {
+    const fetchResponse = window.fetch.bind(window);
+    window.fetch = async (resource, options) => {
+      if (typeof resource !== "string" || !resource.endsWith(target) ||
+          document.body.dataset.holdArchitectureResponse !== "true") {
+        return fetchResponse(resource, options);
+      }
+      const response = await fetchResponse(resource, { ...options, signal: undefined });
+      return new Promise<Response>((resolve) => {
+        window.addEventListener("release-architecture-response", () => resolve(response), { once: true });
+        document.body.dataset.architectureResponseHeld = "true";
+      });
+    };
+  }, path);
+}
+
+async function releaseArchitectureResponse(page: Page) {
+  await page.evaluate(async () => {
+    document.body.dataset.holdArchitectureResponse = "false";
+    window.dispatchEvent(new Event("release-architecture-response"));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  });
+}
+
 async function editWeb(page: Page, count: number, scaling: boolean) {
   const node = page.locator('.react-flow__node[data-id="web"]');
   const drawer = page.getByRole("complementary", { name: "Edit Web Servers" });
@@ -224,6 +249,31 @@ test("compare files using the real review API and return from global findings", 
   await expect(page.getByText("Over budget by $65.75", { exact: true })).toBeVisible();
 });
 
+test("removing the baseline cancels a replacement that is still opening", async ({ page }) => {
+  await holdArchitectureResponse(page, "/api/spec/open");
+  await openExample(page);
+  const { spec } = await (await page.request.get("/api/spec/example")).json();
+  const contents = Buffer.from(JSON.stringify(spec));
+  await page.getByRole("tab", { name: "review", exact: true }).click();
+  const input = page.getByLabel("Baseline architecture file");
+  await input.setInputFiles({ name: "first-baseline.json", mimeType: "application/json", buffer: contents });
+  await expect(page.getByText("Baseline: first-baseline.json", { exact: true })).toBeVisible();
+  await page.evaluate(() => { document.body.dataset.holdArchitectureResponse = "true"; });
+  try {
+    await input.setInputFiles({ name: "late-baseline.json", mimeType: "application/json", buffer: contents });
+    await expect(page.locator("body")).toHaveAttribute("data-architecture-response-held", "true");
+    const open = page.getByRole("button", { name: "Open baseline file", exact: true });
+    await expect(open).toBeDisabled();
+    await page.getByRole("button", { name: "Remove baseline", exact: true }).click();
+    await expect(open).toBeEnabled();
+    await releaseArchitectureResponse(page);
+    await expect(page.getByText("No baseline selected", { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Architecture review", exact: true })).toBeVisible();
+  } finally {
+    await releaseArchitectureResponse(page);
+  }
+});
+
 test("an unknown instance keeps the total unknown and undo restores the previous file", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openExample(page);
@@ -355,6 +405,8 @@ test("a failed price recheck preserves the unchanged spec's quote and policy evi
     page.getByRole("button", { name: "Recheck", exact: true }).click(),
   ]);
   expect(failed.status()).toBe(503);
+  const stale = page.getByRole("status").filter({ hasText: "Pricing refresh failed. Showing the last estimate." });
+  await expect(stale).toBeVisible();
   await expect(page.locator(".summary")).toContainText(displayed);
   const [saved] = await Promise.all([
     page.waitForEvent("download"), page.getByRole("button", { name: "Download YAML" }).click(),
@@ -362,6 +414,14 @@ test("a failed price recheck preserves the unchanged spec's quote and policy evi
   const yaml = await readFile(await saved.path(), "utf8");
   expect(yaml).toContain("monthly_total: " + estimate.monthly_total);
   expect(yaml).toContain("observed: " + estimate.monthly_total);
+
+  await page.unroute("**/api/cost");
+  const [refreshed] = await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith("/api/cost")),
+    page.getByRole("button", { name: "Recheck", exact: true }).click(),
+  ]);
+  expect(refreshed.ok()).toBe(true);
+  await expect(stale).toHaveCount(0);
 });
 
 test("a paired pricing failure keeps completed field changes and findings on screen", async ({ page }) => {
@@ -622,6 +682,83 @@ test("reject unsupported and oversized imports before replacing the open archite
   expect(imports).toBe(0);
 });
 
+test("opening JSON or YAML cannot silently round a large integer", async ({ page, request }) => {
+  await openExample(page);
+  const { spec } = await (await request.get("/api/spec/example")).json();
+  const component = spec.components.find((row: { id: string }) => row.id === "web");
+  component.config.large_integer = "number-fixture";
+  const document = JSON.stringify(spec).replace('"number-fixture"', "9007199254740993");
+  const input = page.getByLabel("Current architecture file");
+  for (const format of ["json", "yaml"]) {
+    const response = await request.post("/api/spec/open", { data: { document, format } });
+    expect(response.ok()).toBe(true);
+    const raw = await response.text();
+    expect(raw).toContain('"large_integer":9007199254740993');
+    await input.setInputFiles({
+      name: `integer-fixture.${format}`, mimeType: `application/${format}`, buffer: Buffer.from(document),
+    });
+    await expect(page.getByText("This architecture contains a number the editor cannot represent safely.", {
+      exact: true,
+    })).toBeVisible();
+    await expect(page.locator(".summary")).toContainText("Subtotal $576/mo");
+  }
+  await page.getByRole("tab", { name: "review", exact: true }).click();
+  await expect(page.getByText("Current: 3-Tier Web Application", { exact: true })).toBeVisible();
+});
+
+test("editing configuration cannot save a rounded integer", async ({ page }) => {
+  await openExample(page);
+  await page.locator('.react-flow__node[data-id="web"]').click();
+  const drawer = page.getByRole("complementary", { name: "Edit Web Servers" });
+  const config = drawer.getByLabel("Configuration, one key=value per line");
+  await config.fill(await config.inputValue() + "\nlarge_integer=9007199254740993");
+  await drawer.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect(page.getByText("This architecture contains a number the editor cannot represent safely.", {
+    exact: true,
+  })).toBeVisible();
+  const [saved] = await Promise.all([
+    page.waitForEvent("download"), page.getByRole("button", { name: "Download YAML" }).click(),
+  ]);
+  expect(await readFile(await saved.path(), "utf8")).not.toContain("large_integer");
+});
+
+test("standards results and in-flight checks belong to the architecture they assessed", async ({ page }) => {
+  await holdArchitectureResponse(page, "/api/canvas/validate");
+  await openExample(page);
+  const { spec } = await (await page.request.get("/api/spec/example")).json();
+  const revised = { ...spec, name: "Different standards architecture" };
+  await page.route("**/api/canvas/validate", (route) => {
+    const { spec: requested } = route.request().postDataJSON();
+    const json = requested.name === revised.name
+      ? { passed: false, violations: [{ code: "example", severity: "error", message: "New architecture failed." }] }
+      : { passed: true, violations: [] };
+    return route.fulfill({ json });
+  });
+  await page.getByRole("button", { name: "Add Resource", exact: true }).click();
+  await page.getByRole("tab", { name: "standards", exact: true }).click();
+  const check = page.getByRole("button", { name: "Check Standards", exact: true });
+  await check.click();
+  const passed = page.getByText("Standards passed.", { exact: true });
+  await expect(passed).toBeVisible();
+  await page.evaluate(() => { document.body.dataset.holdArchitectureResponse = "true"; });
+  try {
+    await check.click();
+    await expect(page.locator("body")).toHaveAttribute("data-architecture-response-held", "true");
+    await page.getByLabel("Current architecture file").setInputFiles({
+      name: "new-standards.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(revised)),
+    });
+    await expect(page.getByRole("tab", { name: "diagram", exact: true })).toBeFocused();
+    await expect(passed).toHaveCount(0);
+    await expect(page.getByText("No standards check has run.", { exact: true })).toBeVisible();
+    await releaseArchitectureResponse(page);
+    await expect(passed).toHaveCount(0);
+    await check.click();
+    await expect(page.getByText("New architecture failed.", { exact: true })).toBeVisible();
+  } finally {
+    await releaseArchitectureResponse(page);
+  }
+});
+
 test("model readiness can recover after a failed probe without reporting a missing key", async ({ page }) => {
   let attempts = 0;
   await page.route("**/api/health/catalog", async (route) => {
@@ -718,6 +855,51 @@ test("a prompt-based change keeps the selected workload and pricing tier", async
   await expect(page.locator(".summary")).toContainText(displayed);
 });
 
+for (const priced of [true, false]) {
+  test(`a completed modification preserves its ${priced ? "fresh quote" : "unpriced assessment"}`, async ({ page, request }) => {
+    const spec = (await (await request.get("/api/spec/example")).json()).spec;
+    const quote = await (await request.post("/api/cost", { data: { spec } })).json();
+    const requirements = [{ name: "budget", status: priced ? "met" : "unknown", reason: "Completed assessment" }];
+    const revised = {
+      ...spec,
+      name: "Assessed modification",
+      metadata: { ...spec.metadata, requirements },
+      cost_estimate: priced ? { ...quote.estimate, monthly_total: 778.23 } : undefined,
+    };
+    await page.route("**/api/health/catalog", (route) => route.fulfill({
+      json: { capabilities: { generation_configured: true, catalog_ready: true } },
+    }));
+    await page.route("**/api/modify/stream", (route) => route.fulfill({
+      contentType: "text/event-stream",
+      body: "data: " + JSON.stringify({ stage: "done", spec: revised }) + "\n\n",
+    }));
+    await page.goto("/");
+    await page.getByRole("button", { name: "Open example", exact: true }).click();
+    await expect(page.locator(".summary")).toContainText("$576/mo");
+    let followupCosts = 0;
+    await page.route("**/api/cost", (route) => {
+      followupCosts += 1;
+      return route.fulfill({ status: 503, json: { detail: "Fixture outage" } });
+    });
+    await page.getByRole("tab", { name: "modify", exact: true }).click();
+    await page.getByRole("textbox", { name: "Modification instruction" }).fill("Rename the architecture");
+    await page.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(page.getByText("Assessed modification", { exact: true })).toBeVisible();
+
+    const [saved] = await Promise.all([
+      page.waitForEvent("download"), page.getByRole("button", { name: "Download YAML" }).click(),
+    ]);
+    const yaml = await readFile(await saved.path(), "utf8");
+    expect(yaml).toContain("reason: Completed assessment");
+    if (priced) {
+      expect(yaml).toContain("monthly_total: 778.23");
+    } else {
+      expect(yaml).not.toContain("cost_estimate:");
+    }
+    expect(followupCosts).toBe(0);
+  });
+}
+
 test("installing a model update drops a plan checked during the turn", async ({ page, request }) => {
   const spec = (await (await request.get("/api/spec/example")).json()).spec;
   const revised = { ...spec, name: "Revised architecture" };
@@ -794,6 +976,12 @@ test("a price refresh preserves a running plan for the same architecture", async
     await expect(page.getByText("Checking infrastructure…")).toBeVisible();
     finishCost();
     await expect(page.locator(".summary")).toContainText("$576/mo");
+    await expect(page.getByText("Checking infrastructure…")).toBeVisible();
+    const [rechecked] = await Promise.all([
+      page.waitForResponse((response) => response.url().endsWith("/api/cost")),
+      page.getByRole("button", { name: "Recheck", exact: true }).click(),
+    ]);
+    expect(rechecked.ok()).toBe(true);
     await expect(page.getByText("Checking infrastructure…")).toBeVisible();
     finishPlan();
     await expect(page.getByText("Fixture configuration valid")).toBeVisible();

@@ -92,6 +92,7 @@ type TabKey =
 
 const API_BASE = "/api";
 const MAX_FILE_BYTES = 256 * 1024;
+const UNSAFE_ARCHITECTURE_NUMBER = "This architecture contains a number the editor cannot represent safely.";
 
 const TABS: { key: TabKey; icon: IconName }[] = [
   { key: "diagram", icon: "grid" },
@@ -214,6 +215,19 @@ function preserveModifyPricing(spec: ArchSpec, previous: ArchSpec | null): ArchS
   return { ...spec, metadata };
 }
 
+function hasUnsafeNumber(spec: ArchSpec): boolean {
+  const remaining: unknown[] = [spec];
+  while (remaining.length) {
+    const value = remaining.pop();
+    if (typeof value === "number" &&
+        (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)))) return true;
+    if (value && typeof value === "object") {
+      for (const child of Object.values(value)) remaining.push(child);
+    }
+  }
+  return false;
+}
+
 function downloadFilename(disposition: string, format: string): string {
   const unicode = disposition.match(/\bfilename\*=UTF-8''([^;]+)/i)?.[1];
   if (unicode) {
@@ -314,6 +328,7 @@ function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   const [analysisPending, setAnalysisPending] = useState(false);
+  const [pricingRefreshFailed, setPricingRefreshFailed] = useState(false);
   const [revision, setRevision] = useState(0);
   const [analysisTarget, setAnalysisTarget] = useState<{
     spec: ArchSpec;
@@ -338,7 +353,7 @@ function App() {
   const chatEndRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const abortRef = useRef<AbortController | null>(null);
-  const openAbortRef = useRef<AbortController | null>(null);
+  const openRequestRef = useRef<{ controller: AbortController; target: "current" | "baseline" } | null>(null);
   const analysisAbortRef = useRef<AbortController | null>(null);
   const currentSpecRef = useRef<ArchSpec | null>(null);
   const authoredSpecRef = useRef<ArchSpec | null>(null);
@@ -403,8 +418,8 @@ function App() {
   const beginRevision = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
-    openAbortRef.current?.abort();
-    openAbortRef.current = null;
+    openRequestRef.current?.controller.abort();
+    openRequestRef.current = null;
     analysisAbortRef.current?.abort();
     analysisAbortRef.current = null;
     setOpening(false);
@@ -412,6 +427,7 @@ function App() {
     setValidationSummary(null);
     setAnalysisTarget(null);
     setAnalysisPending(false);
+    setPricingRefreshFailed(false);
     return advanceRevision();
   }, [advanceRevision]);
 
@@ -424,6 +440,7 @@ function App() {
       const analysis = await analyzeSpec(spec, controller.signal);
       if (controller.signal.aborted || requestedRevision !== revisionRef.current) return;
       syncSpec(!analysis.estimate && fallback ? fallback : applyFreshAnalysis(spec, analysis));
+      if (fallback) setPricingRefreshFailed(!analysis.estimate);
       setValidationSummary(analysis.validation ?? null);
       setAnalysisPending(false);
     }, 180);
@@ -434,7 +451,7 @@ function App() {
   }, [analysisTarget, syncSpec]);
 
   useEffect(() => () => {
-    openAbortRef.current?.abort();
+    openRequestRef.current?.controller.abort();
     abortRef.current?.abort();
   }, []);
 
@@ -543,9 +560,9 @@ function App() {
 
         const completed = finalSpec as ArchSpec | null;
         if (!completed) throw new Error("The server returned no architecture.");
-        const authored = isModify ? preserveModifyPricing(completed, previousSpec) : completed;
+        const preserveAssessment = Array.isArray(completed.metadata?.requirements);
+        const authored = isModify && !preserveAssessment ? preserveModifyPricing(completed, previousSpec) : completed;
         setLoadingStage("costing");
-        const preserveAssessment = !isModify && Array.isArray(authored.metadata?.requirements);
         const analysis = await analyzeSpec({ ...authored, cost_estimate: undefined }, controller.signal, !preserveAssessment);
         if (!isCurrent()) return;
         const spec = preserveAssessment ? authored : applyFreshAnalysis(authored, analysis);
@@ -671,6 +688,14 @@ function App() {
     commitSpec(spec, preserveSavedQuote);
   }, [commitSpec, rememberDraft, syncFileName]);
 
+  const handleDiagramChange = useCallback((spec: ArchSpec) => {
+    if (hasUnsafeNumber(spec)) {
+      notify(UNSAFE_ARCHITECTURE_NUMBER);
+      return;
+    }
+    handleSpecChange(spec);
+  }, [handleSpecChange, notify]);
+
   const undo = useCallback(() => {
     const previous = undoHistory.current.pop();
     if (previous) {
@@ -681,17 +706,17 @@ function App() {
 
   const recheck = useCallback(() => {
     const displayed = currentSpecRef.current;
-    if (!displayed) return;
+    if (!displayed || busy) return;
     const reviewSpec = analysisTarget?.reviewSpec ?? displayed;
-    const nextRevision = beginRevision();
+    analysisAbortRef.current?.abort();
     setAnalysisPending(true);
     setAnalysisTarget({
       spec: { ...reviewSpec, cost_estimate: undefined },
       reviewSpec,
-      revision: nextRevision,
+      revision: revisionRef.current,
       fallback: displayed,
     });
-  }, [analysisTarget, beginRevision]);
+  }, [analysisTarget, busy]);
 
   const closeReviewInspection = useCallback(() => {
     if (!inspection) return;
@@ -699,10 +724,21 @@ function App() {
     setInspection(null);
   }, [inspection]);
 
+  const removeBaseline = useCallback(() => {
+    if (openRequestRef.current?.target === "baseline") {
+      openRequestRef.current.controller.abort();
+      openRequestRef.current = null;
+      setOpening(false);
+    }
+    clearReviewInspection();
+    setBaselineSpec(null);
+    setBaselineName("");
+  }, [clearReviewInspection]);
+
   const openSpec = useCallback(async (file?: File, target: "current" | "baseline" = "current") => {
-    openAbortRef.current?.abort();
+    openRequestRef.current?.controller.abort();
     const controller = new AbortController();
-    openAbortRef.current = controller;
+    openRequestRef.current = { controller, target };
     setOpening(true);
     setLoadError(null);
     try {
@@ -726,6 +762,7 @@ function App() {
       if (!result.ok) throw new Error(await parseApiError(result));
       const { spec } = await result.json() as { spec: ArchSpec };
       if (controller.signal.aborted) return;
+      if (hasUnsafeNumber(spec)) throw new Error(UNSAFE_ARCHITECTURE_NUMBER);
       if (target === "baseline") {
         clearReviewInspection();
         setBaselineSpec(spec);
@@ -739,8 +776,8 @@ function App() {
     } catch (error) {
       if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : "Could not open architecture.");
     } finally {
-      if (openAbortRef.current === controller) {
-        openAbortRef.current = null;
+      if (openRequestRef.current?.controller === controller) {
+        openRequestRef.current = null;
         setOpening(false);
       }
     }
@@ -1013,6 +1050,11 @@ function App() {
           validationSummary={validationSummary}
           usage={lastUsage}
         />
+        {pricingRefreshFailed && (
+          <p className="editor-file-message" role="status">
+            {currentSpec?.cost_estimate ? "Pricing refresh failed. Showing the last estimate." : "Pricing refresh failed."}
+          </p>
+        )}
 
         <div className={[
           "panel-host",
@@ -1034,7 +1076,8 @@ function App() {
                 <div className="diagram">
                   <ArchitectureDiagram
                     spec={currentSpec}
-                    onSpecChange={handleSpecChange}
+                    revision={revision}
+                    onSpecChange={handleDiagramChange}
                     reviewMode={showReviewDiagram}
                     reviewComponent={reviewActive ? inspection?.component ?? undefined : undefined}
                     onCloseReview={reviewActive ? closeReviewInspection : undefined}
@@ -1110,11 +1153,7 @@ function App() {
                       Open baseline file
                     </button>
                     {baselineSpec && (
-                      <button className="btn btn--sm" onClick={() => {
-                        clearReviewInspection();
-                        setBaselineSpec(null);
-                        setBaselineName("");
-                      }}>
+                      <button className="btn btn--sm" onClick={removeBaseline}>
                         Remove baseline
                       </button>
                     )}

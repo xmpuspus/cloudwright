@@ -99,3 +99,51 @@ def test_well_architected_pairs_each_unencrypted_store():
         for row in review.findings
         if row.after and row.after.code == "Well-Architected:encryption_at_rest"
     } == {("db", "existing", False), ("backup", "introduced", True)}
+
+
+@pytest.mark.parametrize(
+    ("framework", "rule"),
+    [
+        ("hipaa", "HIPAA:encryption_at_rest"),
+        ("pci-dss", "PCI-DSS:encryption"),
+        ("fedramp", "FedRAMP Moderate:fips_encryption"),
+        ("gdpr", "GDPR:encryption_at_rest"),
+    ],
+)
+def test_paired_storage_controls_keep_distinct_component_findings(framework, rule):
+    base = ArchSpec(
+        name="Two stores",
+        components=[
+            Component(id="existing", service="s3", provider="aws", label="Existing store"),
+            Component(
+                id="changed",
+                service="s3",
+                provider="aws",
+                label="Changed store",
+                config={"encryption": True},
+            ),
+        ],
+    )
+    head = base.model_copy(deep=True)
+    head.components[1].config["encryption"] = False
+    review = review_change(base, head, ChangeReviewOptions(compliance=[framework]))
+    assert {
+        (row.after.component, row.disposition, row.introduced_blocker)
+        for row in review.findings
+        if row.after and row.after.code == rule
+    } == {("existing", "existing", False), ("changed", "introduced", True)}
+
+
+def test_hipaa_baa_findings_keep_distinct_component_ids():
+    base = ArchSpec(
+        name="BAA eligibility",
+        components=[Component(id="baseline", service="custom_service", provider="aws", label="Baseline service")],
+    )
+    head = base.model_copy(deep=True)
+    head.components.append(Component(id="added", service="custom_service", provider="aws", label="Added service"))
+    review = review_change(base, head, ChangeReviewOptions(compliance=["hipaa"]))
+    assert {
+        (row.after.component, row.disposition, row.introduced_blocker)
+        for row in review.findings
+        if row.after and row.after.code == "HIPAA:baa_eligible"
+    } == {("baseline", "existing", False), ("added", "introduced", True)}

@@ -30,7 +30,7 @@ def test_plan_reports_requested_outcome_and_exit_code(tmp_path, validate_only, j
         'printf "%s\\n" "$1" >> "$PLAN_TEST_CALLS"\n'
         'case "$1" in\n'
         "  init|validate) exit 0 ;;\n"
-        '  plan) printf "Error: No value for required variable\\n" >&2; exit 1 ;;\n'
+        '  plan) printf "Error: No value for required variable [bold]details[/bold]\\n" >&2; exit 1 ;;\n'
         "  *) exit 81 ;;\n"
         "esac\n"
     )
@@ -61,7 +61,8 @@ def test_plan_reports_requested_outcome_and_exit_code(tmp_path, validate_only, j
         assert "Initialization passed" in completed.stdout
         assert "Validation passed" in completed.stdout
         assert ("Preview skipped" if validate_only else "Preview blocked") in completed.stdout
+        assert "DEPLOYABLE" not in completed.stdout
         if not validate_only:
-            assert "No value for required variable" in completed.stdout
+            assert "No value for required variable [bold]details[/bold]" in completed.stdout
     assert calls.read_text().splitlines() == ["init", "validate"] + ([] if validate_only else ["plan"])
     assert "\x1b" not in completed.stdout

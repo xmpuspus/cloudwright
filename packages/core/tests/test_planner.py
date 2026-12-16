@@ -427,3 +427,21 @@ class TestTerraformIntegration:
                 f"{name}: init {stages[0].seconds:.3f}s, "
                 f"validation {stages[1].seconds:.3f}s, preview {stages[2].seconds:.3f}s"
             )
+
+
+@pytest.mark.parametrize(("target", "expected_validation"), [("terraform", "failed"), ("pulumi-ts", "unsupported")])
+def test_export_failure_reports_separate_steps_without_running_a_subprocess(target, expected_validation):
+    with (
+        mock.patch("cloudwright.planner._terraform_binary", return_value=("/fake/terraform", "terraform")),
+        mock.patch("cloudwright.planner.shutil.which", return_value="/fake/pulumi"),
+        mock.patch("cloudwright.exporter.export_spec", side_effect=ValueError("fixture export failed")),
+        mock.patch("cloudwright.planner._run") as run,
+    ):
+        result = plan(_spec(), target, run_plan=True)
+
+    run.assert_not_called()
+    assert not result.ok and not result.plan_ran
+    assert result.validation.status == expected_validation
+    assert result.preview.status == "blocked"
+    assert result.preview.reason == "export_failed"
+    assert result.output_tail == "fixture export failed"

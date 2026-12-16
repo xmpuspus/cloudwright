@@ -153,3 +153,14 @@ def test_mixed_provider_names_leave_location_open_unless_the_flag_sets_it(tmp_pa
     ]
     assert inferred["constraints"]["regions"] == []
     assert explicit["constraints"]["regions"] == ["eastus"]
+
+
+def test_dry_run_reports_the_configured_openai_model(monkeypatch):
+    from cloudwright.llm.openai import GENERATE_MODEL
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    monkeypatch.setenv("CLOUDWRIGHT_LLM_PROVIDER", "openai")
+    result = CliRunner().invoke(app, ["--json", "--dry-run", "design", "AWS web app"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["data"]["dry_run"]["model"] == GENERATE_MODEL

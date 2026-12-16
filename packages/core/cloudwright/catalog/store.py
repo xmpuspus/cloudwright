@@ -209,8 +209,9 @@ class Catalog:
                 self._snapshot.reset(token)
 
     def _ensure_db(self):
+        new_catalog = not self.db_path.exists()
         with self._connect() as conn:
-            if conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+            if new_catalog:
                 conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
             # Only auto-seed the bundled DB; explicit paths are caller-managed

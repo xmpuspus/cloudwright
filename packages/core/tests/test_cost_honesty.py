@@ -124,6 +124,18 @@ class TestPricesAsOfReflectsCatalogRefresh:
 
 
 class TestAlternativeCarriesConfidence:
+    def test_partial_alternative_keeps_the_subtotal_and_drops_the_old_quote(self):
+        from cloudwright.spec import CostEstimate
+
+        engine = CostEngine()
+        spec = _ec2_spec().model_copy(update={"cost_estimate": CostEstimate(monthly_total=1000)})
+        spec.components.append(Component(id="unknown", service="unpriced", provider="aws", label="Unpriced"))
+        [alternative] = engine.compare_providers(spec, ["gcp", "gcp"], require_known=True)
+        assert alternative.monthly_total is None and not alternative.total_complete
+        assert alternative.priced_subtotal == alternative.spec.cost_estimate.monthly_total > 0
+        assert alternative.spec.cost_estimate.unpriced_components == ["unknown"]
+        assert spec.cost_estimate.monthly_total == 1000
+
     def test_compare_providers_alternative_has_confidence(self):
         engine = CostEngine()
         spec = _ec2_spec()

@@ -470,7 +470,7 @@ class CostEngine:
         """Price the architecture across multiple cloud providers."""
         alternatives: list[Alternative] = []
 
-        for target_provider in providers:
+        for target_provider in dict.fromkeys(providers):
             if target_provider == spec.provider:
                 continue
 
@@ -510,7 +510,7 @@ class CostEngine:
             alternatives.append(
                 Alternative(
                     provider=target_provider,
-                    monthly_total=alt_estimate.monthly_total,
+                    monthly_total=alt_estimate.monthly_total if complete else None,
                     total_complete=complete,
                     priced_subtotal=None if complete else alt_estimate.monthly_total,
                     spec=alt_spec.model_copy(update={"cost_estimate": alt_estimate}),

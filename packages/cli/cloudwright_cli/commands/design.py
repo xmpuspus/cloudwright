@@ -8,6 +8,7 @@ import typer
 from cloudwright import Architect, Constraints
 from cloudwright.ascii_diagram import render_ascii, render_next_steps
 from cloudwright.designer import _build_constraint_prompt, _default_region, _normalize_provider
+from cloudwright.llm import configured_provider
 from cloudwright.prompts import DESIGN_SYSTEM
 from cloudwright.validator import Validator
 from rich.console import Console
@@ -87,7 +88,10 @@ def design(
 
     # Dry-run: show what the LLM call would look like
     if ctx.obj and ctx.obj.get("dry_run"):
-        from cloudwright.llm.anthropic import GENERATE_MODEL
+        if configured_provider() == "openai":
+            from cloudwright.llm.openai import GENERATE_MODEL
+        else:
+            from cloudwright.llm.anthropic import GENERATE_MODEL
 
         system += _build_constraint_prompt(constraints, provider=provider)
         emit_dry_run(

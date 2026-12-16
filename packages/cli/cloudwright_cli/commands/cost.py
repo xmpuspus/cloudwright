@@ -170,17 +170,17 @@ def _print_single_cost_table(spec: ArchSpec) -> None:
 def _print_multi_cloud_table(
     spec: ArchSpec, providers: list[str], pricing_tier: str, workload_profile: str | None
 ) -> None:
-    all_providers = [spec.provider] + [p for p in providers if p != spec.provider]
+    all_providers = list(dict.fromkeys([spec.provider, *providers]))
     alternatives_map: dict = {spec.provider: spec}
 
     engine = CostEngine()
     with console.status("Computing alternatives..."):
-        alts = engine.compare_providers(spec, providers, workload_profile=workload_profile)
+        alts = engine.compare_providers(
+            spec, providers, pricing_tier=pricing_tier, workload_profile=workload_profile, require_known=True
+        )
         for alt in alts:
             if alt.spec:
-                alternatives_map[alt.provider] = engine.price(
-                    alt.spec, pricing_tier=pricing_tier, workload_profile=workload_profile, require_known=True
-                )
+                alternatives_map[alt.provider] = alt.spec
 
     table = Table(title=f"Multi-Cloud Comparison — {spec.name}")
     table.add_column("Component", style="cyan")

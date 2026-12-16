@@ -243,3 +243,37 @@ def test_legacy_modify_stream_drops_the_saved_quote_before_repricing(client, pri
         assert stages["done"]["spec"]["cost_estimate"]["monthly_total"] == new.monthly_total
     else:
         assert "cost_estimate" not in stages["done"]["spec"]
+
+
+@pytest.mark.parametrize("route", ["/api/design", "/api/design/stream"])
+@pytest.mark.parametrize("has_quote", [False, True])
+def test_design_keeps_automatic_provider_choice_and_the_assessed_quote(client, route, has_quote):
+    assessed = _sample_spec()
+    assessed.provider = "gcp"
+    assessed.region = "us-central1"
+    assessed.metadata = {"requirements": [{"name": "budget", "status": "unknown"}]}
+    assessed.cost_estimate = _sample_cost() if has_quote else None
+    architect = MagicMock(last_usage={})
+    architect.design.return_value = assessed
+
+    with (
+        patch("cloudwright_web.singletons.get_architect", return_value=architect),
+        patch("cloudwright_web.singletons.get_cost_engine") as price_engine,
+    ):
+        response = client.post(route, json={"description": "Generate a GCP web service"})
+
+    assert response.status_code == 200
+    price_engine.assert_not_called()
+    request = architect.design.call_args
+    assert "provider" not in request.kwargs
+    assert request.args[1] is None
+
+    if route.endswith("/stream"):
+        events = [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:")]
+        cost = next(event["cost_estimate"] for event in events if event["stage"] == "costed")
+        spec = next(event["spec"] for event in events if event["stage"] == "done")
+        assert cost == (assessed.cost_estimate.model_dump() if has_quote else None)
+    else:
+        spec = response.json()["spec"]
+    assert spec["provider"] == "gcp"
+    assert spec.get("cost_estimate") == (assessed.cost_estimate.model_dump(exclude_none=True) if has_quote else None)

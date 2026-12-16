@@ -519,3 +519,55 @@ def test_repair_accepts_a_parallel_display_label_change(monkeypatch):
     )
     assert result.name == repair.name
     assert any(edge.label == "API main route" and edge.protocol == "HTTP" for edge in result.connections)
+
+
+@pytest.mark.parametrize("two_stage", [False, True])
+def test_caller_profile_governs_model_postprocessing(two_stage, monkeypatch):
+    original = ArchSpec.from_file(FIXTURES / "base.yaml")
+    payload = original.model_dump()
+    payload["workload_profile"] = "sandbox"
+    for component in payload["components"]:
+        if component["id"] == "db":
+            component["config"]["encryption"] = False
+    encoded = json.dumps(payload)
+    llm = ModelDouble(generated="Choose regional topology" if two_stage else encoded, repaired=encoded)
+    monkeypatch.setattr("cloudwright.designer._match_template_for_design", lambda *_: None)
+
+    result = Architect(llm=llm, repair=False, two_stage=two_stage).design(
+        GENERATED_DESCRIPTION,
+        constraints=Constraints(budget_monthly=500.25, availability=99.95, data_residency=["eu-west-1"]),
+        workload_profile="large",
+    )
+    database = next(component for component in result.components if component.id == "db")
+    assert database.config["encryption"] is True
+    assert result.metadata["design_pricing"]["workload_profile"] == "large"
+    assert "$500.25" in llm.system_prompts[0]
+    assert "target availability: 99.95%" in llm.system_prompts[0]
+    assert "eu-west-1" in llm.user_prompts[0]
+    assert all("eu-west-1" not in prompt for prompt in llm.system_prompts)
+
+
+def test_accepted_repair_cannot_replace_the_caller_workload_with_model_metadata(monkeypatch):
+    original = ArchSpec.from_file(FIXTURES / "base.yaml")
+    repaired = original.model_dump()
+    repaired["name"] = "Accepted repair"
+    repaired["workload_profile"] = "sandbox"
+    repaired["metadata"]["workload_profile"] = "sandbox"
+    for component in repaired["components"]:
+        if component["id"] == "db":
+            component["config"]["encryption"] = False
+    reports = iter(
+        [
+            CritiqueReport(40, "F", [CritiqueFinding("high", "linter", "fixture", "Before")]),
+            CritiqueReport(80, "B", []),
+        ]
+    )
+    monkeypatch.setattr("cloudwright.critique.critique", lambda *_args, **_kwargs: next(reports))
+    monkeypatch.setattr("cloudwright.designer._match_template_for_design", lambda *_: None)
+    llm = ModelDouble(generated=original.to_json(), repaired=json.dumps(repaired))
+
+    result = Architect(llm=llm, two_stage=False).design(GENERATED_DESCRIPTION, workload_profile="large")
+    assert result.name == "Accepted repair"
+    assert result.metadata["critique"]["repair_iterations"] == 1
+    assert result.metadata["design_pricing"]["workload_profile"] == "large"
+    assert next(component for component in result.components if component.id == "db").config["encryption"] is True

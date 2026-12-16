@@ -186,11 +186,29 @@ def test_legacy_compute_instance_alias_remains_exportable_and_priceable(regional
                 label="Web",
                 service="compute_engine",
                 provider="gcp",
-                config={"instance_type": "e2-medium", "zone": "europe-west2-a"},
+                config={"instance_type": "n2-standard-8", "zone": "europe-west2-a"},
             )
         ],
     )
-    assert 'machine_type="e2-medium"' in render(spec).replace(" ", "")
+    assert 'machine_type="n2-standard-8"' in render(spec).replace(" ", "")
     quote = CostEngine(catalog=regional_catalog).estimate(spec, require_known=True)
     assert quote.unpriced_components == []
-    assert quote.monthly_total == 182.50
+    assert quote.monthly_total == 1460.0
+
+
+def test_cloud_sql_exports_a_nondefault_legacy_instance_class_without_a_tier():
+    spec = ArchSpec(
+        name="Legacy Cloud SQL",
+        provider="gcp",
+        region="us-central1",
+        components=[
+            Component(
+                id="db",
+                label="DB",
+                service="cloud_sql",
+                provider="gcp",
+                config={"instance_class": "db-custom-4-16384"},
+            )
+        ],
+    )
+    assert 'tier="db-custom-4-16384"' in render(spec).replace(" ", "")

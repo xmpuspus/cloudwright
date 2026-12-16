@@ -211,7 +211,9 @@ def test_compare_exposes_priced_subtotals_without_a_model(tmp_path):
     for provider in ("aws", "gcp"):
         row = data["providers"][provider]
         assert row["monthly_total"] is None and row["priced_subtotal"] > 0
-    assert "Priced Subtotal" in _run(tmp_path, *args)
+    human = " ".join(_run(tmp_path, *args).split())
+    assert "Priced Subtotal" in human
+    assert "Unknown" in human and "$715.75" in human
 
 
 @pytest.mark.parametrize("missing_sku", [False, True])
@@ -282,3 +284,20 @@ def test_multicloud_cost_uses_the_requested_tier_for_the_alternative_column(tmp_
     )
     total = next(line for line in result.splitlines() if "TOTAL" in line)
     assert f"${selected.monthly_total:,.2f}" in total
+
+
+def test_human_dry_run_discloses_its_model_projection_and_offline_template(monkeypatch):
+    from cloudwright.llm.openai import FAST_MODEL
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    runner = CliRunner()
+    template = runner.invoke(app, ["--dry-run", "design", "AWS three-tier 3-tier web app with RDS and ALB"])
+    assert template.exit_code == 0, template.output
+    assert "Template:" in template.output
+
+    monkeypatch.setenv("CLOUDWRIGHT_LLM_PROVIDER", "openai")
+    monkeypatch.setattr("cloudwright_cli.commands.design._match_template_for_design", lambda *_: None)
+    generated = runner.invoke(app, ["--dry-run", "design", "AWS web app"])
+    assert generated.exit_code == 0, generated.output
+    assert f"Projection: {FAST_MODEL}" in generated.output

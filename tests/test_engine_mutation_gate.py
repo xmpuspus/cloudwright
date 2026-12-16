@@ -26,7 +26,13 @@ TESTS = {
         "test_architect_chat",
     ),
     "core-schema": ("test_spec", "test_parsing_robust", "test_boundary_in_spec", "test_connection_kind"),
-    "core-plan": ("test_planner", "test_exporter", "test_hcl_escape", "test_gcp_deployment_pricing"),
+    "core-plan": (
+        "test_planner",
+        "test_exporter",
+        "test_exporter_pulumi_dispatch",
+        "test_hcl_escape",
+        "test_gcp_deployment_pricing",
+    ),
     "core-policy": (
         "test_change_review",
         "test_critique",
@@ -122,9 +128,12 @@ EXCLUSIONS = "not test_cost_with_comparison and not test_cost_multi_cloud_compar
 def selected_suites():
     diff = subprocess.check_output(["git", "diff", "--name-only", "-z", "HEAD"], cwd=ROOT, timeout=10)
     paths = {os.fsdecode(path) for path in diff.split(b"\0") if path}
-    if not paths or paths - ROUTES.keys():
+    routes = [
+        ROUTES.get(path, PLAN if path.startswith("packages/core/cloudwright/exporter/") else ()) for path in paths
+    ]
+    if not routes or any(not suites for suites in routes):
         return paths, set(TESTS)
-    return paths, {suite for path in paths for suite in ROUTES[path]}
+    return paths, {suite for suites in routes for suite in suites}
 
 
 def test_engine_mutation_gate(tmp_path):

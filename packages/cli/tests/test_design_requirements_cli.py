@@ -240,6 +240,8 @@ def test_single_cloud_cost_discloses_transfer_and_unpriced_items(tmp_path, missi
     assert "priced subtotal" in output
     assert "Transfer volumes were unavailable" in output
     assert ("Total unknown. No price for web." in output) is missing_sku
+    assert "Pricing confidence: low" in output
+    assert ("formula or fallback" in output) is any(row["estimated"] for row in estimate["breakdown"])
 
 
 def test_design_dry_run_discloses_requirements_and_pricing_inputs(tmp_path):

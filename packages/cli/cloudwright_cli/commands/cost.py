@@ -163,10 +163,8 @@ def _print_single_cost_table(spec: ArchSpec) -> None:
     console.print(f"[dim]Prices as of {prices_as_of}. {est.pricing_confidence_detail}.[/dim]")
 
     if est.pricing_confidence != "high":
-        console.print(
-            "[yellow]Pricing confidence: low[/yellow] — one or more services used formula/fallback "
-            "pricing, not real catalog data. Treat totals as rough estimates."
-        )
+        explanation = " Some prices use a formula or fallback." if any(item.estimated for item in est.breakdown) else ""
+        console.print(f"[yellow]Pricing confidence: low[/yellow].{explanation}")
 
 
 def _print_multi_cloud_table(

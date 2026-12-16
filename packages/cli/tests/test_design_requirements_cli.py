@@ -248,3 +248,26 @@ def test_design_dry_run_discloses_requirements_and_pricing_inputs(tmp_path):
     assert request["constraints"]["regions"] == ["us-central1"]
     assert request["pricing_tier"] == "reserved_1yr"
     assert request["workload_profile"] == "large"
+
+
+def test_multicloud_cost_uses_the_requested_tier_for_the_alternative_column(tmp_path):
+    spec = ArchSpec.from_file(FIXTURES / "base.yaml")
+    web = next(component for component in spec.components if component.id == "web")
+    web.config = {"instance_type": "t3.medium"}
+    spec.components = [web]
+    spec.connections = []
+    filename = tmp_path / "compare.yaml"
+    filename.write_text(spec.to_yaml())
+
+    engine = CostEngine()
+    [selected] = engine.compare_providers(
+        spec, ["gcp"], pricing_tier="reserved_1yr", workload_profile="large", require_known=True
+    )
+    [default] = engine.compare_providers(spec, ["gcp"])
+    assert selected.monthly_total is not None
+    assert selected.monthly_total != default.monthly_total
+    result = _run(
+        tmp_path, "cost", filename, "--compare", "gcp", "--pricing-tier", "reserved_1yr", "--workload-profile", "large"
+    )
+    total = next(line for line in result.splitlines() if "TOTAL" in line)
+    assert f"${selected.monthly_total:,.2f}" in total

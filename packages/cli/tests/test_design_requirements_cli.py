@@ -191,3 +191,24 @@ def test_single_cloud_cost_discloses_transfer_and_unpriced_items(tmp_path, missi
     assert "priced subtotal" in output
     assert "Transfer volumes were unavailable" in output
     assert ("Total unknown. No price for web." in output) is missing_sku
+
+
+def test_design_dry_run_discloses_requirements_and_pricing_inputs(tmp_path):
+    output = _run(
+        tmp_path,
+        "--json",
+        "--dry-run",
+        "design",
+        "A GCP web application",
+        "--availability",
+        "99.95",
+        "--pricing-tier",
+        "reserved_1yr",
+        "--workload-profile",
+        "large",
+    )
+    request = json.loads(output)["data"]["dry_run"]
+    assert request["constraints"]["availability"] == pytest.approx(99.95)
+    assert request["constraints"]["regions"] == ["us-central1"]
+    assert request["pricing_tier"] == "reserved_1yr"
+    assert request["workload_profile"] == "large"

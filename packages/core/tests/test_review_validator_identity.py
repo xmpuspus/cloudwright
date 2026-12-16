@@ -310,3 +310,30 @@ def test_duplicate_parallel_labels_preserve_occurrences_without_claiming_identit
     rows = [row for row in changed.findings if (row.after or row.before).code == "HIPAA:encryption_in_transit"]
     assert changed.decision == "violated"
     assert {(row.disposition, row.introduced_blocker) for row in rows} == {("existing", False), ("introduced", True)}
+
+
+def test_fedramp_keeps_provider_identity_for_the_same_unauthorized_region():
+    base = ArchSpec.from_file(FIXTURE).model_copy(update={"region": "us-west-1"})
+    head = base.model_copy(deep=True)
+    head.components.append(
+        Component(
+            id="azure-archive",
+            provider="azure",
+            service="blob_storage",
+            label="Archive",
+            config={"region": "us-west-1", "encryption": True},
+        )
+    )
+    options = ChangeReviewOptions(compliance=["fedramp"], requirements=["no-introduced-blockers"])
+    report = review_change(base, head, options)
+    rule = "FedRAMP Moderate:authorized_regions:us-west-1"
+    findings = [row for row in report.findings if row.after and row.after.rule_id == rule]
+    assert report.decision == "violated"
+    assert {(row.disposition, row.introduced_blocker) for row in findings} == {
+        ("existing", False),
+        ("introduced", True),
+    }
+    assert len({row.id for row in findings}) == 2
+    introduced = next(row for row in findings if row.introduced_blocker)
+    assert "azure" in introduced.after.message
+    assert "region_provider" not in introduced.model_dump()["after"]

@@ -122,7 +122,7 @@ ROUTES = {
     ".github/actions/cloudwright-pr-comment/render_comment.py": ("action-writer",),
     ".github/actions/cloudwright/format-comment.py": ("action-writer",),
 }
-EXCLUSIONS = "not test_cost_with_comparison and not test_cost_multi_cloud_comparison and not test_terraform_validate"
+EXCLUSIONS = "not test_terraform_validate"
 
 
 def selected_suites():

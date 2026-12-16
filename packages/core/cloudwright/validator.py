@@ -797,18 +797,21 @@ def _check_fedramp(spec: ArchSpec) -> ValidationResult:
     # us-west-1 are NOT FedRAMP-authorized). We use explicit allowlists.
     locations = _get_locations(spec)
     unresolved = {provider for provider, region in locations if region is None}
-    unauthorized = {
-        region
+    unauthorized_locations = {
+        (provider, region)
         for provider, region in locations
         if region is not None and region not in _FEDRAMP_REGIONS.get(provider, set())
     }
+    unauthorized = {region for _, region in unauthorized_locations}
+    unknown_locations = {(provider, f"{provider} (location unknown)") for provider in unresolved}
     checks.append(
         ValidationCheck(
             name="authorized_regions",
             category="compliance",
             passed=not (unauthorized or unresolved),
-            subjects=sorted(unauthorized | {f"{provider} (location unknown)" for provider in unresolved}),
+            subjects=sorted(unauthorized | {region for _, region in unknown_locations}),
             subject_kind="region",
+            region_subjects=sorted(unauthorized_locations | unknown_locations),
             severity="critical",
             detail=_location_issues(
                 unauthorized, unresolved, "Unauthorized regions", "All deployment regions are FedRAMP-authorized"

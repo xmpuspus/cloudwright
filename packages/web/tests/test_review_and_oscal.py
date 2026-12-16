@@ -195,3 +195,25 @@ def test_paired_pricing_failure_keeps_review_evidence_and_refuses_policy(client,
     assert report["cost"]["delta_monthly"] is None
     assert report["changes"][0]["path"] == ["web", "config", "count"]
     assert report["changes"][0]["after"] == 4
+
+
+@pytest.mark.parametrize(("index", "field", "value"), [(0, "instance_type", ["m5.large"]), (1, "storage_gb", -1)])
+def test_paired_review_returns_a_client_error_for_malformed_current_price_inputs(client, index, field, value):
+    head = _sample_spec()
+    head["components"][index]["config"][field] = value
+    response = client.post("/api/review/change", json={"base": _sample_spec(), "head": head})
+    assert response.status_code == 422
+    assert "review" not in response.json()
+
+
+def test_paired_review_reads_saved_quotes_without_current_pricing_validation(client):
+    spec = _sample_spec()
+    spec["components"] = [
+        {"id": "bucket", "service": "s3", "provider": "aws", "label": "Storage", "config": {"count": None}}
+    ]
+    spec["cost_estimate"] = {"monthly_total": 25, "region": "us-east-1", "breakdown": []}
+    response = client.post("/api/review/change", json={"base": spec, "head": spec, "saved": True})
+    assert response.status_code == 200, response.text
+    cost = response.json()["review"]["cost"]
+    assert cost["head"]["status"] == "saved"
+    assert cost["delta_monthly"] == 0

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
+from cloudwright.cost import MAX_COMPARISON_PROVIDERS, ProviderComparisonTarget
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
@@ -162,8 +163,9 @@ def register(mcp: FastMCP) -> None:
             ),
         ],
         providers: Annotated[
-            list[str],
+            list[ProviderComparisonTarget],
             Field(
+                max_length=MAX_COMPARISON_PROVIDERS,
                 description=(
                     "List of target provider slugs to compare against. Values: 'aws', "
                     "'gcp', 'azure', 'databricks'. Returns one result per target."
@@ -171,12 +173,16 @@ def register(mcp: FastMCP) -> None:
                 examples=[["gcp", "azure"], ["aws", "gcp"]],
             ),
         ],
+        require_known: Annotated[
+            bool, Field(description="Return an unknown total when pricing is incomplete.")
+        ] = False,
     ) -> list[dict]:
         """Compare an architecture's **service mapping** across cloud providers.
 
         Returns one translated ArchSpec per target provider, showing which
         services the original would become on each. Use this to understand
-        architectural portability and equivalent services.
+        architectural portability and equivalent services. The target uses the
+        matching catalog region where available, or the target's default region.
 
         When to use vs `compare_provider_costs`: This tool returns full
         alternative **architectures** (with components, connections, tiers).
@@ -189,5 +195,5 @@ def register(mcp: FastMCP) -> None:
         from cloudwright.spec import ArchSpec
 
         spec = ArchSpec.model_validate(spec_json)
-        alternatives = CostEngine().compare_providers(spec, providers, require_known=True)
+        alternatives = CostEngine().compare_providers(spec, providers, require_known=require_known)
         return [a.model_dump(exclude_none=True) | {"monthly_total": a.monthly_total} for a in alternatives]

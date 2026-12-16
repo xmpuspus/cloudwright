@@ -15,7 +15,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from cloudwright import __version__
-from cloudwright.cost import CostEngine
+from cloudwright.cost import CostEngine, has_invalid_pricing_quantities
 from cloudwright.critique import CritiqueFinding, CritiqueReport, critique
 from cloudwright.design_constraints import design_options
 from cloudwright.spec import ArchSpec, ComponentCost, CostEstimate
@@ -28,6 +28,12 @@ _MISSING = object()
 _PRICING_ERRORS = (OSError, TypeError, ValueError, ArithmeticError, sqlite3.Error, RuntimeError)
 Scope = Literal["spec", "component", "boundary", "connection"]
 Decision = Literal["advisory", "satisfied", "violated", "missing-evidence"]
+_SKU_KEYS = frozenset({"instance_type", "machine_type", "vm_size", "instance_class", "node_type"})
+_TIER_SKU_SERVICES = frozenset({"rds", "aurora", "cloud_sql", "azure_sql", "elasticache", "memorystore", "azure_cache"})
+
+
+class InvalidReviewPricing(ValueError):
+    """A current quote needs valid configuration values."""
 
 
 class ChangeReviewOptions(BaseModel):
@@ -60,6 +66,25 @@ class ChangeReviewOptions(BaseModel):
         if self.saved and (self.pricing_tier != "on_demand" or self.workload_profile is not None):
             raise ValueError("Saved quotes cannot be combined with a different pricing tier or workload profile.")
         return self
+
+
+def validate_review_pricing(base: ArchSpec | None, head: ArchSpec, *, saved: bool) -> None:
+    """Validate caller input for a current quote before accessing the catalog."""
+    if saved:
+        return
+    for spec in (base, head):
+        if spec is None:
+            continue
+        if has_invalid_pricing_quantities(spec):
+            raise InvalidReviewPricing("Pricing quantities must be finite and non-negative.")
+        for component in spec.components:
+            keys = _SKU_KEYS | {"tier"} if component.service in _TIER_SKU_SERVICES else _SKU_KEYS
+            if any(
+                value is not None and not isinstance(value, str)
+                for key, value in component.config.items()
+                if key in keys
+            ):
+                raise InvalidReviewPricing("Pricing SKU values must be text.")
 
 
 class Revision(BaseModel):
@@ -265,6 +290,8 @@ def _finding_groups(findings: list[CritiqueFinding]) -> dict[tuple[str, str, str
             scope, subject = "connection", _canonical(finding.connection)
         elif finding.component:
             scope, subject = "component", finding.component
+        elif finding.region_provider:
+            scope, subject = "region", finding.region_provider
         else:
             scope, subject = "architecture", ""
         groups[finding.source, finding.rule_id or finding.code, scope, subject].append(finding)

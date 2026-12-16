@@ -10,7 +10,13 @@ from typing import Annotated
 import typer
 import yaml
 from cloudwright import ArchSpec
-from cloudwright.change_review import ChangeReview, ChangeReviewOptions, review_change
+from cloudwright.change_review import (
+    ChangeReview,
+    ChangeReviewOptions,
+    InvalidReviewPricing,
+    review_change,
+    validate_review_pricing,
+)
 
 from cloudwright_cli.output import emit_error, emit_success, is_json_mode
 
@@ -44,7 +50,11 @@ def check(
         )
         baseline = ArchSpec.from_file(base)
         proposal = ArchSpec.from_file(head)
+        validate_review_pricing(baseline, proposal, saved=options.saved)
         result = review_change(baseline, proposal, options, base_git_sha=base_sha, head_git_sha=head_sha)
+    except InvalidReviewPricing as exc:
+        emit_error(ctx, exc, code="invalid_configuration", exit_code=2)
+        return
     except (TypeError, ArithmeticError):
         emit_error(
             ctx,

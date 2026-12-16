@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 from cloudwright.spec import ArchSpec, Component
 
 
@@ -84,7 +85,8 @@ class TestReviewChange:
         assert result.structuredContent is None
 
 
-def test_pricing_failure_carries_structured_evidence(register_tools, monkeypatch):
+@pytest.mark.parametrize(("introduce_blocker", "decision"), [(False, "missing-evidence"), (True, "violated")])
+def test_pricing_failure_carries_structured_evidence(register_tools, monkeypatch, introduce_blocker, decision):
     from cloudwright.cost import CostEngine
     from cloudwright_mcp.tools import review
 
@@ -93,11 +95,32 @@ def test_pricing_failure_carries_structured_evidence(register_tools, monkeypatch
 
     monkeypatch.setattr(CostEngine, "estimate", unavailable)
     tool = register_tools(review)["review_change"]
-    base = _flawed_spec_dict()
-    head = _flawed_spec_dict()
-    head["components"][0]["config"]["count"] = 4
-    result = tool(base=base, head=head, requirements=["no-introduced-blockers"])
+    base = ArchSpec(
+        name="Storage review",
+        components=[
+            Component(id="store", label="Store", provider="aws", service="s3", config={"encryption_at_rest": True})
+        ],
+    )
+    head = base.model_copy(deep=True)
+    head.components[0].config.update(encryption_at_rest=not introduce_blocker, versioning=True)
+    result = tool(
+        base=base.model_dump(),
+        head=head.model_dump(),
+        compliance=["soc2"],
+        requirements=["no-introduced-blockers"],
+    )
     assert result.isError
     report = result.structuredContent["review"]
-    assert report["decision"] == "missing-evidence"
+    assert report["decision"] == decision
+    assert report["cost"]["head"]["status"] == "failed"
     assert report["changes"]
+    assert (
+        any(
+            row["disposition"] == "introduced"
+            and row["introduced_blocker"]
+            and row["after"]["source"] == "validator"
+            and row["after"]["component"] == "store"
+            for row in report["findings"]
+        )
+        is introduce_blocker
+    )

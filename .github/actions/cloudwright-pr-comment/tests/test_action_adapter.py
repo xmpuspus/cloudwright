@@ -319,6 +319,25 @@ def test_candidate_workflows_assess_json_with_read_only_tokens():
     inputs = preview["jobs"]["preview"]["steps"][-1]["with"]
     assert inputs["install-source"] == "candidate" and inputs["comment"] == "false"
     assert inputs["artifact-name"] == "cloudwright-pr-review-v1-${{ github.run_attempt }}"
+    assert inputs["discover-spec"] == "${{ vars.CLOUDWRIGHT_SPEC_PATH == '' }}"
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+def test_discovery_prefers_a_changed_architecture_over_the_fallback(tmp_path, action):
+    flow = ActionHarness(tmp_path)
+    flow.put("default.yaml", "fixture: with-controls\n")
+    flow.put("service-spec.yaml", "fixture: base\n")
+    base = flow.commit("Create default and service architecture")
+    flow.put("service-spec.yaml", "fixture: head-saved\n")
+    flow.put(".github/config-spec.yaml", "unrelated: true\n")
+    head = flow.commit("Resize the service architecture")
+    outputs, report, body = flow.collect(
+        action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_SPEC="default.yaml", CW_DISCOVER_SPEC="true"
+    )
+    assert report["head_spec"] == "service-spec.yaml"
+    assert report["cost_delta_monthly"] == pytest.approx(140.16)
+    assert "Selected one of 1 changed architecture paths" in body
+    assert flow.gate(action, outputs).returncode == 0
 
 
 def test_candidate_artifact_identifies_its_run_attempt(tmp_path):

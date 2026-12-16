@@ -5,7 +5,7 @@ Cloudwright’s PR Preview compares the configured ArchSpec at the pull request�
 ## Set up a review
 
 1. Copy `.github/workflows/cloudwright-pr-preview.yml` and `.github/actions/cloudwright-pr-comment/` into your repository. To use the Architecture Check adapter, copy `.github/actions/cloudwright/` as well. For automated comments, add `.github/workflows/cloudwright-pr-comment-publish.yml` to the default branch before running the candidate workflow on a PR.
-2. Set `spec-path` to the repository-relative ArchSpec path. Cloudwright’s own workflows read `CLOUDWRIGHT_SPEC_PATH` or use `packages/core/cloudwright/data/templates/three_tier_web.yaml`.
+2. Set `spec-path` to the repository-relative ArchSpec path. Cloudwright’s own workflows use `CLOUDWRIGHT_SPEC_PATH` when set. Otherwise they look for a changed architecture path and use the packaged three-tier template as a fallback.
 3. Use `install-source: release` and a published `release-version` in a repository that consumes the action. Cloudwright’s own workflows set `install-source: candidate` to build and install both core and CLI from the checkout. For a local action, check out the PR head with base history available. Use `persist-credentials: false` for that checkout.
 4. Give the candidate jobs read-only permissions and use `comment: 'false'`. The comment publisher alone receives `pull-requests: write`. Use the artifact name `cloudwright-pr-review-v1-${{ github.run_attempt }}` with the supplied publisher. Fork and Dependabot runs use the summary and artifact.
 
@@ -15,7 +15,7 @@ The paired check runs locally in the job using the installed Cloudwright package
 
 The comment identifies the base and head commits, the configured spec, current cost estimates and their monthly difference, structured architecture changes, and the finding lifecycle and policy result. The artifact keeps the redacted data for the same assessment. A missing baseline or head keeps the paired cost delta unknown. If Git identifies a rename, the workflow follows the old path at base and the new path at head. ArchSpecs may be YAML or JSON. On runs outside pull requests, a previous step can generate the architecture file inside the workspace. The report labels the checkout commit as the workspace commit when assessing those files.
 
-The supplied workflows trigger for changes to YAML, JSON, Terraform, Terraform-state paths and action files. Configure the spec path for the architecture you want assessed. An assessment of that architecture applies only to the named spec. The report identifies Terraform-related changes and marks preview evidence unavailable. A required preview fails if its evidence is missing. The workflow operates on the ArchSpec and reports coverage for Terraform changes based on their paths.
+The supplied workflows trigger for changes to YAML, JSON, Terraform, Terraform-state paths and action files. Discovery recognizes file names with `arch`, `architecture`, `spec` or `archspec` as distinct words, and files in `examples/change-review/`. It selects the first matching path in sorted order, reports how many matched, and excludes `.github/`. Set `CLOUDWRIGHT_SPEC_PATH` to assess a specific file. The report applies to the named spec and identifies Terraform-related changes. Preview evidence is unavailable in this workflow. A required preview fails when its evidence is missing.
 
 When Architecture Check uses a custom policy, it evaluates the policy file from the base revision and reports proposed changes to that file. Its optional head-only checks report aggregate results. Published comments and artifacts contain selected comparison values, field changes, finding counts, status codes and provenance. Raw plans, specs, policy files, field values outside the display allowlist, and detailed subprocess diagnostics stay on the runner.
 
@@ -30,6 +30,7 @@ Add `require: no-introduced-blockers` to reject introduced blockers, or add `pre
 | Input | Default | Purpose |
 |---|---|---|
 | `spec-path` (PR Preview) or `spec-file` (Architecture Check) | Required | Repository-relative ArchSpec path |
+| `discover-spec` | `false` | Look for a changed architecture path on a PR and use the configured path if discovery finds none |
 | `compliance` | `soc2` | Comma-separated frameworks |
 | `require` | Empty | Comma-separated `no-introduced-blockers` and `preview` requirements |
 | `install-source` | `release` | Install a release or the checked-out candidate |
@@ -40,7 +41,7 @@ Add `require: no-introduced-blockers` to reject introduced blockers, or add `pre
 | `github-token` | Job token | Token for the optional comment step |
 | `comment-author` | `github-actions[bot]` | Comment owner to match when using a custom token |
 | `python-version` | `3.12` | Python runtime |
-| `workload-profile` (PR Preview) | Empty | Set the same workload profile on both estimates |
+| `workload-profile` (PR Preview) | Empty | Set the same workload profile on both estimates. An empty value uses a supported profile saved on the proposal when present. |
 | `base-ref` (PR Preview) | Previous commit on non-PR runs | Select a baseline Git reference on a non-PR run |
 | `old-spec-file` (Architecture Check) | Empty | Local baseline spec for a non-PR run |
 | `checks` (Architecture Check) | `validate,cost,score,lint` | Optional supplemental checks. Paired cost and comparison use the shared check. |

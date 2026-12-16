@@ -183,6 +183,7 @@ def _evaluate_policy(report, head, policy, workload, fail_on):
         evaluation = engine.evaluate(current, rules, cost_estimate=estimate)
     except Exception:
         raise ReviewError("Custom policy could not evaluate the head specification and its current pricing.") from None
+    report["policy"]["evaluated"] = True
     report["diagnostics"].append(
         f"Baseline custom policy on current head pricing returned {evaluation.deny_count} denied and "
         f"{evaluation.warn_count} warning rules."
@@ -280,6 +281,15 @@ def _supplemental(report, checks, files, frameworks, workload, fail_on):
     return worst
 
 
+def _candidate_architecture(path):
+    location = PurePosixPath(path)
+    if location.suffix.lower() not in (".yaml", ".yml", ".json") or path.startswith(".github/"):
+        return False
+    return path.startswith("examples/change-review/") or bool(
+        re.search(r"(?:^|[-_.])(?:arch|architecture|spec|archspec)(?:$|[-_.])", location.stem.lower())
+    )
+
+
 def _inputs(report, scratch, opts):
     pr = opts.get("CW_EVENT") == "pull_request"
     base_input, head_input = opts.get("CW_BASE_SHA", ""), opts.get("CW_HEAD_SHA", "")
@@ -289,6 +299,8 @@ def _inputs(report, scratch, opts):
     base_ref = base_input or opts.get("CW_BASE_REF")
     if base_ref:
         base = _commit(base_ref)
+    elif not pr and opts.get("CW_OLD_SPEC"):
+        base = None
     else:
         parent = _git("rev-parse", "--verify", "HEAD~1")
         if parent.returncode == 0:
@@ -308,6 +320,13 @@ def _inputs(report, scratch, opts):
     )
 
     path = _path(opts.get("CW_SPEC", ""))
+    if pr and opts.get("CW_DISCOVER_SPEC") == "true":
+        candidates = sorted({renames.get(item, item) for item in paths if _candidate_architecture(item)})
+        if candidates:
+            path = candidates[0]
+            report["diagnostics"].append(f"Selected one of {len(candidates)} changed architecture paths.")
+        else:
+            report["diagnostics"].append("Used the default architecture because no changed path matched discovery.")
     old_path = next((old for old, new in renames.items() if new == path), path)
     new_path = renames.get(path, path)
     report["head_spec"] = public_path(new_path)

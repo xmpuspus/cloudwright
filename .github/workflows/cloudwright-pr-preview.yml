@@ -35,6 +35,7 @@ jobs:
         uses: ./.github/actions/cloudwright-pr-comment
         with:
           spec-path: ${{ vars.CLOUDWRIGHT_SPEC_PATH || 'packages/core/cloudwright/data/templates/three_tier_web.yaml' }}
+          discover-spec: ${{ vars.CLOUDWRIGHT_SPEC_PATH == '' }}
           compliance: soc2
           install-source: candidate
           comment: 'false'

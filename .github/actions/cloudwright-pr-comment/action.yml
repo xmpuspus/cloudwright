@@ -7,6 +7,10 @@ inputs:
   spec-path:
     description: Repository-relative ArchSpec path
     required: true
+  discover-spec:
+    description: Prefer a changed architecture path on pull requests and use spec-path as a fallback
+    required: false
+    default: 'false'
   base-ref:
     description: Baseline Git reference on non-PR runs
     required: false
@@ -109,6 +113,7 @@ runs:
               github.actor != 'dependabot[bot]' &&
               contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association) }}
         CW_SPEC: ${{ inputs.spec-path }}
+        CW_DISCOVER_SPEC: ${{ inputs.discover-spec }}
         CW_BASE_REF: ${{ inputs.base-ref }}
         CW_WORKLOAD: ${{ inputs.workload-profile }}
       run: python "$GITHUB_ACTION_PATH/action_runtime.py" collect

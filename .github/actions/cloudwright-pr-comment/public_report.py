@@ -73,6 +73,7 @@ def _expense(cost):
     return {
         "status": safe_id(estimate.get("status")),
         "monthly_total": money(estimate.get("monthly_total")),
+        "priced_subtotal": money(estimate.get("priced_subtotal")),
         "priced_rows": priced if isinstance(estimate.get("breakdown"), list) else None,
         "reported_rows": len(rows) + len(unpriced) if isinstance(estimate.get("breakdown"), list) else None,
         "unpriced_count": len(unpriced),
@@ -199,9 +200,12 @@ def render(report: dict, marker: str) -> str:
         lines.append(f"- Terraform-related paths changed: {changes}. Terraform plan evidence unavailable.")
     if report.get("policy"):
         policy = report["policy"]
-        lines.append(f"- Custom policy evaluated from the {policy['source']} revision.")
+        if policy.get("evaluated"):
+            lines.append(f"- Custom policy evaluated from the {policy['source']} revision.")
+        else:
+            lines.append(f"- Custom policy from the {policy['source']} revision remains unevaluated.")
         if policy["changed"]:
-            lines.append("- This PR changes the custom policy file. The review used the approved baseline.")
+            lines.append("- This PR changes the custom policy file. The approved baseline governs the check.")
     review = report.get("review")
     if review:
         cost = review["cost"]
@@ -218,6 +222,8 @@ def render(report: dict, marker: str) -> str:
                 lines.append(f"- {label.title()} pricing failed.")
             if coverage["reported_rows"] is not None:
                 lines.append(f"- {label.title()} priced rows: {coverage['priced_rows']}/{coverage['reported_rows']}.")
+            if coverage["monthly_total"] is None and coverage["priced_subtotal"] is not None:
+                lines.append(f"- {label.title()} priced subtotal: {_price(coverage['priced_subtotal'], currency)}.")
             if coverage["confidence"]:
                 lines.append(f"- {label.title()} pricing confidence: `{coverage['confidence']}`.")
             if coverage["unpriced_count"] or coverage["omitted_transfers"]:

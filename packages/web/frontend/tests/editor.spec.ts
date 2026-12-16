@@ -246,7 +246,7 @@ test("compare files using the real review API and return from global findings", 
   await expect(page.getByRole("heading", { name: "Architecture review" })).toBeVisible();
   await expect(page.getByLabel("Filter findings")).toHaveValue("all");
   await expect(page.getByRole("button", { name: /Inspect .*has no backup or point-in-time recovery/ })).toBeVisible();
-  await expect(page.getByText("Over budget by $65.75", { exact: true })).toBeVisible();
+  await expect(page.getByText("Over budget by at least $65.75", { exact: true })).toBeVisible();
 });
 
 test("removing the baseline cancels a replacement that is still opening", async ({ page }) => {

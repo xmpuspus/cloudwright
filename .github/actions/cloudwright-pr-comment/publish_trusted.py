@@ -275,16 +275,13 @@ def _plan_lines(plan, changed_count, head):
         lines.append(f"- Terraform plan source: `{source}`.")
     if digest is not None:
         lines.append(f"- Terraform plan digest: `{_digest(digest)}`.")
+    revision_status = plan.get("revision_status", "unverified")
+    matched_head = source == head and digest is not None and revision_status == "matched"
     sizes = plan.get("examined_resources"), plan.get("unsupported_actions")
     if status in ("complete", "partial"):
         examined, unsupported = map(count, sizes)
         require(
-            source == head
-            and digest is not None
-            and version is not None
-            and counts is not None
-            and plan.get("revision_status") == "matched"
-            and plan.get("producer") == "terraform",
+            matched_head and version is not None and counts is not None and plan.get("producer") == "terraform",
             "Terraform summary evidence does not match the reviewed head.",
         )
         require(status != "complete" or unsupported == 0, "Complete Terraform coverage has unsupported actions.")
@@ -305,8 +302,21 @@ def _plan_lines(plan, changed_count, head):
                 source is not None
                 and source != head
                 and digest is not None
-                and plan.get("revision_status") == "mismatch",
+                and version is None
+                and revision_status == "mismatch",
                 "Inconsistent stale Terraform source or digest.",
+            )
+        elif status == "missing":
+            require(
+                source is None and digest is None and version is None and revision_status == "unverified",
+                "Missing Terraform evidence cannot include plan metadata.",
+            )
+        elif status == "unsupported":
+            require(matched_head and version is None, "Unsupported Terraform evidence must match the reviewed head.")
+        elif status == "invalid":
+            require(
+                matched_head or (revision_status == "unverified" and digest is None and version is None),
+                "Inconsistent invalid Terraform source or digest.",
             )
     return lines
 

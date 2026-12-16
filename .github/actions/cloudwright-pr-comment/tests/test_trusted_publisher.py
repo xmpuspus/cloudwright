@@ -228,6 +228,12 @@ def test_rejects_complete_plan_without_head_bound_supported_evidence(overrides, 
         publisher.render(report, REPO, RUN, PAIR)
 
 
+def test_plan_rejects_extra_action_names():
+    plan = {**PLAN, "counts": {**PLAN["counts"], "destroy": 1}}
+    with pytest.raises(publisher.PublishError, match="Unexpected Terraform action counts"):
+        publisher.render({**REPORT, "terraform_plan": plan}, REPO, RUN, PAIR)
+
+
 @pytest.mark.parametrize(
     ("status", "preview"),
     [("missing", "skipped"), ("stale", "unavailable"), ("invalid", "failed"), ("unsupported", "unavailable")],
@@ -235,6 +241,48 @@ def test_rejects_complete_plan_without_head_bound_supported_evidence(overrides, 
 def test_unexamined_plan_states_reject_action_counts(status, preview):
     plan = {"status": status, "preview_status": preview, "counts": PLAN["counts"]}
     with pytest.raises(publisher.PublishError, match="cannot include action counts"):
+        publisher.render({**REPORT, "terraform_plan": plan}, REPO, RUN, PAIR)
+
+
+@pytest.mark.parametrize(
+    ("status", "preview", "metadata"),
+    [
+        ("missing", "skipped", {}),
+        ("invalid", "failed", {}),
+        ("invalid", "failed", {"source_revision": PAIR[1], "digest": PLAN["digest"], "revision_status": "matched"}),
+        (
+            "unsupported",
+            "unavailable",
+            {"source_revision": PAIR[1], "digest": PLAN["digest"], "revision_status": "matched"},
+        ),
+    ],
+)
+def test_renders_valid_unexamined_plan_states(status, preview, metadata):
+    plan = {"status": status, "preview_status": preview, **metadata}
+    body = publisher.render({**REPORT, "terraform_plan": plan}, REPO, RUN, PAIR)
+    assert f"Candidate-reported Terraform plan coverage: `{status}`. Preview check: `{preview}`." in body
+    assert "Planned actions:" not in body
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"source_revision": PAIR[0]},
+        {"digest": PLAN["digest"]},
+        {"producer_version": "1.9.8"},
+        {"revision_status": "matched"},
+    ],
+)
+def test_missing_plan_cannot_publish_provenance(metadata):
+    plan = {"status": "missing", "preview_status": "skipped", **metadata}
+    with pytest.raises(publisher.PublishError, match="Missing Terraform evidence"):
+        publisher.render({**REPORT, "terraform_plan": plan}, REPO, RUN, PAIR)
+
+
+@pytest.mark.parametrize("status, preview", [("invalid", "failed"), ("unsupported", "unavailable")])
+def test_unexamined_plan_with_another_source_must_be_stale(status, preview):
+    plan = {**STALE_PLAN, "status": status, "preview_status": preview}
+    with pytest.raises(publisher.PublishError, match="Terraform"):
         publisher.render({**REPORT, "terraform_plan": plan}, REPO, RUN, PAIR)
 
 
@@ -265,13 +313,19 @@ def test_passing_calm_publishes_pinned_digests_and_version():
 def test_generic_calm_checks_cannot_contradict_dedicated_evidence():
     review = {
         **REPORT["review"],
-        "checks": [{"name": "calm-schema", "status": "error"}, {"name": "pattern", "status": "passed"}],
+        "checks": [
+            {"name": "calm-schema", "status": "error"},
+            {"name": "pattern", "status": "failed"},
+            {"name": "preview", "status": "failed"},
+        ],
     }
     calm = {**PASSING_CALM, "schema": "error", "pattern": "skipped"}
-    body = publisher.render({**REPORT, "calm": calm, "review": review}, REPO, RUN, PAIR)
+    body = publisher.render({**REPORT, "calm": calm, "terraform_plan": PLAN, "review": review}, REPO, RUN, PAIR)
     assert "Candidate-reported CALM schema: `error`. Pattern result: `skipped`" in body
+    assert "Preview check: `passed`." in body
     assert "- `calm-schema`:" not in body
     assert "- `pattern`:" not in body
+    assert "- `preview`:" not in body
 
 
 @pytest.mark.parametrize(
@@ -280,6 +334,8 @@ def test_generic_calm_checks_cannot_contradict_dedicated_evidence():
         ({"schema": "failed"}, "lacks its schema result"),
         ({"schema_digest": "0" * 64}, "release pin"),
         ({"validator_version": "0.0.0"}, "release pin"),
+        ({"pattern": "skipped", "schema_digest": "0" * 64}, "release pin"),
+        ({"pattern": "skipped", "validator_version": "0.0.0"}, "release pin"),
     ],
 )
 def test_rejects_calm_verdicts_without_the_pinned_schema_and_validator(overrides, message):
@@ -292,6 +348,20 @@ def test_passing_calm_cannot_include_a_mismatched_relationship():
     report = {**REPORT, "calm": {**PASSING_CALM, "diagnostics": [diagnostic]}}
     with pytest.raises(publisher.PublishError, match="CALM endpoint mismatch"):
         publisher.render(report, REPO, RUN, PAIR)
+
+
+@pytest.mark.parametrize(
+    ("expected", "actual", "message"),
+    [
+        (["web"], ["alb"], "Unexpected CALM relationship endpoints"),
+        (["web", "db"], ["web", "db"], "CALM endpoint mismatch"),
+    ],
+)
+def test_calm_mismatch_requires_distinct_routes_with_both_endpoints(expected, actual, message):
+    diagnostic = {"relationship": "database-access", "expected": expected, "actual": actual}
+    calm = {**PASSING_CALM, "pattern": "failed", "diagnostics": [diagnostic]}
+    with pytest.raises(publisher.PublishError, match=message):
+        publisher.render({**REPORT, "calm": calm}, REPO, RUN, PAIR)
 
 
 @pytest.mark.parametrize(

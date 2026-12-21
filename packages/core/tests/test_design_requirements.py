@@ -98,6 +98,7 @@ def test_aws_template_cannot_be_moved_to_a_google_region():
     [
         (f"Compare this {TEMPLATE_DESCRIPTION} against GCP", COMPARISON_SYSTEM),
         (f"Please compare this {TEMPLATE_DESCRIPTION} to a second design", COMPARISON_SYSTEM),
+        (f"Can you please compare this {TEMPLATE_DESCRIPTION} with GCP?", COMPARISON_SYSTEM),
         ("How can we compare RDS and Aurora?", COMPARISON_SYSTEM),
         ("How should I compare Cloud Run and App Engine?", COMPARISON_SYSTEM),
         ("How do you compare ECS and Fargate?", COMPARISON_SYSTEM),
@@ -368,6 +369,49 @@ def test_failed_repair_leaves_priced_original_intact(monkeypatch):
     assert spec.cost_estimate.monthly_total == pytest.approx(575.59)
     assert spec.metadata["critique"]["repair_iterations"] == 1
     assert llm.calls == ["generate", "generate_fast"]
+
+
+@pytest.mark.parametrize(("profile", "quantity"), [("medium", 3), ("large", 6), ("small", 2)])
+@pytest.mark.parametrize("authored", [None, 0, 4])
+def test_generated_design_uses_profile_sizing_when_quantity_is_missing(profile, quantity, authored):
+    config = {"instance_type": "m5.large"}
+    if authored is not None:
+        config["count"] = authored
+    original = ArchSpec(
+        name="Custom generated design",
+        components=[Component(id="web", service="ec2", provider="aws", label="Web", config=config)],
+    )
+    model = ModelDouble(generated=original.to_json())
+    result = Architect(llm=model, two_stage=False, repair=False).design(GENERATED_DESCRIPTION, workload_profile=profile)
+    assert result.components[0].config["count"] == (quantity if authored is None else authored)
+    assert result.cost_estimate is not None
+    if profile == "medium" and authored is None:
+        repriced = CostEngine().price(result, workload_profile="large")
+        assert repriced.components[0].config["count"] == 6
+
+
+def test_repair_cannot_replace_a_quoted_design_with_failed_pricing_without_a_budget(monkeypatch):
+    original = ArchSpec.from_file(FIXTURES / "base.yaml")
+    repaired = original.model_copy(update={"name": "Pricing unavailable"})
+    actual_price = CostEngine.price
+
+    def price(self, spec, *args, **kwargs):
+        if spec.name == repaired.name:
+            raise OSError("Catalog unavailable")
+        return actual_price(self, spec, *args, **kwargs)
+
+    reports = iter(
+        [
+            CritiqueReport(40, "F", [CritiqueFinding("high", "linter", "original", "Before")]),
+            CritiqueReport(80, "B", []),
+        ]
+    )
+    monkeypatch.setattr(CostEngine, "price", price)
+    monkeypatch.setattr("cloudwright.critique.critique", lambda *args, **kwargs: next(reports))
+    model = ModelDouble(generated=original.to_json(), repaired=repaired.to_json())
+    result = Architect(llm=model, two_stage=False).design(GENERATED_DESCRIPTION)
+    assert result.name == original.name
+    assert result.cost_estimate.monthly_total == pytest.approx(575.59)
 
 
 @pytest.mark.parametrize("proposal", ["remove-db", "remove-all", "add-controls"])

@@ -235,6 +235,34 @@ def test_fedramp_uses_the_allowlist_of_each_deployment_provider():
     assert not check.passed and check.subjects == ["us-central1"]
 
 
+@pytest.mark.parametrize("declared_region", ["us-east-1", "eu-west-1"])
+def test_gdpr_keeps_the_new_aws_occurrence_when_the_same_region_is_already_reported(declared_region):
+    base = ArchSpec(
+        name="Primary GCP and AWS deployment",
+        provider="gcp",
+        region="us-east-1",
+        metadata={"gcp_region": "europe-west1"},
+        components=[Component(id="db", service="cloud_sql", provider="gcp", label="Database")],
+    )
+    head = base.model_copy(deep=True)
+    head.components.append(
+        Component(id="aws-web", service="ec2", provider="aws", label="Web", config={"region": declared_region})
+    )
+    [validation] = Validator().validate(head, compliance=["gdpr"])
+    check = next(item for item in validation.checks if item.name == "data_residency")
+    assert check.region_subjects == [("aws", "us-east-1"), ("gcp", "us-east-1")]
+    review = review_change(
+        base, head, ChangeReviewOptions(compliance=["gdpr"], requirements=["no-introduced-blockers"])
+    )
+    dispositions = [
+        (row.disposition, row.introduced_blocker)
+        for row in review.findings
+        if (row.after or row.before).code == "GDPR:data_residency"
+    ]
+    assert set(dispositions) == {("existing", False), ("introduced", True)}
+    assert len(dispositions) == 2
+
+
 @pytest.mark.parametrize(
     ("framework", "region", "test_zone", "control"),
     [

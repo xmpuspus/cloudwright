@@ -384,12 +384,17 @@ def _valid_pricing_quantity(value: object) -> bool:
         return False
 
 
+def workload_component_defaults(service: str, profile: object) -> dict[str, Any]:
+    """Return the sizing inputs supplied by a supported workload profile."""
+    return _PROFILE_DEFAULTS.get(profile, {}).get(service, {}) if isinstance(profile, str) else {}
+
+
 def _apply_profile(comp: Component, profile: str) -> Component:
     """Return a copy of the component with profile defaults merged into its config.
 
     Profile defaults only fill in missing keys — explicit config always wins.
     """
-    svc_defaults = _PROFILE_DEFAULTS.get(profile, {}).get(comp.service)
+    svc_defaults = workload_component_defaults(comp.service, profile)
     if not svc_defaults:
         return comp
     merged = dict(svc_defaults)

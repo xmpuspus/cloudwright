@@ -296,6 +296,8 @@ def _policy(spec: ArchSpec, constraints: Constraints) -> RequirementResult:
 
 
 def requirements_regressed(previous: ArchSpec, proposed: ArchSpec) -> bool:
+    if previous.cost_estimate is not None and proposed.cost_estimate is None:
+        return True
     before = {item["name"]: item for item in previous.metadata["requirements"]}
     for after in proposed.metadata["requirements"]:
         original = before[after["name"]]

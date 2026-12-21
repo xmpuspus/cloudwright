@@ -58,6 +58,7 @@ _COMPARISON_REQUEST = re.compile(
     r"(?:^|[.!?]\s+)\s*(?:then\s+)?(?:please\s+)?"
     r"(?:(?:help (?:me|us)|(?:can|could|should|would) (?:you|we)|how (?:can|could|do|should) (?:i|we|you)|"
     r"(?:i|we) (?:want|need|would like)(?: to)?|(?:give|show) (?:me|us))\s+)?"
+    r"(?:please\s+)?"
     r"(?:compar(?:e|ing)|(?:an?\s+)?cost comparison|"
     r"(?:(?:calculate|estimate|what is|what would(?: be)?|what's) the )?(?:tco|total cost of ownership))\b"
 )

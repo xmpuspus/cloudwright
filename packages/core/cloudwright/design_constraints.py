@@ -14,7 +14,8 @@ from cloudwright.catalog.store import REGION_MAP
 from cloudwright.cost import VALID_WORKLOAD_PROFILES, CostEngine, has_invalid_pricing_quantities
 from cloudwright.deployment_regions import deployment_locations
 from cloudwright.prompts import DATABASE_SERVICES
-from cloudwright.spec import ArchSpec, Constraints
+from cloudwright.providers.gcp import cloud_sql_availability
+from cloudwright.spec import ArchSpec, Component, Constraints
 from cloudwright.validator import Validator
 
 log = logging.getLogger(__name__)
@@ -150,20 +151,26 @@ def _budget(spec: ArchSpec, constraints: Constraints, *, invalid_quantities: boo
 
 def _region(spec: ArchSpec, constraints: Constraints, provider: str | None) -> RequirementResult:
     name = "region"
-    if not constraints.regions and not provider:
+    if not (constraints.regions or constraints.data_residency or provider):
         return RequirementResult(name=name, status="unknown", reason="No region or provider requirement was supplied.")
     locations = deployment_locations(spec)
     if constraints.regions and any(region and region not in constraints.regions for _, region in locations):
         return RequirementResult(
             name=name, status="violated", reason="A declared region is outside the requested scope."
         )
-    if provider and any(cloud != provider for cloud, _ in locations):
+    if provider and any(cloud.lower() != provider.lower() for cloud, _ in locations):
         return RequirementResult(
             name=name, status="violated", reason="A declared provider is outside the requested scope."
         )
+    residency = _data_residency(locations, constraints.data_residency) if constraints.data_residency else None
+    if residency is not None and residency.status != "met":
+        return residency
     for cloud, region in locations:
-        if not isinstance(region, str) or not region:
+        cloud = cloud.lower()
+        if not isinstance(region, str) or not region.strip():
             return RequirementResult(name=name, status="unknown", reason="A required region was not declared.")
+        if residency is not None and cloud == "gcp" and region in {"EU", "US"}:
+            continue
         if cloud in REGION_MAP and region not in REGION_MAP[cloud]:
             if any(region in known for known in REGION_MAP.values()):
                 return RequirementResult(
@@ -172,9 +179,53 @@ def _region(spec: ArchSpec, constraints: Constraints, provider: str | None) -> R
             return RequirementResult(
                 name=name, status="unknown", reason="The catalog has no region record for the declared provider."
             )
-    return RequirementResult(
+    return residency or RequirementResult(
         name=name, status="met", reason="The design's declared locations match the requested scope."
     )
+
+
+def _data_residency(locations: list[tuple[str, str | None]], scopes: list[str]) -> RequirementResult:
+    allowed = {scope.strip().lower() for scope in scopes}
+    region_codes = {region for regions in REGION_MAP.values() for region in regions}
+    unknown_scope = bool(allowed - region_codes - {"eu", "us"})
+    unresolved = False
+    for cloud, region in locations:
+        cloud = cloud.lower()
+        code = (region or "").lower()
+        record = REGION_MAP.get(cloud, {}).get(code)
+        if record is None and not (cloud == "gcp" and code in {"eu", "us"}):
+            unresolved = True
+            continue
+        area = record[0].split("_", 1)[0] if record else code
+        if code in allowed or area in allowed & {"eu", "us"}:
+            continue
+        if unknown_scope:
+            unresolved = True
+        else:
+            return RequirementResult(
+                name="region",
+                status="violated",
+                reason="A deployment location is outside the requested data residency.",
+            )
+    if unresolved:
+        return RequirementResult(
+            name="region", status="unknown", reason="The catalog cannot establish the requested data residency."
+        )
+    return RequirementResult(
+        name="region", status="met", reason="The design's deployment locations match the requested data residency."
+    )
+
+
+def _has_explicit_single_zone(component: Component) -> bool:
+    config = component.config
+    if component.provider.lower() == "gcp" and component.service == "cloud_sql":
+        try:
+            availability = cloud_sql_availability(config)
+        except ValueError:
+            return False
+        if availability is not None:
+            return availability == "ZONAL"
+    return config.get("multi_az") is False
 
 
 def _availability(spec: ArchSpec, constraints: Constraints) -> RequirementResult:
@@ -187,12 +238,7 @@ def _availability(spec: ArchSpec, constraints: Constraints) -> RequirementResult
             name=name, status="violated", reason="The availability target is outside its valid range."
         )
     if target >= HIGH_AVAILABILITY_TARGET and any(
-        c.service in DATABASE_SERVICES
-        and (
-            c.config.get("multi_az") is False
-            or (c.service == "cloud_sql" and str(c.config.get("availability_type", "")).strip().upper() == "ZONAL")
-        )
-        for c in spec.components
+        c.service in DATABASE_SERVICES and _has_explicit_single_zone(c) for c in spec.components
     ):
         return RequirementResult(
             name=name,

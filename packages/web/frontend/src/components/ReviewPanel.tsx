@@ -64,7 +64,12 @@ interface CalmDiagnostic {
 interface ChangeReview {
   changes: FieldChange[];
   findings: FindingChange[];
-  cost: { base: Price | null; head: Price | null; delta_monthly: number | null };
+  cost: {
+    base: Price | null;
+    head: Price | null;
+    delta_monthly: number | null;
+    delta_basis?: "monthly-total" | "priced-subtotal" | null;
+  };
   pricing_inputs: PricingOptions;
   decision: string;
   checks: ReviewCheck[];
@@ -142,7 +147,7 @@ function ChangeSummary({ report, onInspectEdge, edgeRef }: {
   onInspectEdge: (diagnostic: CalmDiagnostic) => void;
   edgeRef: (id: string, element: HTMLButtonElement | null) => void;
 }) {
-  const { base, head, delta_monthly } = report.cost;
+  const { base, head, delta_monthly, delta_basis } = report.cost;
   const basePrices = new Map(base?.breakdown?.map((line) => [line.component_id, line.monthly]));
   const headPrices = new Map(head?.breakdown?.map((line) => [line.component_id, line.monthly]));
   const changedCosts = [...new Set([...basePrices.keys(), ...headPrices.keys()])].filter(
@@ -153,7 +158,7 @@ function ChangeSummary({ report, onInspectEdge, edgeRef }: {
       <dl className="review-totals">
         <div><dt>Base / month</dt><dd>{money(base?.monthly_total)}</dd></div>
         <div><dt>Current / month</dt><dd>{money(head?.monthly_total)}</dd></div>
-        <div><dt>Change / month</dt><dd>{money(delta_monthly)}</dd></div>
+        <div><dt>{delta_basis === "priced-subtotal" ? "Priced subtotal change / month" : "Change / month"}</dt><dd>{money(delta_monthly)}</dd></div>
         <div><dt>Policy verdict</dt><dd>{report.decision}</dd></div>
         <div><dt>Introduced blockers</dt><dd>{report.introduced_blockers ?? "Unknown"}</dd></div>
       </dl>

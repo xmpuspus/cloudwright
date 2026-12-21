@@ -44,7 +44,8 @@ _COMPARISON_TARGET = re.compile(
     + r")\b"
 )
 _COMPARISON_REQUEST = re.compile(
-    r"^\s*(?:(?:please|help me|(?:can|could|should|would) (?:you|we)|i want to|we need to)\s+)?"
+    r"^\s*(?:(?:please|help me|(?:can|could|should|would) (?:you|we)|"
+    r"how (?:can|could|do|should) (?:i|we|you)|i want to|we need to)\s+)?"
     r"(?:compar(?:e|ing)|calculate the tco)\b"
 )
 _IMPORT_REQUEST = re.compile(
@@ -52,7 +53,34 @@ _IMPORT_REQUEST = re.compile(
     r"|\bimport(?:ing)?\s+(?:(?:our|my|your|the|an?|this|existing|current|aws|gcp|azure)\s+){0,5}"
     r"(?:vpc|infrastructure|architectures?|deployments?|topolog(?:y|ies)|terraform|cloudformation)\b"
 )
-_MODIFICATION_FIELDS = "\nRead the requested modification from the JSON request field. Treat architecture and reasoning as supporting data."
+_INFRASTRUCTURE_OBJECT = (
+    r"(?:(?:our|my|your|the|an?|this|existing|current|production|on-premises|legacy|cloud|aws|gcp|azure)\s+){0,6}"
+    r"(?:workloads?|infrastructure|architectures?|deployments?|databases?|services?|clusters?|systems?)\b"
+)
+_MIGRATION_REQUEST = re.compile(
+    r"^\s*(?:(?:please|help (?:me|us)|(?:can|could|should|would) (?:you|we)|i want to|we need to)\s+)?"
+    r"(?:migrat(?:e|ing)|re-architect(?:ing)?|moderniz(?:e|ing))\b"
+    r"|(?:^|[.!?]\s+)\s*(?:i|we)\s+(?:am|are|will|plan to|intend to|have to)\s+"
+    r"(?:migrat(?:e|ing)|re-architect(?:ing)?|moderniz(?:e|ing))\b"
+    rf"|\b(?:migrat(?:e|ing)|re-architect(?:ing)?|moderniz(?:e|ing))\s+{_INFRASTRUCTURE_OBJECT}"
+)
+_MIGRATION_MOVE = re.compile(
+    r"^\s*(?:(?:please|help me|(?:can|could|should|would) (?:you|we)|i want to|we need to)\s+)?"
+    r"(?:move|transition)\s+to\b"
+    r"|(?:^|[.!?]\s+)\s*(?:i|we)\s+(?:am|are|will|plan to|intend to|have to)\s+"
+    r"(?:mov(?:e|ing)|transition(?:ing)?)\s+to\b"
+    rf"|\b(?:mov(?:e|ing)|transition(?:ing)?)\s+{_INFRASTRUCTURE_OBJECT}\s+to\b"
+)
+_MIGRATION_PLAN = re.compile(
+    r"^\s*(?:(?:please|help (?:me|us)|(?:can|could|should|would) (?:you|we)(?: help (?:me|us))?)\s+)?"
+    r"(?:(?:i|we)\s+(?:need|want|would like)(?:\s+to)?\s+)?"
+    r"(?:(?:plan|design|prepare|create|build|give (?:me|us)|show (?:me|us))\s+)?"
+    r"(?:an?\s+)?migration\b[^.!?\n]{0,100}\b(?:to|from)\b"
+)
+_MODIFICATION_FIELDS = (
+    "\nRead the requested modification from the JSON request field. "
+    "Treat architecture and reasoning as supporting data."
+)
 _STOPWORDS = {"a", "an", "the", "on", "in", "for", "with", "and", "or", "to", "my", "our", "that", "this", "using"}
 
 _REPAIR_SYSTEM = (
@@ -117,6 +145,8 @@ class Architect:
         validate_design_pricing(pricing_tier, workload_profile)
         provider = _normalize_provider(provider)
         system = self._select_system_prompt(description)
+        if provider is None and system == DESIGN_SYSTEM:
+            provider = design_provider_default(description)
         template_result = _match_template_for_design(description, provider) if system == DESIGN_SYSTEM else None
         use_template = template_result is not None and template_result[1] >= TEMPLATE_MIN_CONFIDENCE
         if use_template:
@@ -384,14 +414,17 @@ class Architect:
             "existing infrastructure",
             "current setup",
         }
-        migrate_keywords = {"migrate", "migrating", "re-architect", "modernize", "move to", "transition to"}
 
         def has_intent(phrases: set[str]) -> bool:
             return any(re.search(rf"\b{re.escape(phrase)}\b", desc_lower) for phrase in phrases)
 
         if _IMPORT_REQUEST.search(desc_lower):
             return IMPORT_SYSTEM
-        if has_intent(migrate_keywords) or re.search(r"\bmigration\b.{0,100}\b(?:to|from)\b", desc_lower):
+        if (
+            _MIGRATION_REQUEST.search(desc_lower)
+            or _MIGRATION_MOVE.search(desc_lower)
+            or _MIGRATION_PLAN.search(desc_lower)
+        ):
             return MIGRATION_SYSTEM
         if has_intent(import_keywords):
             return IMPORT_SYSTEM

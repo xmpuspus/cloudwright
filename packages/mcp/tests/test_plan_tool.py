@@ -61,6 +61,27 @@ class TestPlanInfrastructure:
         assert timeout["minimum"] == 1
         assert timeout["maximum"] == 180
 
+    @pytest.mark.asyncio
+    async def test_discovery_explains_plan_limits_and_outcome_fields(self):
+        from cloudwright_mcp.tools import plan
+        from mcp.server.fastmcp import FastMCP
+
+        server = FastMCP("plan-discovery")
+        plan.register(server)
+        tool = next(tool for tool in await server.list_tools() if tool.name == "plan_infrastructure")
+        properties = tool.inputSchema["properties"]
+        assert "validation or preview" in properties["spec_json"]["description"]
+        assert properties["run_plan"]["default"] is False
+        assert "Pulumi targets return unsupported" in properties["run_plan"]["description"]
+        assert "can require provider credentials" in properties["run_plan"]["description"]
+
+        description = " ".join(tool.description.split())
+        assert "Validate or preview an export. Read-only." in description
+        assert "Initialization can download providers" in description
+        assert "module declarations require planning from a trusted local file" in description
+        assert "`ok` reports success of the requested operation" in description
+        assert "can read provider APIs and require credentials" in description
+
     def test_missing_binary_returns_structured_not_available(self, register_tools):
         import cloudwright_mcp.tools.plan as mod
 

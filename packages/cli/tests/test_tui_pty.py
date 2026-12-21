@@ -122,7 +122,8 @@ def test_required_calm_without_validator_preserves_offline_review_and_exits_unsa
     try:
         terminal.expect("Policy missing-evidence")
         cost = terminal.send(b"3")
-        terminal.expect("Monthly total: $575.59", after=cost)
+        terminal.expect("Monthly total: Unknown", after=cost)
+        terminal.expect("Priced subtotal: $575.59", after=cost)
         policy = terminal.send(b"7")
         terminal.expect("Approved pattern", after=policy)
         terminal.expect("unavailable", after=policy)
@@ -222,6 +223,11 @@ def test_tui_at_real_terminal_width(width, tmp_path):
     )
     try:
         terminal.expect("140.16 USD/month")
+        cost = terminal.send(b"3")
+        terminal.expect("Priced subtotal: $715.75", after=cost)
+        terminal.expect("Priced subtotal change: $140.16", after=terminal.send(b"\r"))
+        terminal.expect("Selected Monthly total: Unknown", after=terminal.send(b"\x1b"))
+        terminal.expect("[1 Changes]", after=terminal.send(b"1"))
         terminal.expect("Search rows", after=terminal.send(b"/"))
         terminal.expect("Before: 2", after=terminal.send(b"web.config.count\r"))
         terminal.expect("After: 4")

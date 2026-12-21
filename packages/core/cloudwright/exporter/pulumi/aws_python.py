@@ -8,7 +8,17 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.pulumi.common import _dns_name, _py_string, _safe_comment, _var_name
+from cloudwright.exporter.pulumi.common import (
+    _dns_name,
+    _py_string,
+    _safe_comment,
+    _var_name,
+    python_replica_name,
+    python_replicas,
+)
+from cloudwright.exporter.replicas import ReplicaNames
+from cloudwright.providers import vm_count
+from cloudwright.providers.aws import ec2_instance_type
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -34,7 +44,7 @@ SUPPORTED: set[str] = {
 }
 
 
-def render_resource(c: "Component", spec: "ArchSpec") -> str:
+def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | None = None) -> str:
     svc = c.service
     cfg = c.config
     var = _var_name(c.id)
@@ -55,10 +65,13 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     elif svc == "ec2":
-        instance_type = cfg.get("instance_type", "t3.medium")
+        instance_type = ec2_instance_type(cfg)
+        count = vm_count(cfg)
+        replicas = replicas or ReplicaNames(spec)
+        index = f"{var}_replica"
         lines += [
             f"{var} = aws.ec2.Instance(",
-            f"    {_py_string(c.id)},",
+            f"    {python_replica_name(c.id, count, index, replicas)},",
             f"    instance_type={_py_string(instance_type)},",
             "    ami=amazon_linux_ami.value,",
             "    metadata_options=aws.ec2.InstanceMetadataOptionsArgs(",
@@ -72,6 +85,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             f'    tags={{"Name": {_py_string(label)}}},',
             ")",
         ]
+        lines = python_replicas(lines, count, index)
 
     elif svc == "rds":
         engine = cfg.get("engine", "mysql")
@@ -332,7 +346,6 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
 def render_aws_preamble() -> list[str]:
     return [
-        "import pulumi",
         "import pulumi_aws as aws",
         "",
         "config = pulumi.Config()",

@@ -22,6 +22,7 @@ import json
 import re
 
 from cloudwright.exporter.comments import line_comment as _safe_comment
+from cloudwright.exporter.replicas import ReplicaNames
 
 # TypeScript identifier safety: must start with a letter/underscore/dollar and
 # may contain letters, digits, underscores, dollars. We additionally lowercase
@@ -69,6 +70,43 @@ def _var_name(component_id: str) -> str:
 def _dns_name(component_id: str) -> str:
     """DNS-safe label (lowercase, dash-separated) for resource ``name`` props."""
     return component_id.replace("_", "-").lower()
+
+
+def python_replica_name(name: str, count: int, index: str, replicas: ReplicaNames) -> str:
+    primary = _py_string(name)
+    if count == 1:
+        return primary
+    prefix = _py_string(replicas.prefix(name))
+    return f'{primary} if {index} == 0 else {prefix} + "{{}}".format({index} + 1)'
+
+
+def ts_replica_name(name: str, count: int, index: str, replicas: ReplicaNames) -> str:
+    primary = _ts_string(name)
+    if count == 1:
+        return primary
+    prefix = _ts_string(replicas.prefix(name))
+    return f"{index} === 0 ? {primary} : {prefix} + ({index} + 1)"
+
+
+def python_replicas(lines: list[str], count: int, index: str) -> list[str]:
+    if count == 1:
+        return lines
+    return [
+        f"{index} = 0",
+        f"while {index} < {count}:",
+        *(f"    {line}" if line else "" for line in lines),
+        f"    {index} += 1",
+    ]
+
+
+def ts_replicas(lines: list[str], count: int, index: str) -> list[str]:
+    if count == 1:
+        return lines
+    return [
+        f"for (let {index} = 0; {index} < {count}; {index}++) {{",
+        *(f"  {line}" if line else "" for line in lines),
+        "}",
+    ]
 
 
 def header_ts(spec_name: str) -> list[str]:

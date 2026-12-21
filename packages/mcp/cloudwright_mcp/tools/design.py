@@ -89,15 +89,13 @@ def register(mcp: FastMCP) -> None:
         from cloudwright.architect import Architect
         from cloudwright.cost import CostEngine
         from cloudwright.designer import Architect as Designer
-        from cloudwright.designer import _default_region, _normalize_provider, design_provider_default
+        from cloudwright.designer import _normalize_provider, design_provider_default
         from cloudwright.prompts import DESIGN_SYSTEM
         from cloudwright.spec import Constraints
 
         provider = _normalize_provider(provider)
         if provider is None and Designer._select_system_prompt(description) == DESIGN_SYSTEM:
             provider = design_provider_default(description)
-        if region is None and provider is not None:
-            region = _default_region(provider)
         constraints = Constraints(
             regions=[region] if region else [], budget_monthly=budget_monthly, compliance=compliance or []
         )

@@ -148,14 +148,52 @@ def test_named_gcp_design_uses_the_bundled_template_without_repeating_the_provid
     assert next(item for item in data["requirements"] if item["name"] == "region")["status"] == "met"
 
 
-def test_mixed_provider_names_leave_location_open_unless_the_flag_sets_it(tmp_path):
+@pytest.mark.parametrize(("region", "status"), [(None, "met"), ("europe-west1", "met"), ("us-central1", "violated")])
+def test_generated_cli_design_only_constrains_a_supplied_region(monkeypatch, region, status):
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    messages_sent = []
+
+    class ModelDouble:
+        model_name = "fixture"
+        pricing = {"input": 0.0, "output": 0.0}
+
+        def generate(self, messages, system, max_tokens):
+            messages_sent.append(messages[0]["content"])
+            return "Use the Europe region for the job.", {}
+
+        def generate_fast(self, messages, system, max_tokens):
+            return '{"name":"Batch job","provider":"gcp","region":"europe-west1","components":[]}', {}
+
+    monkeypatch.setattr("cloudwright.designer.get_llm", ModelDouble)
+    runner = CliRunner()
+    args = ["design", "Design a scheduled image quantization architecture", "--provider", "gcp"]
+    if region is not None:
+        args.extend(("--region", region))
+    dry_run = runner.invoke(app, ["--json", "--dry-run", *args])
+    assert dry_run.exit_code == 0, dry_run.output
+    assert messages_sent == []
+
+    result = runner.invoke(app, ["--json", *args])
+    assert result.exit_code == 0, result.output
+    preview = json.loads(dry_run.stdout)["data"]["dry_run"]
+    assert messages_sent == [preview["user_prompt_preview"]]
+    assert preview["constraints"]["regions"] == ([region] if region is not None else [])
+
+    data = json.loads(result.stdout)["data"]
+    assert data["spec"]["region"] == "europe-west1"
+    assert next(item for item in data["requirements"] if item["name"] == "region")["status"] == status
+
+
+def test_a_provider_flag_does_not_require_a_region(tmp_path):
     description = "Design an AWS frontend for a Google Cloud database."
     inferred = json.loads(_run(tmp_path, "--json", "--dry-run", "design", description))["data"]["dry_run"]
     explicit = json.loads(_run(tmp_path, "--json", "--dry-run", "design", description, "--provider", "azure"))["data"][
         "dry_run"
     ]
     assert inferred["constraints"]["regions"] == []
-    assert explicit["constraints"]["regions"] == ["eastus"]
+    assert explicit["constraints"]["regions"] == []
 
 
 def test_dry_run_reports_the_configured_openai_model(monkeypatch):
@@ -249,6 +287,8 @@ def test_design_dry_run_discloses_requirements_and_pricing_inputs(tmp_path):
         "--dry-run",
         "design",
         "A GCP web application",
+        "--region",
+        "us-central1",
         "--availability",
         "99.95",
         "--pricing-tier",

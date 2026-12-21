@@ -769,6 +769,18 @@ def post():
         message = "GitHub did not confirm the current PR revisions after delivery."
     if not still_current:
         _append(os.environ.get("GITHUB_STEP_SUMMARY"), f"\n{message}\n")
+        if _comment_matches(repo, comment_id, author, body):
+            pending = f"{marker}\n## Cloudwright architecture review\n\nA new review is pending.\n"
+            _gh_result(
+                _gh(
+                    f"repos/{repo}/issues/comments/{comment_id}",
+                    "--method",
+                    "PATCH",
+                    "--input",
+                    "-",
+                    stdin=json.dumps({"body": pending}).encode(),
+                )
+            )
         raise ReviewError(message)
     action = "Updated" if existing else "Created"
     if not existing:

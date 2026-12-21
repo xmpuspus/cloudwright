@@ -149,7 +149,7 @@ def test_stale_concurrent_create_cannot_remove_current_comment(tmp_path, action)
 
 
 @pytest.mark.parametrize(("revision", "existing"), [("sha", False), ("base_sha", True)])
-def test_comment_delivery_detects_advancement_during_write(tmp_path, revision, existing):
+def test_comment_delivery_marks_its_comment_pending_after_pr_revision_changes(tmp_path, revision, existing):
     flow = ActionHarness(tmp_path)
     flow.pair()
     flow.seed_service()
@@ -162,8 +162,13 @@ def test_comment_delivery_detects_advancement_during_write(tmp_path, revision, e
     assert result.returncode == 2 and "advanced during delivery" in result.stderr
     assert "current comment could not be verified" in flow.summary.read_text()
     state = flow.service()
-    assert state["writes"] == (["POST", "PATCH"] if existing else ["POST"])
-    assert "Base commit" in state["comments"][-1]["body"]
+    assert state["writes"] == (["POST", "PATCH", "PATCH"] if existing else ["POST", "PATCH"])
+    assert [comment["id"] for comment in state["comments"]] == [8, 12]
+    assert state["comments"][0]["body"] == f"{MARKER}\nForeign comment"
+    pending = state["comments"][1]["body"]
+    assert pending.startswith(f"{MARKER}\n") and pending.count(MARKER) == 1
+    assert "A new review is pending." in pending
+    assert "Base commit" not in pending and "Head commit" not in pending
 
 
 def test_stale_update_leaves_the_current_comment_intact(tmp_path):

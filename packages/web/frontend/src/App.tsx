@@ -19,6 +19,7 @@ import EmptyState from "./components/EmptyState";
 import Icon, { type IconName } from "./components/Icon";
 import { parseApiError, formatApiError } from "./lib/apiError";
 import { pricingOptions } from "./lib/pricingOptions";
+import { apiKeyRequest, savedApiKey } from "./lib/sessionApiKey";
 import { useTheme } from "./lib/theme";
 import { useToast } from "./lib/toast";
 
@@ -171,25 +172,24 @@ function renderMarkdown(text: string): React.ReactNode[] {
   });
 }
 
+function postArchitecture(path: string, payload: object, signal?: AbortSignal): Promise<Response> {
+  const endpoint = `${API_BASE}/${path}`;
+  const authentication = apiKeyRequest(endpoint, savedApiKey());
+  const headers = new Headers(authentication.headers);
+  headers.set("Content-Type", "application/json");
+  return fetch(endpoint, { ...authentication, method: "POST", headers, body: JSON.stringify(payload), signal });
+}
+
 async function analyzeSpec(spec: ArchSpec, signal: AbortSignal, refreshPrice = true): Promise<Analysis> {
   const [costResult, valResult] = await Promise.all([
-    refreshPrice ? fetch(`${API_BASE}/cost`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        spec,
-        require_known: true,
-        ...pricingOptions(spec.metadata),
-        assess_requirements: Boolean(spec.metadata?.design_pricing) || Array.isArray(spec.metadata?.requirements),
-      }),
-      signal,
-    }).then(r => r.ok ? r.json() : null).catch(() => null) : null,
-    fetch(`${API_BASE}/validate`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ spec, compliance: [], well_architected: true }),
-      signal,
-    }).then(r => r.ok ? r.json() : null).catch(() => null),
+    refreshPrice ? postArchitecture("cost", {
+      spec,
+      require_known: true,
+      ...pricingOptions(spec.metadata),
+      assess_requirements: Boolean(spec.metadata?.design_pricing) || Array.isArray(spec.metadata?.requirements),
+    }, signal).then(r => r.ok ? r.json() : null).catch(() => null) : null,
+    postArchitecture("validate", { spec, compliance: [], well_architected: true }, signal)
+      .then(r => r.ok ? r.json() : null).catch(() => null),
   ]);
 
   let validation: ValidationSummary | undefined;
@@ -211,6 +211,22 @@ function applyFreshAnalysis(spec: ArchSpec, analysis: Analysis): ArchSpec {
     cost_estimate: analysis.estimate ?? undefined,
     metadata: { ...metadata, requirements: analysis.requirements },
   };
+}
+
+function restoreUnchangedConfig(spec: ArchSpec, previous: ArchSpec | null): ArchSpec {
+  if (!previous) return spec;
+  const original = new Map(previous.components.map((component) => [component.id, component]));
+  let restored = false;
+  const components = spec.components.map((component) => {
+    const prior = original.get(component.id);
+    if (prior?.provider !== component.provider || prior.service !== component.service) return component;
+    const config = component.config ?? {};
+    const missing = Object.entries(prior.config ?? {}).filter(([key]) => !Object.hasOwn(config, key));
+    if (!missing.length) return component;
+    restored = true;
+    return { ...component, config: { ...Object.fromEntries(missing), ...config } };
+  });
+  return restored ? { ...spec, components, cost_estimate: undefined } : spec;
 }
 
 function preserveModifyPricing(spec: ArchSpec, previous: ArchSpec | null): ArchSpec {
@@ -269,13 +285,7 @@ async function streamDesignOrModify(
   callbacks: StreamCallbacks,
   signal?: AbortSignal,
 ) {
-  const endpoint = isModify ? `${API_BASE}/modify/stream` : `${API_BASE}/design/stream`;
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    signal,
-  });
+  const response = await postArchitecture(isModify ? "modify/stream" : "design/stream", payload, signal);
 
   if (!response.ok) throw new Error(await parseApiError(response));
 
@@ -284,6 +294,7 @@ async function streamDesignOrModify(
 
   const decoder = new TextDecoder();
   let buffer = "";
+  let completed = false;
 
   while (true) {
     const { done, value } = await reader.read();
@@ -319,12 +330,14 @@ async function streamDesignOrModify(
         case "done":
           callbacks.onDone(event.spec as ArchSpec, event.yaml as string);
           if (event.usage && callbacks.onUsage) callbacks.onUsage(event.usage as UsageInfo);
+          completed = true;
           break;
         case "error":
           throw new Error((event.message as string) || "The server reported an error.");
       }
     }
   }
+  if (!completed) throw new Error("The server ended the stream before completing the architecture.");
 }
 
 function App() {
@@ -455,7 +468,9 @@ function App() {
     const timeout = window.setTimeout(async () => {
       const analysis = await analyzeSpec(spec, controller.signal);
       if (controller.signal.aborted || requestedRevision !== revisionRef.current) return;
-      syncSpec(!analysis.estimate && fallback ? fallback : applyFreshAnalysis(spec, analysis));
+      const analyzed = !analysis.estimate && fallback ? fallback : applyFreshAnalysis(spec, analysis);
+      const canvas = currentSpecRef.current?.metadata?.canvas;
+      syncSpec(canvas ? { ...analyzed, metadata: { ...analyzed.metadata, canvas } } : analyzed);
       if (fallback) setPricingRefreshFailed(!analysis.estimate);
       setValidationSummary(analysis.validation ?? null);
       setAnalysisPending(false);
@@ -498,6 +513,7 @@ function App() {
     async (instruction: string, options: { echoUser: boolean }) => {
       if (!generationConfigured) return;
       const previousSpec = currentSpecRef.current;
+      const previousAuthored = authoredSpecRef.current;
       const isModify = previousSpec !== null;
       let turnRevision = beginRevision();
       const controller = new AbortController();
@@ -522,8 +538,9 @@ function App() {
           if (stage === "generating" || stage === "modifying") setLoadingStage(isModify ? "modifying" : "generating");
           else if (stage === "costing" || stage === "validating") setLoadingStage("costing");
         },
-        onSpec: (spec) => {
+        onSpec: (proposed) => {
           if (!isCurrent()) return;
+          const spec = restoreUnchangedConfig(proposed, previousSpec);
           if (hasUnsafeNumber(spec)) throw new UnsafeModelArchitecture();
           turnRevision = advanceRevision();
           clearReviewInspection();
@@ -534,7 +551,6 @@ function App() {
           setValidationSummary(null);
           authoredSpecRef.current = spec;
           syncSpec(draft);
-          finalSpec = spec;
           setLoadingStage("costing");
         },
         onValidation: (passed, total) => {
@@ -564,16 +580,11 @@ function App() {
 
         // Retry without streaming only when the stream produced nothing. Retrying
         // after a spec arrived would bill a second generation and overwrite the first.
-        if (streamFailed && finalSpec !== null) throw streamError;
+        if (streamFailed && renderedDraft !== undefined) throw streamError;
 
         if (streamFailed) {
           setLoadingStage(isModify ? "modifying" : "generating");
-          const res = await fetch(`${API_BASE}/${isModify ? "modify" : "design"}`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-            signal: controller.signal,
-          });
+          const res = await postArchitecture(isModify ? "modify" : "design", payload, controller.signal);
           const data = await res.json();
           if (!isCurrent()) return;
           if (!res.ok) throw new Error(formatApiError(data));
@@ -584,8 +595,9 @@ function App() {
         const completed = finalSpec as ArchSpec | null;
         if (!completed) throw new Error("The server returned no architecture.");
         if (hasUnsafeNumber(completed)) throw new UnsafeModelArchitecture();
-        const preserveAssessment = Array.isArray(completed.metadata?.requirements);
-        const authored = isModify && !preserveAssessment ? preserveModifyPricing(completed, previousSpec) : completed;
+        const restored = restoreUnchangedConfig(completed, previousSpec);
+        const preserveAssessment = restored === completed && Array.isArray(completed.metadata?.requirements);
+        const authored = isModify && !preserveAssessment ? preserveModifyPricing(restored, previousSpec) : restored;
         setLoadingStage("costing");
         const analysis = await analyzeSpec({ ...authored, cost_estimate: undefined }, controller.signal, !preserveAssessment);
         if (!isCurrent()) return;
@@ -595,7 +607,7 @@ function App() {
           requestedPricing.workload_profile === completedPricing.workload_profile;
         // An explicit unknown total supersedes the stream quote. On an
         // unavailable refresh, keep a compatible quote without old requirements.
-        const estimate = analysis.estimate === undefined && samePricing ? completed.cost_estimate : analysis.estimate;
+        const estimate = analysis.estimate === undefined && samePricing ? restored.cost_estimate : analysis.estimate;
         const spec = preserveAssessment ? authored : applyFreshAnalysis(authored, { ...analysis, estimate });
         const draftMatches = renderedDraft === JSON.stringify({ ...authored, cost_estimate: undefined });
         // A check can start while the earlier draft is visible. Only a quote
@@ -626,6 +638,13 @@ function App() {
         selectTab("diagram");
       } catch (err) {
         if (turnRevision !== revisionRef.current) return;
+        if (renderedDraft !== undefined) {
+          turnRevision = advanceRevision();
+          clearReviewInspection();
+          authoredSpecRef.current = previousAuthored;
+          syncSpec(previousSpec);
+          setValidationSummary(validationSummary);
+        }
         if (controller.signal.aborted) {
           setMessages((prev) => [...prev, { role: "assistant", content: "Stopped.", isError: true }]);
         } else {
@@ -641,7 +660,7 @@ function App() {
         }
       }
     },
-    [advanceRevision, beginRevision, clearReviewInspection, generationConfigured, notify, rememberDraft, selectTab, syncSpec],
+    [advanceRevision, beginRevision, clearReviewInspection, generationConfigured, notify, rememberDraft, selectTab, syncSpec, validationSummary],
   );
 
   const sendMessage = useCallback(() => {
@@ -681,11 +700,7 @@ function App() {
       const requestedRevision = revisionRef.current;
       if (!spec) return;
       try {
-        const res = await fetch(`${API_BASE}/download`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ spec, format }),
-        });
+        const res = await postArchitecture("download", { spec, format });
         if (!res.ok) {
           const error = await parseApiError(res);
           if (isRevisionCurrent(requestedRevision)) notify(error);
@@ -731,6 +746,16 @@ function App() {
     }
     handleSpecChange(spec);
   }, [handleSpecChange, notify]);
+
+  const handleDiagramLayout = useCallback((spec: ArchSpec) => {
+    const current = currentSpecRef.current;
+    if (!current || hasUnsafeNumber(spec)) return;
+    const canvas = spec.metadata?.canvas;
+    const authored = authoredSpecRef.current ?? current;
+    rememberDraft();
+    authoredSpecRef.current = { ...authored, metadata: { ...authored.metadata, canvas } };
+    syncSpec({ ...current, metadata: { ...current.metadata, canvas } });
+  }, [rememberDraft, syncSpec]);
 
   const undo = useCallback(() => {
     const previous = undoHistory.current.pop();
@@ -787,12 +812,9 @@ function App() {
         }
         if (file.size > MAX_FILE_BYTES) throw new Error("Architecture files must be at most 256 KiB.");
         const document = await file.text();
-        result = await fetch(`${API_BASE}/spec/open`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ document, format: extension === "json" ? "json" : "yaml" }),
-          signal: controller.signal,
-        });
+        result = await postArchitecture(
+          "spec/open", { document, format: extension === "json" ? "json" : "yaml" }, controller.signal,
+        );
       } else {
         result = await fetch(`${API_BASE}/spec/example`, { signal: controller.signal });
       }
@@ -1118,6 +1140,7 @@ function App() {
                     revision={revision}
                     isRevisionCurrent={isRevisionCurrent}
                     onSpecChange={handleDiagramChange}
+                    onLayoutChange={handleDiagramLayout}
                     reviewMode={showReviewDiagram}
                     reviewComponent={reviewActive ? inspection?.component ?? undefined : undefined}
                     reviewEdge={reviewActive ? inspection?.edgeId : undefined}
@@ -1238,7 +1261,7 @@ function App() {
                     baseline={baselineSpec as unknown as Record<string, unknown> | null}
                     apiBase={API_BASE}
                     revision={revision}
-                    disabled={busy || (!baselineSpec && analysisPending)}
+                    disabled={activeTab !== "review" || busy || (!baselineSpec && analysisPending)}
                     inspection={inspection}
                     onInspect={setInspection}
                     onCloseInspection={closeReviewInspection}

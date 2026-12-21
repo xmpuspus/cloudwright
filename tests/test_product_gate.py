@@ -36,14 +36,21 @@ ACTION_CASES = (
 )
 BROWSER_CASES = {
     "App.tsx": "",
-    "ArchitectureDiagram.tsx": "open, edit|finding|compare files|unknown instance|international",
+    "ArchitectureDiagram.tsx": (
+        r"diagram-integrity\.spec\.ts|open, edit|finding|compare files|unknown instance|international"
+        r"|pending module addition|standards results and in-flight checks|failed standards recheck"
+        r"|dragging a node keeps pricing"
+    ),
+    "diagram-integrity.spec.ts": r"diagram-integrity\.spec\.ts",
     "CompliancePanel.tsx": "compliance reports|installing a model update",
     "CostTable.tsx": "open, edit|cost|pricing|estimate|quote|priced|catalog outage|unknown instance",
     "ExportPanel.tsx": "open, edit, undo, recheck, download and reopen|pending exports",
-    "NodeSidePanel.tsx": "open, edit|finding filter|late cost|unknown instance|international",
+    "NodeSidePanel.tsx": (
+        "open, edit|finding filter|late cost|unknown instance|international|out-of-range configuration"
+    ),
     "PlanPanel.tsx": "model update drops a plan|price refresh preserves a running plan|pending plan cannot overwrite",
     "ReviewPanel.tsx": "finding|compare files|paired|price refresh|model update",
-    "SpecPanel.tsx": "open, edit|international|YAML panel|quote together",
+    "SpecPanel.tsx": "open, edit|international|YAML panel|quote together|YAML byte limit",
     "SummaryBar.tsx": "",
     "ValidationPanel.tsx": (
         "open, edit|late cost|installing a model update|compliance reports|validation results belong"

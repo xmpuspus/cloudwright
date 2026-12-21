@@ -7,6 +7,7 @@ import yaml
 from action_harness import ACTIONS, CANARY, MARKER, ActionHarness
 
 ADAPTERS = ("cloudwright", "cloudwright-pr-comment")
+WORKFLOW_FALLBACK = "packages/core/cloudwright/data/templates/three_tier_web.yaml"
 
 
 def _put_architecture(flow, path, fixture):
@@ -148,7 +149,7 @@ def test_stale_concurrent_create_cannot_remove_current_comment(tmp_path, action)
 
 
 @pytest.mark.parametrize(("revision", "existing"), [("sha", False), ("base_sha", True)])
-def test_comment_delivery_detects_advancement_during_write(tmp_path, revision, existing):
+def test_comment_delivery_marks_its_comment_pending_after_pr_revision_changes(tmp_path, revision, existing):
     flow = ActionHarness(tmp_path)
     flow.pair()
     flow.seed_service()
@@ -161,8 +162,13 @@ def test_comment_delivery_detects_advancement_during_write(tmp_path, revision, e
     assert result.returncode == 2 and "advanced during delivery" in result.stderr
     assert "current comment could not be verified" in flow.summary.read_text()
     state = flow.service()
-    assert state["writes"] == (["POST", "PATCH"] if existing else ["POST"])
-    assert "Base commit" in state["comments"][-1]["body"]
+    assert state["writes"] == (["POST", "PATCH", "PATCH"] if existing else ["POST", "PATCH"])
+    assert [comment["id"] for comment in state["comments"]] == [8, 12]
+    assert state["comments"][0]["body"] == f"{MARKER}\nForeign comment"
+    pending = state["comments"][1]["body"]
+    assert pending.startswith(f"{MARKER}\n") and pending.count(MARKER) == 1
+    assert "A new review is pending." in pending
+    assert "Base commit" not in pending and "Head commit" not in pending
 
 
 def test_stale_update_leaves_the_current_comment_intact(tmp_path):
@@ -332,24 +338,29 @@ def test_candidate_workflows_assess_json_with_read_only_tokens():
     assert inputs["install-source"] == "candidate" and inputs["comment"] == "false"
     assert inputs["artifact-name"] == "cloudwright-pr-review-v1-${{ github.run_attempt }}"
     assert inputs["discover-spec"] == "${{ vars.CLOUDWRIGHT_SPEC_PATH == '' }}"
+    assert inputs["spec-path"] == f"${{{{ vars.CLOUDWRIGHT_SPEC_PATH || '{WORKFLOW_FALLBACK}' }}}}"
 
 
 @pytest.mark.parametrize("action", ADAPTERS)
-def test_discovery_prefers_a_changed_architecture_over_the_fallback(tmp_path, action):
+@pytest.mark.parametrize(
+    ("fallback", "changed"),
+    [("default.yaml", "service-spec.yaml"), (WORKFLOW_FALLBACK, "examples/change-review/architecture-pr-preview.yaml")],
+)
+def test_discovery_prefers_a_changed_architecture_over_the_fallback(tmp_path, action, fallback, changed):
     flow = ActionHarness(tmp_path)
-    _put_architecture(flow, "default.yaml", "with-controls")
-    _put_architecture(flow, "service-spec.yaml", "base")
+    _put_architecture(flow, fallback, "with-controls")
+    _put_architecture(flow, changed, "base")
     flow.put("api-spec.yaml", "openapi: 3.0.0\ninfo: {title: API, version: 1}\npaths: {}\n")
     base = flow.commit("Create default and service architecture")
-    _put_architecture(flow, "service-spec.yaml", "head-saved")
+    _put_architecture(flow, changed, "head-saved")
     flow.put("api-spec.yaml", "openapi: 3.0.0\ninfo: {title: Updated API, version: 2}\npaths: {}\n")
     flow.put("other-spec.json", '{"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"}')
     flow.put(".github/config-spec.yaml", "unrelated: true\n")
     head = flow.commit("Resize the service architecture")
     outputs, report, body = flow.collect(
-        action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_SPEC="default.yaml", CW_DISCOVER_SPEC="true"
+        action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_SPEC=fallback, CW_DISCOVER_SPEC="true"
     )
-    assert report["head_spec"] == "service-spec.yaml"
+    assert report["head_spec"] == changed
     assert report["cost_delta_monthly"] == pytest.approx(140.16)
     assert "Selected one of 1 changed architecture paths" in body
     assert flow.gate(action, outputs).returncode == 0
@@ -381,23 +392,25 @@ def test_discovery_prefers_changed_cloudwright_files(tmp_path, action, path):
 
 
 @pytest.mark.parametrize("action", ADAPTERS)
-@pytest.mark.parametrize("legacy_default", [True, False])
-def test_discovery_distinguishes_terraform_json_from_architecture_json(tmp_path, action, legacy_default):
+@pytest.mark.parametrize("fallback", ["deploy/custom.yaml", WORKFLOW_FALLBACK])
+def test_calm_review_uses_the_supplied_fallback_on_terraform_changes(tmp_path, action, fallback):
     flow = ActionHarness(tmp_path)
-    flow.put("default.yaml", "fixture: base\n")
-    if legacy_default:
-        flow.put("cloudwright.yaml", "fixture: with-controls\n")
+    _put_architecture(flow, fallback, "head-saved")
+    _put_architecture(flow, "cloudwright.yaml", "with-controls")
     flow.put("infra/architecture.tf.json", '{"resource": {}}\n')
     base = flow.commit("Add the default architecture and Terraform JSON")
     flow.put("infra/architecture.tf.json", '{"resource": {"aws_s3_bucket": {"store": {}}}}\n')
     head = flow.commit("Update Terraform without editing an architecture")
     outputs, report, body = flow.collect(
-        action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_SPEC="default.yaml", CW_DISCOVER_SPEC="true", CW_CALM="true"
+        action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_SPEC=fallback, CW_DISCOVER_SPEC="true", CW_CALM="true"
     )
-    assert report["head_spec"] == ("cloudwright.yaml" if legacy_default else "default.yaml")
-    assert report["review"] is not None
+    assert report["head_spec"] == fallback
+    assert report["review"]["cost"]["head"]["monthly_total"] == pytest.approx(715.75)
     assert report["terraform_changes"] == 1
+    assert report["scope"] == "paired architecture spec review"
     assert "Terraform coverage is unavailable" in body
+    (call,) = flow.calls()
+    assert "--calm" in call and "--terraform-only" not in call
     assert flow.gate(action, outputs).returncode == 0
 
 

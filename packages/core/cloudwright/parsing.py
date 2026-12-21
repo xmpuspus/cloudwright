@@ -6,6 +6,7 @@ import json
 import math
 import re
 
+from cloudwright.cost import workload_component_defaults
 from cloudwright.logging import get_logger
 from cloudwright.prompts import (
     ALL_VALID_SERVICES,
@@ -194,6 +195,7 @@ def _post_validate(spec: ArchSpec, constraints: Constraints | None) -> ArchSpec:
 
     for i, comp in enumerate(components):
         cfg = dict(comp.config)
+        workload = workload_component_defaults(comp.service, spec.metadata.get("workload_profile"))
         updated = False
 
         if comp.service in DATA_STORE_SERVICES:
@@ -245,11 +247,11 @@ def _post_validate(spec: ArchSpec, constraints: Constraints | None) -> ArchSpec:
             cfg["node_type"] = defaults["cache"]
             updated = True
 
-        if comp.service in DATABASE_SERVICES and "storage_gb" not in cfg:
+        if comp.service in DATABASE_SERVICES and "storage_gb" not in cfg and "storage_gb" not in workload:
             cfg["storage_gb"] = 100
             updated = True
 
-        if comp.service in COMPUTE_SERVICES and "count" not in cfg and needs_ha:
+        if comp.service in COMPUTE_SERVICES and "count" not in cfg and "count" not in workload and needs_ha:
             cfg["count"] = 2
             updated = True
 

@@ -213,6 +213,9 @@ test("compare files using the real review API and return from global findings", 
   await expect(page.getByText("$715.75", { exact: true })).toBeVisible();
   await expect(page.getByText("Priced subtotal change / month", { exact: true })).toBeVisible();
   await expect(page.getByText("$140.16", { exact: true }).first()).toBeVisible();
+  await expect(page.locator(".review-totals")).toContainText("Review modeAdvisory");
+  await expect(page.locator(".review-totals")).toContainText("Current blocking control findings2");
+  await expect(page.locator(".review-checks")).toContainText([/Compliance validatorsCompleted/]);
   const diagram = page.getByRole("region", { name: "Architecture under review" });
   await expect.poll(async () => {
     const node = await diagram.locator('.react-flow__node[data-id="web"]').boundingBox();
@@ -234,7 +237,7 @@ test("compare files using the real review API and return from global findings", 
   await logging.focus();
   await page.keyboard.press("Enter");
   await expect(global).toBeVisible();
-  const policy = page.getByRole("combobox", { name: "Policy", exact: true });
+  const policy = page.getByRole("combobox", { name: "Compliance framework", exact: true });
   await policy.selectOption("hipaa");
   await expect(global).toHaveCount(0);
   await policy.selectOption("soc2");
@@ -248,6 +251,59 @@ test("compare files using the real review API and return from global findings", 
   await expect(page.getByLabel("Filter findings")).toHaveValue("all");
   await expect(page.getByRole("button", { name: /Inspect .*has no backup or point-in-time recovery/ })).toBeVisible();
   await expect(page.getByText("Over budget by at least $65.75", { exact: true })).toBeVisible();
+});
+
+test("a failed paired recheck clears the earlier review result", async ({ page }) => {
+  await openExample(page);
+  const spec = await page.evaluate(async () => (await (await fetch("/api/spec/example")).json()).spec);
+  await page.getByRole("tab", { name: "review", exact: true }).click();
+  await page.getByLabel("Baseline architecture file").setInputFiles({
+    name: "baseline.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(spec)),
+  });
+  const run = page.getByRole("button", { name: "Run review", exact: true });
+  await run.click();
+  const blockers = page.locator(".review-totals dt").filter({ hasText: "Introduced blockers" });
+  await expect(blockers).toBeVisible();
+  await page.route("**/api/review/change", (route) => route.fulfill({
+    status: 503, json: { detail: "Review service unavailable" },
+  }));
+  await run.click();
+  await expect(page.getByRole("alert")).toContainText("Review service unavailable");
+  await expect(blockers).toHaveCount(0);
+});
+
+test("dragging a node keeps pricing and does not refresh a hidden paired review", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openExample(page);
+  const spec = await page.evaluate(async () => (await (await fetch("/api/spec/example")).json()).spec);
+  await page.getByRole("tab", { name: "review", exact: true }).click();
+  await page.getByLabel("Baseline architecture file").setInputFiles({
+    name: "baseline.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(spec)),
+  });
+  await page.getByRole("button", { name: "Run review", exact: true }).click();
+  await expect(page.locator(".review-totals dt").filter({ hasText: "Introduced blockers" })).toBeVisible();
+  await page.getByRole("tab", { name: "diagram", exact: true }).click();
+  const web = page.locator('.react-flow__node[data-id="web"]');
+  const from = await web.boundingBox();
+  if (!from) throw new Error("Web node is not visible");
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    if (/\/api\/(cost|validate|review\/change)$/.test(request.url())) requests.push(request.url());
+  });
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + from.width / 2 + 38, from.y + from.height / 2 + 18, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => (await web.boundingBox())?.x).not.toBe(from.x);
+  await expect(page.locator(".summary")).toContainText("$576/mo");
+  const analysisRequest = await page.waitForRequest((candidate) => (
+    /\/api\/(cost|validate|review\/change)$/.test(candidate.url())
+  ), { timeout: 800 }).catch((error: Error) => {
+    if (error.name !== "TimeoutError") throw error;
+    return null;
+  });
+  expect(analysisRequest).toBeNull();
+  expect(requests).toEqual([]);
 });
 
 test("removing the baseline cancels a replacement that is still opening", async ({ page }) => {
@@ -824,7 +880,14 @@ test("a prompt-based change keeps the selected workload and pricing tier", async
   const spec = (await (await request.get("/api/spec/example")).json()).spec;
   spec.constraints = { budget_monthly: 600 };
   spec.metadata = { ...spec.metadata, design_pricing: { pricing_tier: "reserved_1yr", workload_profile: "large" } };
-  const revised = { ...spec, name: "Revised architecture", metadata: {} };
+  const originalDb = spec.components.find((component: { id: string }) => component.id === "db");
+  originalDb.config = { ...originalDb.config, backup: true, encryption: true };
+  const revised = structuredClone(spec);
+  revised.name = "Revised architecture";
+  revised.metadata = {};
+  const proposedDb = revised.components.find((component: { id: string }) => component.id === "db");
+  delete proposedDb.config.backup;
+  delete proposedDb.config.encryption;
   await page.route("**/api/health/catalog", (route) => route.fulfill({
     json: { capabilities: { generation_configured: true, catalog_ready: true } },
   }));
@@ -852,8 +915,44 @@ test("a prompt-based change keeps the selected workload and pricing tier", async
   expect(repriced.request().postDataJSON()).toMatchObject({
     pricing_tier: "reserved_1yr", workload_profile: "large", assess_requirements: true,
   });
+  expect(repriced.request().postDataJSON().spec.components.find((component: { id: string }) => component.id === "db")
+    .config).toMatchObject({ backup: true, encryption: true });
   await expect(page.getByText("Revised architecture", { exact: true })).toBeVisible();
   await expect(page.locator(".summary")).toContainText(displayed);
+});
+
+test("an unfinished modification stream restores the last architecture without retrying", async ({ page, request }) => {
+  const original = (await (await request.get("/api/spec/example")).json()).spec;
+  const draft = structuredClone(original);
+  draft.name = "Incomplete draft";
+  draft.components.find((component: { id: string }) => component.id === "web").config.count = 9;
+  let fallbackCalls = 0;
+  await page.route("**/api/health/catalog", (route) => route.fulfill({
+    json: { capabilities: { generation_configured: true, catalog_ready: true } },
+  }));
+  await page.route("**/api/modify", async (route) => {
+    fallbackCalls += 1;
+    await route.fulfill({ json: { spec: draft } });
+  });
+  await page.route("**/api/modify/stream", (route) => route.fulfill({
+    contentType: "text/event-stream",
+    body: `data: ${JSON.stringify({ stage: "modified", spec: draft })}\n\n`,
+  }));
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open example", exact: true }).click();
+  await expect(page.locator(".summary")).toContainText("$576/mo");
+  await page.getByRole("tab", { name: "modify", exact: true }).click();
+  await page.getByRole("textbox", { name: "Modification instruction" }).fill("Rename the architecture");
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect(page.getByText("The server ended the stream before completing the architecture.", { exact: true })).toBeVisible();
+  await expect(page.locator(".summary")).toContainText("$576/mo");
+  const [saved] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Download YAML", exact: true }).click(),
+  ]);
+  expect(saved.suggestedFilename()).toBe("3-tier-web-application.yaml");
+  expect(await readFile(await saved.path(), "utf8")).toMatch(/count: 2\b/);
+  expect(fallbackCalls).toBe(0);
 });
 
 for (const priced of [true, false]) {

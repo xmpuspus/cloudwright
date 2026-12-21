@@ -8,7 +8,6 @@ from cloudwright.deployment_regions import azure_resource_group_region
 from cloudwright.exporter.pulumi.common import (
     _dns_name,
     _py_string,
-    _safe_comment,
     _var_name,
     python_replica_name,
     python_replicas,
@@ -66,7 +65,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
             "    os_profile=azure_native.compute.OSProfileArgs(",
             f"        computer_name={python_replica_name(name, count, index, replicas)},",
             "        admin_username=db_username,",
-            "        admin_password=db_password,",
+            '        admin_password=pulumi.Config().require_secret("dbPassword"),',
             "    ),",
             "    network_profile=azure_native.compute.NetworkProfileArgs(",
             "        network_interfaces=[azure_native.compute.NetworkInterfaceReferenceArgs(",
@@ -118,7 +117,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
             "    resource_group_name=resource_group.name,",
             "    location=resource_group.location,",
             "    administrator_login=db_username,",
-            "    administrator_login_password=db_password,",
+            '    administrator_login_password=pulumi.Config().require_secret("dbPassword"),',
             '    version="12.0",',
             '    minimal_tls_version="1.2",',
             f'    tags={{"Name": {_py_string(label)}}},',
@@ -217,10 +216,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
         ]
 
     else:
-        lines += [
-            "# " + _safe_comment(f"Unsupported Azure service: {svc}"),
-            "# " + _safe_comment(f"component: {c.id} ({label})"),
-        ]
+        lines.append("# Unsupported Azure service")
 
     return "\n".join(lines)
 
@@ -248,6 +244,5 @@ def render_azure_preamble(spec: "ArchSpec") -> list[str]:
         "",
         "azure_config = pulumi.Config()",
         'db_username = azure_config.get("dbUsername") or "cloudwright_admin"',
-        'db_password = azure_config.require_secret("dbPassword")',
         "",
     ]

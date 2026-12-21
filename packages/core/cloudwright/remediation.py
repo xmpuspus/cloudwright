@@ -101,24 +101,29 @@ def remediate(
     #    IaC toolchain.
     if skip_plan:
         plan_dict: dict[str, Any] = {"skipped": True, "validated": False}
-        plan_validated = False
+        plan_status = "skipped"
     else:
         plan_result = plan_terraform(desired_spec, run_plan=run_plan)
         plan_dict = plan_result.as_dict()
-        plan_validated = plan_result.validated
+        if run_plan:
+            if plan_result.preview is not None:
+                plan_status = f"preview {plan_result.preview.status}"
+            else:
+                plan_status = "preview passed" if plan_result.plan_ran else "preview outcome unavailable"
+        else:
+            plan_status = "valid" if plan_result.validated else "not validated"
 
     # 5. Build summary
     n_drift = len(drift_items)
     cost_sign = "+" if delta >= 0 else ""
     quality_sign = "+" if quality_delta["delta"] >= 0 else ""
-    plan_ok = "skipped" if skip_plan else ("valid" if plan_validated else "not validated")
     summary = (
         f"{n_drift} change(s) to close drift. "
         f"Cost: {cost_sign}${delta:,.2f}/mo "
         f"(${current_estimate.monthly_total:,.2f} -> ${desired_estimate.monthly_total:,.2f}). "
         f"Quality: {quality_sign}{quality_delta['delta']:.1f} pts "
         f"({current_report.grade} -> {desired_report.grade}). "
-        f"Plan: {plan_ok}."
+        f"Plan: {plan_status}."
     )
 
     return {

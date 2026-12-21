@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import public_upgrade_wheels as upgrade
+import release_wheels
 from release_wheels import PACKAGES, candidate_manifest
 
 SHA = "a" * 40
@@ -68,27 +69,69 @@ class PublicUpgradeTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             staging, evidence = root / "staging", root / "evidence"
-            candidate = staging / "legacy-artifact"
-            wheels = candidate / "wheels"
-            wheels.mkdir(parents=True)
-            paths = self.write_wheels(wheels, "1.14.0")
-            manifest = candidate_manifest(paths, "1.14.0", SHA)
-            (candidate / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            wheels, sdists, manifest = self.write_legacy_artifact(staging)
+            records = self.public_records(wheels, sdists)
 
-            def public_receipt(verified, version, stage, requirements):
-                self.assertEqual((verified, version, stage), (paths, "1.14.0", None))
-                self.write_requirements(requirements, paths, version)
+            def public_receipt(url, *, wait_for_version, filenames):
+                record = records[url]
+                self.assertTrue(wait_for_version)
+                self.assertEqual(filenames, {item["filename"] for item in record["urls"]})
+                return record
 
             with (
                 patch.object(upgrade, "release_run", return_value=(SHA, 124, 3)),
                 patch.object(upgrade, "wheel_artifact", return_value="cloudwright-wheels-124-2"),
                 patch.object(upgrade, "read_command") as read,
-                patch.object(upgrade, "reconcile_pypi", side_effect=public_receipt),
+                patch.object(release_wheels, "fetch_record", side_effect=public_receipt) as fetch,
             ):
                 upgrade.collect_legacy(staging, evidence)
             self.assertIn("cloudwright-wheels-124-2", read.call_args.args[0])
+            self.assertEqual(fetch.call_count, 4)
             self.assertEqual(json.loads((evidence / "legacy-manifest.json").read_text()), manifest)
-            self.assertEqual(upgrade.verified_wheels(evidence / "legacy-public-wheels.txt", wheels, "1.14.0"), paths)
+            requirements = evidence / "legacy-public-wheels.txt"
+            self.assertEqual(len(requirements.read_text().splitlines()), 4)
+            wheel_directory = staging / "legacy-artifact" / "wheels"
+            self.assertEqual(upgrade.verified_wheels(requirements, wheel_directory, upgrade.LEGACY), wheels)
+
+    def test_rejects_a_legacy_wheel_only_manifest_before_public_readback(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            staging, evidence = root / "staging", root / "evidence"
+            self.write_legacy_artifact(staging, with_sdists=False)
+            with (
+                patch.object(upgrade, "release_run", return_value=(SHA, 124, 3)),
+                patch.object(upgrade, "wheel_artifact", return_value="cloudwright-wheels-124-2"),
+                patch.object(upgrade, "read_command"),
+                patch.object(release_wheels, "fetch_record") as fetch,
+            ):
+                with self.assertRaisesRegex(ValueError, "exactly the four Cloudwright source distributions"):
+                    upgrade.collect_legacy(staging, evidence)
+            fetch.assert_not_called()
+            self.assertFalse((evidence / "legacy-public-wheels.txt").exists())
+
+    def test_checks_legacy_source_digests_in_the_candidate_and_public_records(self):
+        for changed in ("candidate", "public"):
+            with self.subTest(changed=changed), TemporaryDirectory() as directory:
+                root = Path(directory)
+                staging, evidence = root / "staging", root / "evidence"
+                wheels, sdists, _ = self.write_legacy_artifact(staging)
+                records = self.public_records(wheels, sdists)
+                if changed == "candidate":
+                    sdists["cloudwright-ai-web"].write_bytes(b"changed bytes")
+                    message = "differ from the tested manifest"
+                else:
+                    record = records[f"https://pypi.org/pypi/cloudwright-ai-web/{upgrade.LEGACY}/json"]
+                    record["urls"][1]["digests"]["sha256"] = "0" * 64
+                    message = "does not match the tested source distribution"
+                with (
+                    patch.object(upgrade, "release_run", return_value=(SHA, 124, 3)),
+                    patch.object(upgrade, "wheel_artifact", return_value="cloudwright-wheels-124-2"),
+                    patch.object(upgrade, "read_command"),
+                    patch.object(release_wheels, "fetch_record", side_effect=lambda url, **kwargs: records[url]),
+                ):
+                    with self.assertRaisesRegex(ValueError, message):
+                        upgrade.collect_legacy(staging, evidence)
+                self.assertFalse((evidence / "legacy-public-wheels.txt").exists())
 
     def test_checks_all_four_public_hashes_after_download(self):
         with TemporaryDirectory() as directory:
@@ -152,6 +195,41 @@ class PublicUpgradeTest(unittest.TestCase):
         for name, path in paths.items():
             path.write_text(name, encoding="utf-8")
         return paths
+
+    def write_legacy_artifact(self, staging: Path, *, with_sdists: bool = True):
+        candidate = staging / "legacy-artifact"
+        wheels = candidate / "wheels"
+        wheels.mkdir(parents=True)
+        paths = self.write_wheels(wheels, upgrade.LEGACY)
+        sdists = {}
+        if with_sdists:
+            directory = candidate / "sdists"
+            directory.mkdir()
+            for name in paths:
+                path = directory / f"{name.replace('-', '_')}-{upgrade.LEGACY}.tar.gz"
+                path.write_text(f"source archive for {name}", encoding="utf-8")
+                sdists[name] = path
+        manifest = candidate_manifest(paths, upgrade.LEGACY, SHA, sdists=sdists)
+        (candidate / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        return paths, sdists, manifest
+
+    @staticmethod
+    def public_records(wheels: dict[str, Path], sdists: dict[str, Path]) -> dict:
+        return {
+            f"https://pypi.org/pypi/{name}/{upgrade.LEGACY}/json": {
+                "info": {"name": name, "version": upgrade.LEGACY},
+                "urls": [
+                    {
+                        "filename": path.name,
+                        "packagetype": kind,
+                        "yanked": False,
+                        "digests": {"sha256": hashlib.sha256(path.read_bytes()).hexdigest()},
+                    }
+                    for path, kind in ((wheel, "bdist_wheel"), (sdists[name], "sdist"))
+                ],
+            }
+            for name, wheel in wheels.items()
+        }
 
     @staticmethod
     def write_requirements(requirements: Path, paths: dict[str, Path], version: str) -> None:

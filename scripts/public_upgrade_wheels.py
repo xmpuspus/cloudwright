@@ -1,4 +1,4 @@
-"""Reconcile final 1.14 wheels and rehearse the upgrade with public 2.0 wheels."""
+"""Verify public 1.14 distributions and rehearse the upgrade with locked wheels."""
 
 import argparse
 import json
@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from release_wheels import PACKAGES, reconcile_pypi, verify_candidate
+from release_wheels import PACKAGES, reconcile_pypi, sdist_paths, verify_candidate
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "xmpuspus/cloudwright"
@@ -85,7 +85,7 @@ def wheel_artifact(run_id: int, attempt: int) -> str:
             if 0 < artifact_attempt <= attempt and name == f"{prefix}{artifact_attempt}":
                 choices.append((artifact_attempt, name))
     if not choices or listing["total_count"] > 100:
-        raise ValueError(f"The final Cloudwright {LEGACY} wheel manifest artifact is unavailable.")
+        raise ValueError(f"The final Cloudwright {LEGACY} distribution manifest artifact is unavailable.")
     return max(choices)[1]
 
 
@@ -96,11 +96,12 @@ def collect_legacy(staging: Path, evidence: Path) -> None:
     candidate = staging / "legacy-artifact"
     read_command(
         ["gh", "run", "download", str(run_id), "--repo", REPO, "--name", name, "--dir", str(candidate)],
-        f"The final Cloudwright {LEGACY} wheel manifest archive could not be downloaded.",
+        f"The final Cloudwright {LEGACY} distribution manifest archive could not be downloaded.",
     )
-    paths = verify_candidate(candidate, LEGACY, revision)
+    wheels = verify_candidate(candidate, LEGACY, revision, require_sdists=True)
+    sdists = sdist_paths(candidate, LEGACY, required=True)
     evidence.mkdir(parents=True, exist_ok=True)
-    reconcile_pypi(paths, LEGACY, stage=None, requirements=evidence / "legacy-public-wheels.txt")
+    reconcile_pypi(wheels, LEGACY, stage=None, requirements=evidence / "legacy-public-wheels.txt", sdists=sdists)
     shutil.copyfile(candidate / "manifest.json", evidence / "legacy-manifest.json")
     (evidence / "legacy-source.json").write_text(
         json.dumps(

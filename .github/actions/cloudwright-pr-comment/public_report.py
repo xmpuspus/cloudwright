@@ -84,6 +84,7 @@ def project_expense(cost):
         "reported_rows": len(rows) + len(unpriced) if isinstance(estimate.get("breakdown"), list) else None,
         "unpriced_count": len(unpriced),
         "omitted_transfers": len(omitted_transfers),
+        "omitted_transfer_scope_sha256": _hash(estimate.get("omitted_transfer_scope_sha256")),
         "confidence": safe_id(estimate.get("confidence", estimate.get("pricing_confidence"))),
     }
 
@@ -234,6 +235,10 @@ def project_review(review: dict) -> dict:
     head = project_expense(cost.get("head"))
     currency = object_or_empty(cost.get("head")).get("currency") or object_or_empty(cost.get("base")).get("currency")
     basis = cost.get("delta_basis")
+    delta = money(cost.get("delta_monthly"))
+    base_scope = base["omitted_transfer_scope_sha256"]
+    if basis == "priced-subtotal" and (base_scope is None or base_scope != head["omitted_transfer_scope_sha256"]):
+        basis = delta = None
     basis_field = {"delta_basis": basis if basis in ("monthly-total", "priced-subtotal") else None}
     return {
         "fingerprint": _hash(review.get("fingerprint")),
@@ -245,7 +250,7 @@ def project_review(review: dict) -> dict:
         "cost": {
             "base": base,
             "head": head,
-            "delta_monthly": money(cost.get("delta_monthly")),
+            "delta_monthly": delta,
             **(basis_field if "delta_basis" in cost else {}),
             "currency": currency if isinstance(currency, str) and re.fullmatch(r"[A-Z]{3}", currency) else None,
         },

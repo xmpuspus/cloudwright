@@ -10,10 +10,10 @@ from typing import Any, Literal
 from cloudwright.catalog import _PRICING_MULTIPLIERS, REGION_MAP, Catalog
 from cloudwright.catalog.formula import PRICING_FORMULAS, default_managed_price, has_managed_fallback
 from cloudwright.deployment_regions import azure_resource_group_region, gcp_deployment_region, gcp_provider_region
-from cloudwright.providers import VM_SERVICES, get_equivalent, valid_vm_count
+from cloudwright.providers import VM_SERVICES, get_equivalent, supports_service, valid_vm_count, vm_count
 from cloudwright.providers.aws import ec2_instance_type
 from cloudwright.providers.azure import virtual_machine_size
-from cloudwright.providers.gcp import compute_machine_type
+from cloudwright.providers.gcp import GKE_NODE_COUNT_KEYS, compute_machine_type, gke_node_count
 from cloudwright.registry import ServiceRegistry, get_registry
 from cloudwright.spec import (
     CALM_UNMAPPED_SERVICE,
@@ -50,8 +50,9 @@ _GCP_COMPARISON_LOCATION_FIELDS = {
 _COMPONENT_LOCATION_KEYS = {"region", "zone", "location", "availability_zone"}
 _VM_TARGET_KEYS = {"aws": "instance_type", "gcp": "machine_type", "azure": "vm_size"}
 _VM_SKU_KEYS = {"instance_type", "machine_type", "vm_size", "size"}
+_RELATIONAL_DATABASES = {"rds", "aurora", "cloud_sql", "azure_sql"}
 
-_CONTAINER_ORCHESTRATION = {"eks", "gke", "aks", "ecs", "databricks_cluster"}
+_CONTAINER_ORCHESTRATION = {"eks", "aks", "ecs", "databricks_cluster"}
 
 # Per-provider internet egress rates ($/GB) by transfer type
 _EGRESS_RATES = {
@@ -349,6 +350,7 @@ _PRICING_QUANTITIES = {
     "estimated_gb",
     "hosted_zones",
     "hours_per_month",
+    "initial_node_count",
     "instance_count",
     "memory_gb",
     "memory_mb",
@@ -391,15 +393,22 @@ def _valid_pricing_quantity(value: object) -> bool:
         return False
 
 
+def workload_component_defaults(service: str, profile: object) -> dict[str, Any]:
+    """Return the sizing inputs supplied by a supported workload profile."""
+    return _PROFILE_DEFAULTS.get(profile, {}).get(service, {}) if isinstance(profile, str) else {}
+
+
 def _apply_profile(comp: Component, profile: str) -> Component:
     """Return a copy of the component with profile defaults merged into its config.
 
     Profile defaults only fill in missing keys — explicit config always wins.
     """
-    svc_defaults = _PROFILE_DEFAULTS.get(profile, {}).get(comp.service)
+    svc_defaults = workload_component_defaults(comp.service, profile)
     if not svc_defaults:
         return comp
     merged = dict(svc_defaults)
+    if comp.service == "gke" and any(key in comp.config for key in GKE_NODE_COUNT_KEYS):
+        merged.pop("node_count", None)
     merged.update(comp.config or {})
     return comp.model_copy(update={"config": merged})
 
@@ -569,28 +578,29 @@ class CostEngine:
         breakdown: list[ComponentCost] = []
         unpriced_components: list[str] = []
         spec_provider = spec.provider.lower()
-        default_region = spec.region
+        spec_region = spec.region or "us-east-1"
+        default_region = spec_region
         if spec_provider == "gcp":
             default_region = gcp_provider_region(spec)
         elif spec_provider == "azure":
             default_region = azure_resource_group_region(spec)
-        region = default_region if isinstance(default_region, str) and default_region else spec.region or "us-east-1"
+        region = default_region if isinstance(default_region, str) and default_region else spec_region
         rmult = _region_multiplier(region)
         require_known = require_known or "calm_import" in spec.metadata
-        unsupported_vms = {
+        unsupported_services = {
             comp.id
             for comp in spec.components
-            if comp.service in VM_SERVICES.values()
-            and VM_SERVICES.get(comp.provider.lower() or spec_provider) != comp.service
+            if (require_known or comp.service in VM_SERVICES.values() or comp.service in _RELATIONAL_DATABASES)
+            and not supports_service(comp.provider or spec_provider, comp.service, self.registry)
         }
-        unmapped = _unmapped | unsupported_vms
+        unmapped = _unmapped | unsupported_services
 
         for comp in spec.components:
             if comp.service == CALM_UNMAPPED_SERVICE or comp.id in unmapped:
                 unpriced_components.append(comp.id)
                 continue
             effective = _apply_profile(comp, workload_profile) if workload_profile else comp
-            component_region = region
+            component_region = spec_region
             provider = effective.provider.lower() or spec_provider
             if provider == "gcp":
                 component_region = gcp_deployment_region(effective, spec) or region
@@ -640,8 +650,13 @@ class CostEngine:
             pricing_confidence = "low"
         if unpriced_components:
             pricing_confidence_detail += f", {len(unpriced_components)} unpriced components"
+        unsupported_vms = {
+            comp.id for comp in spec.components if comp.service in VM_SERVICES.values()
+        } & unsupported_services
         if unsupported_vms:
             pricing_confidence_detail += ", VM services are unsupported for their assigned provider"
+        if unsupported_services - unsupported_vms:
+            pricing_confidence_detail += ", services are unsupported for their assigned provider"
         if omitted:
             pricing_confidence_detail += f", {len(omitted)} connections with unknown transfer excluded"
         if defaulted:
@@ -734,10 +749,22 @@ class CostEngine:
                     vm = (
                         VM_SERVICES.get(source_provider) == comp.service and VM_SERVICES.get(target_provider) == service
                     )
-                    mapped_config = self._map_instance_config(config, source_provider, target_provider, vm=vm)
+                    # Catalog equivalences describe compute instances, not managed database tiers.
+                    foreign_sql_tier = service == "cloud_sql" and ("instance_class" in config or "tier" in config)
+                    mapped_config = (
+                        None
+                        if foreign_sql_tier
+                        else self._map_instance_config(config, source_provider, target_provider, vm=vm)
+                    )
                     if mapped_config is None:
-                        sku = _source_vm_sku(config, source_provider)
-                        missing_sizes.append(f"No {target_provider} VM SKU equivalent for {comp.id} ({sku})")
+                        if foreign_sql_tier:
+                            sku = config.get("instance_class", config.get("tier"))
+                            missing_sizes.append(
+                                f"No {target_provider} Cloud SQL tier equivalent for {comp.id} ({sku})"
+                            )
+                        else:
+                            sku = _source_vm_sku(config, source_provider)
+                            missing_sizes.append(f"No {target_provider} VM SKU equivalent for {comp.id} ({sku})")
                         unmapped.add(comp.id)
                         # Keep the source service and sizing as an unsupported target component.
                         mapped_components.append(comp.model_copy(deep=True, update={"provider": target_provider}))
@@ -747,7 +774,7 @@ class CostEngine:
                         differences.append(f"{equivalent} instead of {comp.service}")
                 else:
                     differences.append(f"No direct equivalent for {comp.service}")
-                    if require_known and self.registry.get(target_provider, comp.service) is None:
+                    if require_known and not supports_service(target_provider, comp.service, self.registry):
                         unmapped.add(comp.id)
                 if target_provider == "gcp":
                     field = _GCP_COMPARISON_LOCATION_FIELDS.get(service)
@@ -797,8 +824,16 @@ class CostEngine:
         """Map instance type names across clouds using catalog equivalences."""
         instance_key = None
         instance_name = None
+        unmapped_config: dict | None = config
         if vm:
             instance_name = _source_vm_sku(config, from_provider)
+            count = config.get("count", 1)
+            # No VM consumes the source SKU when the workload has zero replicas.
+            unmapped_config = (
+                {key: value for key, value in config.items() if key not in _VM_SKU_KEYS}
+                if valid_vm_count(count) and count == 0
+                else None
+            )
         else:
             for key in ("instance_type", "machine_type", "vm_size", "instance_class", "node_type"):
                 if key in config:
@@ -807,7 +842,7 @@ class CostEngine:
                     break
 
         if not instance_name:
-            return None if vm else config
+            return unmapped_config
 
         try:
             with self.catalog._connect() as conn:
@@ -837,7 +872,7 @@ class CostEngine:
         except (KeyError, TypeError, AttributeError) as exc:
             log.debug("Instance config mapping failed for %s->%s: %s", from_provider, to_provider, exc)
 
-        return None if vm else config
+        return unmapped_config
 
     def _price_component(
         self, comp: Component, default_provider: str, region: str, pricing_tier: str = "on_demand"
@@ -870,6 +905,8 @@ class CostEngine:
         provider = (comp.provider or default_provider).lower()
         config = comp.config or {}
         if VM_SERVICES.get(provider) == comp.service:
+            if vm_count(config) == 0:
+                return 0.0, "high", True
             sku = _source_vm_sku(config, provider)
             if require_known and (not isinstance(sku, str) or not sku.strip()):
                 return None, "unknown", False
@@ -937,6 +974,8 @@ class CostEngine:
                 if formula_fn:
                     merged_config = dict(svc_def.default_config)
                     merged_config.update(config)
+                    if comp.service == "gke":
+                        merged_config["count"] = gke_node_count(config)
                     result = formula_fn(merged_config)
                     if result is not None and result >= 0:
                         tier_mult = _PRICING_MULTIPLIERS.get(pricing_tier, 1.0)
@@ -1046,7 +1085,9 @@ class CostEngine:
         elif "vm_size" in config:
             parts.append(config["vm_size"])
 
-        if config.get("count", 1) > 1:
+        if VM_SERVICES.get(provider) == comp.service and config.get("count") == 0:
+            parts.append("0 replicas")
+        elif config.get("count", 1) > 1:
             parts.append(f"{config['count']}x")
 
         if config.get("multi_az"):

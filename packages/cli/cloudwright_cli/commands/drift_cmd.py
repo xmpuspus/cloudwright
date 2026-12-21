@@ -221,7 +221,14 @@ def _run_remediate(ctx: typer.Context, report: Any, *, run_plan: bool) -> None:
 
     plan = result["plan"]
     plan_color = "green" if plan.get("ok") else "red"
-    plan_label = "valid" if plan.get("validated") else "not validated"
+    if run_plan:
+        preview = plan.get("preview")
+        if preview is not None:
+            plan_label = f"preview {preview['status']}"
+        else:
+            plan_label = "preview passed" if plan.get("plan_ran") else "preview outcome unavailable"
+    else:
+        plan_label = "valid" if plan.get("validated") else "not validated"
     console.print(f"[bold]Plan ([/bold]{plan['tool']}[bold]):[/bold] [{plan_color}]{plan_label}[/{plan_color}]")
     for msg in plan.get("messages", []):
         console.print(f"  [dim]{msg}[/dim]")

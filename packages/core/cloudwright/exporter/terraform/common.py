@@ -90,7 +90,7 @@ def provider_block(provider: str, spec: "ArchSpec") -> str:
         return 'provider "azurerm" {\n  features {}\n}'
     if provider == "databricks":
         return 'provider "databricks" {\n  host  = var.databricks_host\n  token = var.databricks_token\n}'
-    return f"# Unknown provider: {provider}"
+    return "# Unsupported provider"
 
 
 def variable_block(name: str, description: str = "", default: str | None = None, sensitive: bool = False) -> str:

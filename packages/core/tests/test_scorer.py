@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from cloudwright.spec import ArchSpec, Component, ComponentCost, Connection, Constraints, CostEstimate
 
 TEMPLATES = Path(__file__).parent.parent.parent.parent / "catalog" / "templates"
@@ -270,6 +271,32 @@ class TestDimensionDetails:
         )
         dim = Scorer()._score_reliability(spec)
         assert any("Multi-AZ" in d for d in dim.details)
+
+    @pytest.mark.parametrize(
+        ("config", "redundant"),
+        [
+            ({"availability_type": "ZONAL", "multi_az": True}, False),
+            ({"availability_type": "regional", "multi_az": False}, True),
+            ({"multi_az": True}, True),
+            ({"availability_type": "global", "multi_az": True}, False),
+        ],
+    )
+    def test_reliability_uses_effective_cloud_sql_availability(self, config, redundant):
+        from cloudwright.scorer import Scorer
+
+        spec = ArchSpec(
+            name="Cloud SQL availability",
+            provider="gcp",
+            region="us-central1",
+            components=[Component(id="db", service="cloud_sql", provider="gcp", label="DB", config=config)],
+        )
+
+        reliability = next(
+            dimension for dimension in Scorer().score(spec).dimensions if dimension.name == "Reliability"
+        )
+
+        assert ("Database Multi-AZ enabled" in reliability.details) is redundant
+        assert (("multi-az-database", None) in reliability.recommendation_rules) is not redundant
 
     def test_security_waf_detected(self):
         from cloudwright.scorer import Scorer

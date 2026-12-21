@@ -915,18 +915,21 @@ def _check_gdpr(spec: ArchSpec) -> ValidationResult:
         "norwayeast",
     )
     unresolved = {provider for provider, region in locations if region is None}
-    non_eu = {
-        region
+    non_eu_locations = {
+        (provider, region)
         for provider, region in locations
         if region is not None and not (region.startswith(_eu_prefixes) or (provider == "gcp" and region == "EU"))
     }
+    non_eu = {region for _, region in non_eu_locations}
+    unknown_locations = {(provider, f"{provider} (location unknown)") for provider in unresolved}
     checks.append(
         ValidationCheck(
             name="data_residency",
             category="data_protection",
             passed=not (non_eu or unresolved),
-            subjects=sorted(non_eu | {f"{provider} (location unknown)" for provider in unresolved}),
+            subjects=sorted(non_eu | {region for _, region in unknown_locations}),
             subject_kind="region",
+            region_subjects=sorted(non_eu_locations | unknown_locations),
             severity="critical",
             detail=_location_issues(non_eu, unresolved, "Non-EU regions detected", "All regions are within the EU"),
             recommendation="Deploy all components in EU regions (eu-west-1, eu-central-1, etc.).",

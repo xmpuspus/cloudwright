@@ -32,7 +32,18 @@ class TestPlanInfrastructure:
         import cloudwright_mcp.tools.plan as mod
 
         spec = _spec_dict()
-        spec["metadata"] = {"modules": {"instances": {"fixture": {}}}}
+        spec["metadata"] = {
+            "modules": {
+                "instances": {
+                    "fixture": {
+                        "approved": True,
+                        "component_ids": ["db"],
+                        "expected_component_count": 1,
+                        "terraform": {"source": "./local-module"},
+                    }
+                }
+            }
+        }
         with mock.patch("cloudwright.planner._terraform_binary") as executable:
             result = register_tools(mod)["plan_infrastructure"](spec_json=spec, run_plan=run_plan)
 

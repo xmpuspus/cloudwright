@@ -14,12 +14,8 @@ from pathlib import Path
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal
 
-from cloudwright.providers import VM_SERVICES, vm_count
-
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec
-
-_MAX_PREVIEW_VM_INSTANCES = 200
 
 _PLAN_RE = re.compile(r"^Plan:\s+(\d+) to add,\s+(\d+) to change,\s+(\d+) to destroy\.?$", re.MULTILINE)
 _NO_RESOURCE_CHANGES_RE = re.compile(r"^(No changes\.|Changes to Outputs:)", re.MULTILINE)
@@ -39,6 +35,7 @@ _REQUIRED_VARIABLE_RE = re.compile(
     r'\AThe root module input variable "([a-zA-Z_][a-zA-Z0-9_-]{0,127})" is not set, and has no default value\.'
 )
 _CREDENTIALS_RE = re.compile(r"\bcredential\w*\b|authenticat\w*|access key|accessdenied|unauthorized|forbidden", re.I)
+_SETUP_AUTH_RE = re.compile(r"\b(?:E40[13]|HTTP(?:/\d(?:\.\d)?)?\s+40[13])\b", re.I)
 _NETWORK_RE = re.compile(
     r"dial tcp|network is unreachable|connection (?:refused|reset)|no such host|"
     r"tls handshake timeout|context deadline exceeded|i/o timeout|request timed out",
@@ -213,37 +210,42 @@ def _validate_only() -> PlanStep:
     return PlanStep("skipped", "Preview skipped in validate-only mode.", "validate_only")
 
 
-def _preview_vm_limit(spec: ArchSpec) -> PlanStep | None:
-    remaining = _MAX_PREVIEW_VM_INSTANCES
-    for component in spec.components:
-        if VM_SERVICES.get(component.provider.lower()) != component.service:
-            continue
-        try:
-            remaining -= vm_count(component.config)
-        except ValueError:
-            # Let the exporter report invalid counts with its existing configuration error.
-            continue
-        if remaining < 0:
-            return PlanStep(
-                "blocked",
-                f"Preview supports at most {_MAX_PREVIEW_VM_INSTANCES} VM instances across the architecture.",
-                "resource_limit",
-            )
-    return None
-
-
 def _preview_after_failure(run_plan: bool, reason: str, message: str) -> PlanStep:
     return PlanStep("blocked", message, reason) if run_plan else _validate_only()
 
 
-def _diagnostic(name: str, output: str, seconds: float, *, provider_mirror: bool) -> PlanStep:
+def _workspace_failure(
+    tool: str,
+    *,
+    run_plan: bool,
+    validation: PlanStep | None = None,
+) -> PlanResult:
+    reason = "workspace_setup_failed"
+    return _result(
+        tool,
+        validation or PlanStep("blocked", "Validation needs a local workspace.", reason),
+        _preview_after_failure(run_plan, reason, "Preview needs a local workspace."),
+        run_plan=run_plan,
+        initialization=PlanStep("failed", "Could not prepare the local workspace.", reason),
+    )
+
+
+def _diagnostic(name: str, output: str, seconds: float, *, provider_mirror: bool, setup: bool) -> PlanStep:
     if _VARIABLES_RE.search(output):
         return PlanStep(
             "blocked", f"{name} requires input variables. See the tool output.", "missing_variables", seconds
         )
     if _NETWORK_RE.search(output):
         return PlanStep("unavailable", f"{name} could not reach a network dependency.", "network", seconds)
-    if _CREDENTIALS_RE.search(output):
+    credentials = _CREDENTIALS_RE.search(output)
+    if setup and (credentials or _SETUP_AUTH_RE.search(output)):
+        return PlanStep(
+            "blocked",
+            f"{name} needs authentication for its dependency or initialization service.",
+            "setup_authentication",
+            seconds,
+        )
+    if credentials:
         return PlanStep("blocked", f"{name} needs valid provider credentials or permissions.", "credentials", seconds)
     if _PROVIDER_SCHEMA_RE.search(output):
         return PlanStep(
@@ -277,6 +279,7 @@ def _run_step(
     env: dict[str, str],
     *,
     provider_mirror: bool = False,
+    setup: bool = False,
     accepted_codes: tuple[int, ...] = (0,),
 ) -> tuple[PlanStep, str]:
     started = perf_counter()
@@ -295,7 +298,7 @@ def _run_step(
     seconds = perf_counter() - started
     output = "\n".join((_process_text(completed.stdout), _process_text(completed.stderr)))
     if completed.returncode not in accepted_codes:
-        return _diagnostic(name, output, seconds, provider_mirror=provider_mirror), output
+        return _diagnostic(name, output, seconds, provider_mirror=provider_mirror, setup=setup), output
     return PlanStep("passed", f"{name} succeeded.", seconds=seconds), output
 
 
@@ -379,21 +382,12 @@ def plan_terraform(
             run_plan=run_plan,
         )
 
-    if run_plan and (blocked_preview := _preview_vm_limit(spec)):
-        return _result(
-            tool,
-            PlanStep(
-                "blocked",
-                "Validation did not run because the requested preview exceeds the VM limit.",
-                "resource_limit",
-            ),
-            blocked_preview,
-            run_plan=True,
-            initialization=PlanStep("skipped", "Initialization did not run.", "resource_limit"),
-        )
-
-    env = _subprocess_env()
-    with tempfile.TemporaryDirectory() as tmp:
+    try:
+        env = _subprocess_env()
+        workspace = tempfile.TemporaryDirectory()
+    except OSError:
+        return _workspace_failure(tool, run_plan=run_plan)
+    with workspace as tmp:
         try:
             export_spec(spec, "terraform", output_dir=tmp)
         except Exception as exc:
@@ -425,6 +419,7 @@ def plan_terraform(
                 timeout,
                 env,
                 provider_mirror=bool(env.get("CLOUDWRIGHT_TF_MIRROR")),
+                setup=True,
             )
         if initialization.status != "passed":
             return _result(
@@ -503,17 +498,12 @@ def plan_pulumi(
             run_plan=True,
         )
 
-    if blocked_preview := _preview_vm_limit(spec):
-        return _result(
-            tool,
-            validation,
-            blocked_preview,
-            run_plan=True,
-            initialization=PlanStep("skipped", "Initialization did not run.", "resource_limit"),
-        )
-
-    env = _subprocess_env()
-    with tempfile.TemporaryDirectory() as tmp:
+    try:
+        env = _subprocess_env()
+        workspace = tempfile.TemporaryDirectory()
+    except OSError:
+        return _workspace_failure(tool, run_plan=True, validation=validation)
+    with workspace as tmp:
         try:
             export_spec(spec, tool, output_dir=tmp)
         except Exception as exc:
@@ -526,7 +516,10 @@ def plan_pulumi(
             )
 
         backend = Path(tmp) / ".pulumi-state"
-        backend.mkdir()
+        try:
+            backend.mkdir()
+        except OSError:
+            return _workspace_failure(tool, run_plan=True, validation=validation)
         env.update(
             {
                 "PULUMI_HOME": str(Path(tmp) / ".pulumi-home"),
@@ -556,7 +549,7 @@ def plan_pulumi(
 
         started = perf_counter()
         for name, command in setup:
-            step, output = _run_step(name, command, tmp, timeout, env)
+            step, output = _run_step(name, command, tmp, timeout, env, setup=True)
             if step.status != "passed":
                 return _result(
                     tool,
@@ -589,8 +582,9 @@ def plan(
     target = target.lower().strip()
     if target in ("terraform", "tf"):
         if not allow_terraform_modules:
-            modules = spec.metadata.get("modules")
-            if isinstance(modules, dict) and modules.get("instances"):
+            from cloudwright.exporter.terraform import has_module_blocks
+
+            if has_module_blocks(spec):
                 raise ValueError("Terraform module declarations require planning from a trusted local file.")
         return plan_terraform(spec, run_plan=run_plan, timeout=timeout)
     if target in ("pulumi-python", "pulumi-py", "pulumi"):

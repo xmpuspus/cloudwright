@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { parseApiError } from "../lib/apiError";
 import EmptyState from "./EmptyState";
 
@@ -36,7 +36,7 @@ export default function PlanPanel({ spec, apiBase, revision }: PlanPanelProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pending = useRef<AbortController | null>(null);
-  const requestScope = revision ?? spec;
+  const requestScope = useMemo(() => revision ?? JSON.stringify({ ...spec, cost_estimate: undefined }), [revision, spec]);
 
   useEffect(() => {
     setResult(null);

@@ -91,21 +91,35 @@ class ReleaseWheelsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "static assets differ"):
             release_wheels.inspect_archive(name, VERSION, path, {"index.html": b"new"})
 
-    def test_stale_frontend_rejects_the_web_source_distribution(self) -> None:
-        name = "cloudwright-ai-web"
+    def write_sdist(self, name: str, extra: str | None = None) -> Path:
         path = self.sdists[name]
         root = path.name.removesuffix(".tar.gz")
         metadata = f"Name: {name}\nVersion: {VERSION}\n\nDescription\n".encode()
         files = dict.fromkeys((*release_wheels.PACKAGES[name], "pyproject.toml"), b"contents")
         files["PKG-INFO"] = metadata
+        if extra:
+            files[extra] = b"generated"
         with TarFile.open(path, "w:gz") as archive:
             for filename, data in files.items():
                 entry = TarInfo(f"{root}/{filename}")
                 entry.size = len(data)
                 archive.addfile(entry, io.BytesIO(data))
+        return path
+
+    def test_stale_frontend_rejects_the_web_source_distribution(self) -> None:
+        name = "cloudwright-ai-web"
+        path = self.write_sdist(name)
         release_wheels.inspect_sdist(name, VERSION, path, {"index.html": b"contents"})
         with self.assertRaisesRegex(ValueError, "static assets differ"):
             release_wheels.inspect_sdist(name, VERSION, path, {"index.html": b"new"})
+
+    def test_web_source_distribution_excludes_generated_frontend_files(self) -> None:
+        name = "cloudwright-ai-web"
+        for entry in ("frontend/node_modules/react/package.json", "frontend/dist/index.html"):
+            with self.subTest(entry=entry):
+                path = self.write_sdist(name, entry)
+                with self.assertRaisesRegex(ValueError, "includes frontend build dependencies or duplicate output"):
+                    release_wheels.inspect_sdist(name, VERSION, path, {"index.html": b"contents"})
 
     def test_partial_pypi_release_stages_only_absent_files(self) -> None:
         pending = self.candidate / "pending"

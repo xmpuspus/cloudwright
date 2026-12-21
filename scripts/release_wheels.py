@@ -108,6 +108,9 @@ def inspect_sdist(name: str, version: str, path: Path, frontend: dict[str, bytes
         if (metadata["Name"], metadata["Version"]) != (name, version):
             raise ValueError(f"{path.name} package metadata does not match {name} {version}")
         if name == "cloudwright-ai-web":
+            generated = (root + "frontend/node_modules/", root + "frontend/dist/")
+            if any(entry.startswith(generated) for entry in entries):
+                raise ValueError(f"{path.name} includes frontend build dependencies or duplicate output")
             prefix = root + STATIC
             packaged = {entry.removeprefix(prefix): read(entry) for entry in entries if entry.startswith(prefix)}
             if packaged != frontend:

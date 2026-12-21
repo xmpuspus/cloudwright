@@ -19,7 +19,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from cloudwright.exporter.comments import line_comment
 from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote
+from cloudwright.providers import vm_count
+from cloudwright.providers.aws import ec2_instance_type
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -56,9 +59,11 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
     lines: list[str] = []
 
     if svc == "ec2":
-        instance_type = cfg.get("instance_type", "t3.medium")
+        instance_type = ec2_instance_type(cfg)
+        count = vm_count(cfg)
         lines += [
             f'resource "aws_instance" "{c.id}" {{',
+            *([f"  count         = {count}"] if count != 1 else []),
             "  ami           = data.aws_ssm_parameter.amazon_linux.value",
             f"  instance_type = {_hcl_quote(instance_type)}",
             "  subnet_id     = tolist(data.aws_subnets.default.ids)[0]",
@@ -493,10 +498,9 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
     else:
         # Strip newlines from label so it cannot break out of the # comment.
-        safe_label = (c.label or "").replace("\n", " ").replace("\r", " ")
         lines += [
-            f"# Unsupported AWS service: {svc}",
-            f"# component: {c.id} ({safe_label})",
+            "# " + line_comment(f"Unsupported AWS service: {svc}"),
+            "# " + line_comment(f"component: {c.id} ({c.label})"),
         ]
 
     return "\n".join(lines)

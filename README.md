@@ -75,7 +75,7 @@ domain-pack format, limits, and recording commands.
 
 ## Every finding carries the control ID it violates
 
-<p align="center"><img src="examples/cloudwright-controls-web-demo.gif" alt="The web canvas Compliance tab shows a per-framework table for HIPAA, SOC 2 and FedRAMP. Each row carries satisfied and violated control IDs. The Plan tab then returns a DEPLOYABLE verdict." width="820"></p>
+<p align="center"><img src="examples/cloudwright-controls-web-demo.gif" alt="The web canvas Compliance tab shows per-framework check and control IDs for HIPAA, SOC 2 and FedRAMP." width="820"></p>
 
 Other tools scan infrastructure after you deploy it. Cloudwright maps each finding to its control before any
 resource exists. The fix then costs a spec edit instead of a change ticket. HIPAA `164.312(a)(2)(iv)`, SOC 2 `CC6.1`
@@ -84,7 +84,7 @@ when it sits on your PATH.
 
 - `--oscal` writes an OSCAL 1.1.2 component-definition with deterministic UUIDs.
 - `--traceability` prints the chain from component to resource to control to status.
-- `cloudwright plan` checks the exported configuration against provider schemas. The displayed `DEPLOYABLE` verdict can mean validation alone passed. A full plan can require cloud credentials and shows proposed changes. Only a separate apply deploys resources.
+- `cloudwright plan` reports infrastructure validation and preview separately. A completed preview shows proposed changes and can need cloud credentials. Deployment requires a separate apply.
 
 ## The review needs no API key and no network
 
@@ -117,7 +117,7 @@ Copilot, Zed, Codex CLI, Junie, Kiro and Antigravity. Aider gets a CLI-pipe reci
 no MCP. Every client wants a different shape: Zed wants `context_servers`, Copilot wants `servers`, and Codex
 wants a TOML table.
 
-The server exposes 24 tools in 10 groups: design, cost, validate, analyze, export, session, review, compliance,
+The server exposes 25 tools in 10 groups: design, cost, validate, analyze, export, session, review, compliance,
 plan and migration. Full matrix in [docs/integrations.md](docs/integrations.md).
 
 ## Commands to grade, scan, compare, and plan

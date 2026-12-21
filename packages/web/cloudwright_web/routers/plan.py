@@ -1,4 +1,4 @@
-"""POST /api/plan — prove the exported infrastructure is deployable."""
+"""Report validation and preview outcomes for exported infrastructure."""
 
 from __future__ import annotations
 
@@ -31,7 +31,9 @@ async def plan(req: PlanRequest, request: Request):
         spec = ArchSpec.model_validate(req.spec)
         if err := check_component_limit(spec):
             return err
-        result = await asyncio.to_thread(run_plan, spec, req.target, run_plan=req.run_plan, timeout=180)
+        result = await asyncio.to_thread(
+            run_plan, spec, req.target, run_plan=req.run_plan, timeout=180, allow_terraform_modules=False
+        )
         return result.as_dict()
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e

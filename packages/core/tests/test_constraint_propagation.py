@@ -4,12 +4,49 @@ from __future__ import annotations
 
 import logging
 
+import pytest
 from cloudwright.architect import _build_constraint_prompt, _post_validate
+from cloudwright.design_constraints import DesignOptions, assess_design
 from cloudwright.spec import ArchSpec, Component, ComponentCost, Constraints, CostEstimate
 
 
 def _make_spec(components: list[Component]) -> ArchSpec:
     return ArchSpec(name="Test", provider="aws", region="us-east-1", components=components)
+
+
+@pytest.mark.parametrize(
+    ("region", "residency", "status"),
+    [
+        ("us-east-1", ["eu-west-1"], "violated"),
+        ("us-east-1", ["EU"], "violated"),
+        ("eu-west-1", ["eu-west-1"], "met"),
+        ("eu-west-1", ["EU"], "met"),
+        ("us-east-1", ["EU", "US"], "met"),
+        ("us-east-1", ["EU", "custom"], "unknown"),
+        ("us-east-99", ["US"], "unknown"),
+    ],
+)
+def test_region_requirement_checks_approved_data_residency(region, residency, status):
+    spec = _make_spec([Component(id="web", service="ec2", provider="AWS", label="Web")])
+    spec.region = region
+    spec.constraints = Constraints(data_residency=residency)
+    result = assess_design(spec, DesignOptions(provider="aws"))
+    requirements = {item["name"]: item for item in result.metadata["requirements"]}
+    assert set(requirements) == {"budget", "region", "availability", "policy"}
+    assert requirements["region"]["status"] == status
+    assert "data residency" in requirements["region"]["reason"]
+
+
+def test_assessed_design_saves_workload_sizing_and_export_agrees():
+    from cloudwright.exporter.terraform import render
+
+    spec = _make_spec([Component(id="web", service="ec2", provider="aws", label="Web")])
+    priced = assess_design(spec, DesignOptions(workload_profile="large"))
+    assert "count" not in spec.components[0].config
+    assert priced.components[0].config["count"] == 6
+    assert priced.metadata["design_pricing"]["workload_profile"] == "large"
+    assert priced.cost_estimate.workload_profile == "large"
+    assert "count=6" in render(priced).replace(" ", "")
 
 
 class TestBuildConstraintPrompt:

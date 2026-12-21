@@ -1,0 +1,101 @@
+name: 3-Tier Web Application
+version: 1
+schema_version: '1.0'
+provider: aws
+region: us-east-1
+constraints:
+  availability: 99.9
+  latency_ms: 0
+  throughput_rps: 0
+components:
+- id: cdn
+  service: cloudfront
+  provider: aws
+  label: CloudFront CDN
+  description: Content delivery network for static assets
+  tier: 0
+  config:
+    estimated_gb: 500
+- id: alb
+  service: alb
+  provider: aws
+  label: Application Load Balancer
+  description: Layer 7 load balancer distributing traffic to web tier
+  tier: 1
+- id: web
+  service: ec2
+  provider: aws
+  label: Web Servers
+  description: Auto-scaled EC2 instances running the application
+  tier: 2
+  config:
+    instance_type: m5.large
+    count: 4
+    auto_scaling: true
+- id: db
+  service: rds
+  provider: aws
+  label: PostgreSQL Database
+  description: Multi-AZ RDS PostgreSQL for persistent storage
+  tier: 3
+  config:
+    engine: postgres
+    instance_class: db.r5.large
+    multi_az: true
+    storage_gb: 100
+    encryption: true
+connections:
+- source: cdn
+  target: alb
+  label: HTTPS
+  protocol: HTTPS
+  port: 443
+- source: alb
+  target: web
+  label: HTTP
+  protocol: HTTP
+  port: 80
+- source: web
+  target: db
+  label: PostgreSQL
+  protocol: TCP
+  port: 5432
+cost_estimate:
+  monthly_total: 575.59
+  breakdown:
+  - component_id: cdn
+    service: cloudfront
+    monthly: 42.5
+    hourly: 0.0582
+    notes: 500GB egress
+    confidence: high
+    estimated: false
+  - component_id: alb
+    service: alb
+    monthly: 16.43
+    hourly: 0.0225
+    confidence: high
+    estimated: false
+  - component_id: web
+    service: ec2
+    monthly: 140.16
+    hourly: 0.192
+    notes: m5.large, 2x
+    confidence: high
+    estimated: false
+  - component_id: db
+    service: rds
+    monthly: 376.5
+    hourly: 0.5158
+    notes: db.r5.large, Multi-AZ, 100GB storage, postgres
+    confidence: high
+    estimated: false
+  data_transfer_monthly: 0.0
+  currency: USD
+  as_of: '2026-02-27'
+  prices_as_of: '2026-02-27'
+  estimated_on: '2026-12-14'
+  pricing_confidence: high
+  pricing_confidence_detail: 4/4 line items catalog-backed
+  region: us-east-1
+  region_multiplier: 1.0

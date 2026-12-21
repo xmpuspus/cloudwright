@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from math import isfinite
 from pathlib import Path
 from typing import Any
 
 import yaml
 from pydantic import BaseModel, Field
 
+from cloudwright.providers.gcp import cloud_sql_multi_az
 from cloudwright.spec import ArchSpec
 
 
@@ -139,18 +141,34 @@ class PolicyEngine:
 
     def _check_require_multi_az(self, spec: ArchSpec, _value: Any, _cost: Any) -> tuple[bool, str]:
         _db_services = {"rds", "aurora", "elasticache", "cloud_sql", "azure_sql"}
-        failing = [
-            c.id for c in spec.components if c.service in _db_services and not (c.config or {}).get("multi_az", False)
-        ]
+        failing = []
+        for component in spec.components:
+            if component.service not in _db_services:
+                continue
+            config = component.config or {}
+            multi_az = cloud_sql_multi_az(config) if component.service == "cloud_sql" else config.get("multi_az", False)
+            if not multi_az:
+                failing.append(component.id)
         if failing:
             return False, f"Components without Multi-AZ: {', '.join(failing)}"
         return True, "All database components have Multi-AZ enabled"
 
     def _check_budget_monthly(self, spec: ArchSpec, value: Any, cost_estimate: Any) -> tuple[bool, str]:
         limit = float(value) if value is not None else 0
+        if not isfinite(limit) or limit < 0:
+            return False, "The monthly budget must be finite and non-negative."
         if cost_estimate is None:
             return False, "No cost estimate available — run cloudwright cost first"
-        monthly = cost_estimate.monthly_total if hasattr(cost_estimate, "monthly_total") else 0
+        monthly = getattr(cost_estimate, "monthly_total", None)
+        transfer = getattr(cost_estimate, "data_transfer_monthly", 0)
+        if not all(isinstance(amount, (int, float)) and isfinite(amount) for amount in (monthly, transfer)):
+            return False, "Budget status is unknown because the cost estimate has no finite monthly amounts."
+        if getattr(cost_estimate, "unpriced_components", ()) or getattr(
+            cost_estimate, "omitted_transfer_connections", ()
+        ):
+            if monthly > limit:
+                return False, f"The priced subtotal exceeds the budget by at least ${monthly - limit:,.2f}."
+            return False, "Budget status is unknown because some components or transfers have no price."
         return monthly <= limit, f"${monthly:,.2f}/month (budget: ${limit:,.2f})"
 
     def _check_no_banned_services(self, spec: ArchSpec, value: Any, _cost: Any) -> tuple[bool, str]:

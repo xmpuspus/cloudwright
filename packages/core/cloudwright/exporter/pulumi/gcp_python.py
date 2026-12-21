@@ -4,7 +4,25 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.pulumi.common import _dns_name, _py_string, _safe_comment, _var_name
+from cloudwright.deployment_regions import gcp_provider_region, gcp_resource_location
+from cloudwright.exporter.pulumi.common import (
+    _dns_name,
+    _py_string,
+    _safe_comment,
+    _var_name,
+    python_replica_name,
+    python_replicas,
+)
+from cloudwright.exporter.replicas import ReplicaNames
+from cloudwright.providers import vm_count
+from cloudwright.providers.gcp import (
+    cloud_sql_availability,
+    cloud_sql_recovery_setting,
+    cloud_sql_storage_gb,
+    cloud_sql_tier,
+    compute_machine_type,
+    gke_node_count,
+)
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -21,21 +39,24 @@ SUPPORTED: set[str] = {
 }
 
 
-def render_resource(c: "Component", spec: "ArchSpec") -> str:
+def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | None = None) -> str:
     svc = c.service
     cfg = c.config
-    var = _var_name(c.id)
+    var = _var_name(c.id, spec)
     name = _dns_name(c.id)
     label = c.label or c.id
     lines: list[str] = []
 
     if svc == "compute_engine":
-        machine_type = cfg.get("machine_type", "e2-medium")
-        zone = cfg.get("zone", "us-central1-a")
+        machine_type = compute_machine_type(cfg)
+        zone = gcp_resource_location(c, spec)
+        count = vm_count(cfg)
+        replicas = replicas or ReplicaNames(spec)
+        index = f"{var}_replica"
         lines += [
             f"{var} = gcp.compute.Instance(",
-            f"    {_py_string(c.id)},",
-            f"    name={_py_string(name)},",
+            f"    {python_replica_name(c.id, count, index, replicas)},",
+            f"    name={python_replica_name(name, count, index, replicas)},",
             f"    machine_type={_py_string(machine_type)},",
             f"    zone={_py_string(zone)},",
             "    boot_disk=gcp.compute.InstanceBootDiskArgs(",
@@ -49,24 +70,42 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             f'    labels={{"name": {_py_string(_dns_name(label))}}},',
             ")",
         ]
+        lines = python_replicas(lines, count, index)
 
     elif svc == "cloud_sql":
         db_version = cfg.get("database_version", "POSTGRES_15")
-        tier = cfg.get("tier", "db-f1-micro")
+        settings = [f"        tier={_py_string(cloud_sql_tier(cfg))},"]
+        storage_gb = cloud_sql_storage_gb(cfg)
+        if storage_gb:
+            settings.append(f"        disk_size={storage_gb},")
+        options = ['    opts=pulumi.ResourceOptions(ignore_changes=["settings.diskSize"]),'] if storage_gb else []
+        availability = cloud_sql_availability(cfg)
+        if availability is not None:
+            settings.append(f"        availability_type={_py_string(availability)},")
+        if availability == "REGIONAL":
+            recovery = cloud_sql_recovery_setting(db_version)
+            settings += [
+                "        backup_configuration=gcp.sql.DatabaseInstanceSettingsBackupConfigurationArgs(",
+                "            enabled=True,",
+                f"            {recovery}=True,",
+                "        ),",
+            ]
         lines += [
             f"{var} = gcp.sql.DatabaseInstance(",
             f"    {_py_string(c.id)},",
             f"    name={_py_string(name)},",
             f"    database_version={_py_string(db_version)},",
+            f"    region={_py_string(gcp_resource_location(c, spec))},",
             "    settings=gcp.sql.DatabaseInstanceSettingsArgs(",
-            f"        tier={_py_string(tier)},",
+            *settings,
             "    ),",
             "    deletion_protection=True,",
+            *options,
             ")",
         ]
 
     elif svc == "cloud_storage":
-        location = cfg.get("location", "US")
+        location = gcp_resource_location(c, spec)
         lines += [
             f"{var} = gcp.storage.Bucket(",
             f"    {_py_string(c.id)},",
@@ -80,9 +119,9 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     elif svc == "gke":
-        location = cfg.get("location", "us-central1")
+        location = gcp_resource_location(c, spec)
         machine_type = cfg.get("machine_type", "e2-medium")
-        node_count = int(cfg.get("initial_node_count", 1))
+        node_count = gke_node_count(cfg)
         lines += [
             f"{var} = gcp.container.Cluster(",
             f"    {_py_string(c.id)},",
@@ -96,7 +135,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     elif svc == "cloud_run":
-        location = cfg.get("location", "us-central1")
+        location = gcp_resource_location(c, spec)
         image = cfg.get("image", "gcr.io/cloudrun/hello")
         lines += [
             f"{var} = gcp.cloudrunv2.Service(",
@@ -121,7 +160,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     elif svc == "bigquery":
-        location = cfg.get("location", "US")
+        location = gcp_resource_location(c, spec)
         lines += [
             f"{var} = gcp.bigquery.Dataset(",
             f"    {_py_string(c.id)},",
@@ -133,8 +172,8 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
     else:
         lines += [
-            f"# Unsupported GCP service: {svc}",
-            f"# component: {c.id} ({_safe_comment(label)})",
+            "# " + _safe_comment(f"Unsupported GCP service: {svc}"),
+            "# " + _safe_comment(f"component: {c.id} ({label})"),
         ]
 
     return "\n".join(lines)
@@ -142,7 +181,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
 def render_gcp_preamble(spec: "ArchSpec") -> list[str]:
     project = (spec.metadata or {}).get("gcp_project", "my-gcp-project")
-    region = (spec.metadata or {}).get("gcp_region", spec.region)
+    region = gcp_provider_region(spec)
     return [
         "import pulumi_gcp as gcp",
         "",

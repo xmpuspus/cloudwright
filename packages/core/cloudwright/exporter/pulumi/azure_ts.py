@@ -47,8 +47,9 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         size = virtual_machine_size(cfg)
         count = vm_count(cfg)
         index = f"{var}_replica"
+        nic_name = ts_replica_name(c.id + "-nic", count, index, spec)
         lines += [
-            f"const {var}Nic = new azure.network.NetworkInterface({ts_replica_name(c.id + '-nic', count, index)}, {{",
+            f"const {var}Nic = new azure.network.NetworkInterface({nic_name}, {{",
             "  resourceGroupName: resourceGroup.name,",
             "  location: resourceGroup.location,",
             "  ipConfigurations: [{",
@@ -58,14 +59,14 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             "  }],",
             "});",
             "",
-            f"const {var} = new azure.compute.VirtualMachine({ts_replica_name(c.id, count, index)}, {{",
+            f"const {var} = new azure.compute.VirtualMachine({ts_replica_name(c.id, count, index, spec)}, {{",
             "  resourceGroupName: resourceGroup.name,",
             "  location: resourceGroup.location,",
             "  hardwareProfile: {",
             f"    vmSize: {_ts_string(size)},",
             "  },",
             "  osProfile: {",
-            f"    computerName: {ts_replica_name(name, count, index)},",
+            f"    computerName: {ts_replica_name(name, count, index, spec)},",
             "    adminUsername: dbUsername,",
             "    adminPassword: dbPassword,",
             "  },",

@@ -20,8 +20,13 @@ from __future__ import annotations
 
 import json
 import re
+from typing import TYPE_CHECKING
 
 from cloudwright.exporter.comments import line_comment as _safe_comment
+from cloudwright.exporter.replicas import replica_prefix
+
+if TYPE_CHECKING:
+    from cloudwright.spec import ArchSpec
 
 # TypeScript identifier safety: must start with a letter/underscore/dollar and
 # may contain letters, digits, underscores, dollars. We additionally lowercase
@@ -71,12 +76,20 @@ def _dns_name(component_id: str) -> str:
     return component_id.replace("_", "-").lower()
 
 
-def python_replica_name(name: str, count: int, index: str) -> str:
-    return _py_string(name) if count == 1 else f'{_py_string(name + "-")} + "{{}}".format({index} + 1)'
+def python_replica_name(name: str, count: int, index: str, spec: "ArchSpec") -> str:
+    primary = _py_string(name)
+    if count == 1:
+        return primary
+    prefix = _py_string(replica_prefix(name, spec))
+    return f"{primary} if {index} == 0 else {prefix} + str({index} + 1)"
 
 
-def ts_replica_name(name: str, count: int, index: str) -> str:
-    return _ts_string(name) if count == 1 else f"{_ts_string(name + '-')} + ({index} + 1)"
+def ts_replica_name(name: str, count: int, index: str, spec: "ArchSpec") -> str:
+    primary = _ts_string(name)
+    if count == 1:
+        return primary
+    prefix = _ts_string(replica_prefix(name, spec))
+    return f"{index} === 0 ? {primary} : {prefix} + ({index} + 1)"
 
 
 def python_replicas(lines: list[str], count: int, index: str) -> list[str]:

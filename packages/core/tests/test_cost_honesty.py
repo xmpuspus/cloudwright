@@ -416,6 +416,38 @@ def bundled_engine(tmp_path):
     return CostEngine(Catalog(db_path))
 
 
+def test_provider_comparison_materializes_profile_sizing_in_the_exportable_design(bundled_engine):
+    from cloudwright.exporter.pulumi import render_pulumi_python, render_pulumi_ts
+    from cloudwright.exporter.terraform import render
+    from cloudwright.spec import Connection
+
+    spec = _ec2_spec(instance_type="m5.large")
+    spec.components.append(
+        spec.components[0].model_copy(update={"id": "worker", "label": "Worker", "config": {"count": 0}})
+    )
+    spec.connections = [
+        Connection(source="web", target="worker"),
+        Connection(source="worker", target="web", estimated_monthly_gb=0),
+    ]
+    original = spec.model_dump()
+
+    [alternative] = bundled_engine.compare_providers(spec, ["gcp"], "large", require_known=True)
+    projected = alternative.spec
+    assert spec.model_dump() == original
+    assert [component.config["count"] for component in projected.components] == [6, 0]
+    assert [connection.estimated_monthly_gb for connection in projected.connections] == [1000, 0]
+    assert projected.cost_estimate.defaulted_transfer_connections == [0]
+    assert projected.cost_estimate.workload_profile == "large"
+    assert alternative.total_complete
+    assert alternative.monthly_total == pytest.approx(545.30)
+    assert "count        = 6" in render(projected)
+    assert "for web_replica in range(6):" in render_pulumi_python(projected)
+    assert "web_replica < 6;" in render_pulumi_ts(projected)
+
+    reloaded = ArchSpec.model_validate_json(projected.model_dump_json())
+    assert bundled_engine.estimate(reloaded, require_known=True).monthly_total == alternative.monthly_total
+
+
 @pytest.mark.parametrize(
     ("config", "sku", "monthly"),
     [

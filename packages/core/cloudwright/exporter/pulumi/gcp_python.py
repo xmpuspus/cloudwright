@@ -50,8 +50,8 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         index = f"{var}_replica"
         lines += [
             f"{var} = gcp.compute.Instance(",
-            f"    {python_replica_name(c.id, count, index)},",
-            f"    name={python_replica_name(name, count, index)},",
+            f"    {python_replica_name(c.id, count, index, spec)},",
+            f"    name={python_replica_name(name, count, index, spec)},",
             f"    machine_type={_py_string(machine_type)},",
             f"    zone={_py_string(zone)},",
             "    boot_disk=gcp.compute.InstanceBootDiskArgs(",

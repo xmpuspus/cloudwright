@@ -33,6 +33,42 @@ def test_pulumi_ts_in_supported_formats():
     assert "pulumi-ts" in FORMATS
 
 
+@pytest.mark.parametrize(
+    ("provider", "service"), [("aws", "ec2"), ("gcp", "compute_engine"), ("azure", "virtual_machines")]
+)
+def test_vm_scaling_preserves_primary_names_and_reserves_new_replica_names(provider, service):
+    spec = _demo_spec()
+    spec.provider = provider
+    spec.components = [
+        Component(id=name, service=service, provider=provider, label=name, config={"count": count})
+        for name, count in (("web", 3), ("web-1", 1), ("web-replica-2", 1))
+    ]
+
+    program = ast.parse(export_spec(spec, "pulumi-python"))
+    loop = next(statement for statement in program.body if isinstance(statement, ast.For))
+    instance = loop.body[-1].value
+    existing_instances = [
+        statement.value.args[0].value
+        for statement in program.body
+        if isinstance(statement, ast.Assign)
+        and isinstance(statement.value, ast.Call)
+        and isinstance(statement.value.func, ast.Attribute)
+        and statement.value.func.attr == instance.func.attr
+    ]
+    assert ast.unparse(instance.args[0]) == "'web' if web_replica == 0 else 'web-replica-1-' + str(web_replica + 1)"
+    assert existing_instances == ["web-1", "web-replica-2"]
+
+    typescript = export_spec(spec, "pulumi-ts")
+    assert 'web_replica === 0 ? "web" : "web-replica-1-" + (web_replica + 1)' in typescript
+    if provider == "azure":
+        assert 'web_replica === 0 ? "web-nic" : "web-nic-replica-1-" + (web_replica + 1)' in typescript
+    if provider != "aws":
+        terraform = export_spec(spec, "terraform")
+        assert 'count.index == 0 ? "web" : format("%s%d", "web-replica-1-", count.index + 1)' in terraform
+        if provider == "azure":
+            assert 'count.index == 0 ? "web-nic" : format("%s%d", "web-nic-replica-1-", count.index + 1)' in terraform
+
+
 def test_pulumi_python_in_supported_formats():
     assert "pulumi-python" in FORMATS
 

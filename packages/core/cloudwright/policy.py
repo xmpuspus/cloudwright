@@ -8,6 +8,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field
 
+from cloudwright.providers.gcp import cloud_sql_availability
 from cloudwright.spec import ArchSpec
 
 
@@ -139,9 +140,20 @@ class PolicyEngine:
 
     def _check_require_multi_az(self, spec: ArchSpec, _value: Any, _cost: Any) -> tuple[bool, str]:
         _db_services = {"rds", "aurora", "elasticache", "cloud_sql", "azure_sql"}
-        failing = [
-            c.id for c in spec.components if c.service in _db_services and not (c.config or {}).get("multi_az", False)
-        ]
+        failing = []
+        for component in spec.components:
+            if component.service not in _db_services:
+                continue
+            config = component.config or {}
+            if component.service == "cloud_sql":
+                try:
+                    multi_az = cloud_sql_availability(config) == "REGIONAL"
+                except ValueError:
+                    multi_az = False
+            else:
+                multi_az = config.get("multi_az", False)
+            if not multi_az:
+                failing.append(component.id)
         if failing:
             return False, f"Components without Multi-AZ: {', '.join(failing)}"
         return True, "All database components have Multi-AZ enabled"

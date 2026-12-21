@@ -441,5 +441,7 @@ def _slim_for_modify(spec: ArchSpec) -> str:
                 keep_keys.add("vm_size")
         if provider == "azure" and comp.get("service") == "virtual_machines":
             keep_keys.update({"size", "vm_size"})
+        if provider == "aws" and comp.get("service") == "ec2":
+            keep_keys.add("vm_size")
         comp["config"] = {k: v for k, v in cfg.items() if k in keep_keys}
     return json.dumps(data, indent=2)

@@ -25,6 +25,8 @@ MAX_JSON = 256 * 1024
 SHA = re.compile(r"[0-9a-f]{40}")
 REPO = re.compile(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+")
 IDENTIFIER = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.:/ -]{0,100}")
+# Match SAFE_RULE in public_report.py without importing candidate report code.
+FINDING_CODE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9 :_./-]{0,105}")
 SPEC_PATH = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*")
 ASSOCIATIONS = {"MEMBER", "OWNER", "COLLABORATOR"}
 FIELDS = {"config.count", "config.multi_az", "config.backup", "config.encryption", "tier", "port"}
@@ -359,9 +361,11 @@ def render(report, repository, run_id, pair):
         for finding in list_of(result.get("findings"), 20):
             finding = dictionary(finding)
             severity, position = finding.get("severity"), finding.get("disposition")
-            if severity in ("critical", "high") and finding.get("code") is not None:
+            code = finding.get("code")
+            if severity in ("critical", "high") and code is not None:
                 require(position in DISPOSITIONS, "Unexpected finding disposition.")
-                lines.append(f"- `{identifier(finding['code'])}`, {severity}, {position}")
+                require(isinstance(code, str) and FINDING_CODE.fullmatch(code), "Unexpected published finding code.")
+                lines.append(f"- `{code}`, {severity}, {position}")
         decision = result.get("decision")
         require(decision in DECISIONS, "Unexpected architecture policy verdict.")
         lines.append(f"- Policy verdict: `{decision}`")

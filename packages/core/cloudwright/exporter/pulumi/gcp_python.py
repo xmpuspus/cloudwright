@@ -18,6 +18,7 @@ from cloudwright.providers import vm_count
 from cloudwright.providers.gcp import (
     cloud_sql_availability,
     cloud_sql_recovery_setting,
+    cloud_sql_storage_gb,
     cloud_sql_tier,
     compute_machine_type,
 )
@@ -73,6 +74,10 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
     elif svc == "cloud_sql":
         db_version = cfg.get("database_version", "POSTGRES_15")
         settings = [f"        tier={_py_string(cloud_sql_tier(cfg))},"]
+        storage_gb = cloud_sql_storage_gb(cfg)
+        if storage_gb:
+            settings.append(f"        disk_size={storage_gb},")
+        options = ['    opts=pulumi.ResourceOptions(ignore_changes=["settings.diskSize"]),'] if storage_gb else []
         availability = cloud_sql_availability(cfg)
         if availability is not None:
             settings.append(f"        availability_type={_py_string(availability)},")
@@ -94,6 +99,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
             *settings,
             "    ),",
             "    deletion_protection=True,",
+            *options,
             ")",
         ]
 

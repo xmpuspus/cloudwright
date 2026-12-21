@@ -70,7 +70,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
         replicas = replicas or ReplicaNames(spec)
         index = f"{var}_replica"
         lines += [
-            f"{var} = aws.ec2.Instance(",
+            "aws.ec2.Instance(",
             f"    {python_replica_name(c.id, count, index, replicas)},",
             f"    instance_type={_py_string(instance_type)},",
             "    ami=amazon_linux_ami.value,",

@@ -441,6 +441,63 @@ def bundled_engine(tmp_path):
     return CostEngine(Catalog(db_path))
 
 
+def test_saved_profile_defaults_can_be_replaced_without_a_false_review_delta(bundled_engine):
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+    from cloudwright.exporter.terraform import render
+    from cloudwright.spec import Connection
+
+    source = _ec2_spec()
+    source.components.append(source.components[0].model_copy(update={"id": "api"}))
+    source.connections = [Connection(source="web", target="api")]
+    original = source.model_dump()
+    medium = bundled_engine.price(source, workload_profile="medium", require_known=True)
+    reloaded = ArchSpec.model_validate_json(medium.model_dump_json())
+    current = bundled_engine.estimate(reloaded, require_known=True)
+    assert current.monthly_total == medium.cost_estimate.monthly_total
+    assert current.defaulted_transfer_connections == [0]
+    assert "count=3" in render(reloaded).replace(" ", "")
+
+    options = {"pricing_tier": "reserved_1yr", "workload_profile": "large"}
+    refreshed = bundled_engine.price(reloaded, **options, require_known=True)
+    assert bundled_engine.estimate(source, **options, require_known=True).monthly_total == pytest.approx(308.66)
+    assert refreshed.cost_estimate.monthly_total == pytest.approx(308.66)
+    assert [component.config["count"] for component in refreshed.components] == [6, 6]
+    assert [connection.estimated_monthly_gb for connection in refreshed.connections] == [1000]
+    assert refreshed.cost_estimate.defaulted_transfer_connections == [0]
+    assert "count=6" in render(refreshed).replace(" ", "")
+    report = review_change(source, reloaded, ChangeReviewOptions(**options), engine=bundled_engine)
+    assert report.cost.delta_monthly == 0
+    assert source.model_dump() == original
+    assert reloaded.model_dump() == medium.model_dump()
+
+
+def test_profile_repricing_keeps_explicit_edits_and_parallel_edge_values(bundled_engine):
+    from cloudwright.spec import Connection
+
+    source = _ec2_spec(instance_type="m5.large")
+    source.components.append(source.components[0].model_copy(update={"id": "api", "config": {"count": 0}}))
+    source.connections = [
+        Connection(source="web", target="api", protocol="https"),
+        Connection(source="web", target="api", protocol="grpc"),
+        Connection(source="web", target="api", protocol="tcp", estimated_monthly_gb=200),
+    ]
+    saved = bundled_engine.price(source, workload_profile="medium", require_known=True)
+    [resized] = bundled_engine.compare_providers(saved, ["gcp"], "large", require_known=True)
+    assert [component.config["count"] for component in resized.spec.components] == [6, 0]
+    assert [connection.estimated_monthly_gb for connection in resized.spec.connections] == [1000, 1000, 200]
+    saved.components[0].config["count"] = 5
+    saved.connections[0].estimated_monthly_gb = 0
+    saved.connections.reverse()
+
+    refreshed = bundled_engine.price(saved, workload_profile="large", require_known=True)
+    assert [component.config["count"] for component in refreshed.components] == [5, 0]
+    assert [connection.estimated_monthly_gb for connection in refreshed.connections] == [200, 1000, 0]
+    assert refreshed.cost_estimate.defaulted_transfer_connections == [1]
+    [alternative] = bundled_engine.compare_providers(saved, ["gcp"], "large", require_known=True)
+    assert [component.config["count"] for component in alternative.spec.components] == [5, 0]
+    assert [connection.estimated_monthly_gb for connection in alternative.spec.connections] == [200, 1000, 0]
+
+
 def test_strict_estimate_rejects_a_negative_non_vm_quantity(bundled_engine):
     spec = ArchSpec(
         name="Negative storage",

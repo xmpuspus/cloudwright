@@ -9,6 +9,7 @@ import pytest
 from cloudwright.architect import ConversationSession
 from cloudwright.designer import Architect
 from cloudwright.exporter.terraform import render
+from cloudwright.parsing import _parse_arch_spec
 from cloudwright.spec import ArchSpec, Component
 
 
@@ -145,6 +146,33 @@ def test_a_rename_preserves_gcp_component_locations_and_vm_sku(entry_point, sele
     assert 'zone="europe-west1-b"' in terraform
     assert 'location="EU"' in terraform
     assert 'region="europe-west1"' in terraform
+
+
+@pytest.mark.parametrize("entry_point", ["parse", "architect", "architect-two-stage", "session"])
+@pytest.mark.parametrize("selector", ["instance_type", "machine_type", "vm_size"])
+def test_parse_and_rename_preserve_the_aws_ec2_sku(entry_point, selector):
+    spec = ArchSpec(
+        name="AWS design",
+        provider="aws",
+        region="us-east-1",
+        components=[
+            Component(id="web", label="Web", service="ec2", provider="aws", config={selector: "t3.medium", "count": 1}),
+        ],
+    )
+    llm = _CopyArchitectureWithNewName()
+    if entry_point == "parse":
+        updated = _parse_arch_spec(spec.model_dump(), None)
+    elif entry_point == "session":
+        session = ConversationSession(llm=llm)
+        session.current_spec = spec
+        updated = session.modify("Rename the design")
+    else:
+        two_stage = entry_point == "architect-two-stage"
+        instruction = "Redesign the architecture name only" if two_stage else "Rename the design"
+        updated = Architect(llm=llm, repair=False, two_stage=two_stage).modify(spec, instruction)
+    assert updated.name == (spec.name if entry_point == "parse" else "Renamed AWS design")
+    assert updated.components[0].config[selector] == "t3.medium"
+    assert 'instance_type="t3.medium"' in render(updated).replace(" ", "")
 
 
 def test_trim_does_nothing_below_limit():

@@ -225,6 +225,10 @@ def _post_validate(spec: ArchSpec, constraints: Constraints | None) -> ArchSpec:
             if not {"size", "instance_type", "machine_type", "vm_size"}.intersection(cfg):
                 cfg["instance_type"] = defaults["compute"]
                 updated = True
+        elif provider == "aws" and comp.service == "ec2":
+            if not {"instance_type", "machine_type", "vm_size"}.intersection(cfg):
+                cfg["instance_type"] = defaults["compute"]
+                updated = True
         elif comp.service in COMPUTE_SERVICES and "instance_type" not in cfg:
             cfg["instance_type"] = defaults["compute"]
             updated = True

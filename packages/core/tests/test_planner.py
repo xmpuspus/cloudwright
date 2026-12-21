@@ -254,7 +254,11 @@ class TestTerraformPlanParsing:
     def test_machine_warning_does_not_override_cloud_credentials_failure(self):
         warning = {
             "type": "diagnostic",
-            "diagnostic": {"severity": "warning", "summary": "Incorrect attribute value type"},
+            "diagnostic": {
+                "severity": "warning",
+                "summary": "Incorrect attribute value type",
+                "detail": "Provider notes list network is unreachable as a possible warning.",
+            },
         }
         error = {
             "type": "diagnostic",
@@ -270,6 +274,66 @@ class TestTerraformPlanParsing:
             result = plan_terraform(_spec())
         assert result.preview.status == "blocked" and result.preview.reason == "credentials"
         assert "Incorrect attribute value type" not in result.output_tail
+
+    @pytest.mark.parametrize("warning_detail", ["Check optional credentials.", "Invalid value for an old setting."])
+    def test_machine_warning_detail_does_not_classify_a_preview_failure(self, warning_detail):
+        warning = {
+            "type": "diagnostic",
+            "diagnostic": {"severity": "warning", "summary": "Fixture warning", "detail": warning_detail},
+        }
+        error = {
+            "type": "diagnostic",
+            "diagnostic": {"severity": "error", "summary": "Invalid index", "detail": "Only one item exists."},
+        }
+        with (
+            mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),
+            mock.patch(
+                "cloudwright.planner._run",
+                side_effect=self._fake_run(plan_rc=1, plan_out="\n".join(map(json.dumps, (warning, error)))),
+            ),
+        ):
+            result = plan_terraform(_spec())
+        assert result.preview.status == "failed" and result.preview.reason == "tool_failure"
+        assert result.output_tail == "Terraform reported: Invalid index"
+
+    @pytest.mark.parametrize(
+        ("title", "reason", "safe_output"),
+        [
+            ("Unsupported argument", "invalid_configuration", "Terraform reported: Unsupported argument"),
+            ("Fixture initialization error", "tool_failure", "Terraform init did not complete."),
+        ],
+    )
+    @pytest.mark.parametrize("machine_output", [True, False])
+    def test_initialization_failure_filters_only_machine_diagnostics(self, title, reason, safe_output, machine_output):
+        detail = "The fixture argument has an unexpected value."
+        output = f"Error: {title}\n\n{detail}"
+        if machine_output:
+            output = json.dumps(
+                {
+                    "type": "diagnostic",
+                    "diagnostic": {
+                        "severity": "error",
+                        "summary": title,
+                        "detail": detail,
+                        "snippet": {"code": detail},
+                    },
+                }
+            )
+        with (
+            mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),
+            mock.patch(
+                "cloudwright.planner._run",
+                return_value=subprocess.CompletedProcess([], 1, output, ""),
+            ) as runner,
+        ):
+            result = plan_terraform(_spec())
+        runner.assert_called_once()
+        assert result.initialization.status == "failed" and result.initialization.reason == reason
+        assert result.validation.status == result.preview.status == "blocked"
+        assert result.output_tail == (safe_output if machine_output else output)
+        if machine_output:
+            assert detail not in str(result.as_dict())
+            assert "See the tool output" not in result.initialization.message
 
     def test_no_changes_parsed(self):
         with (
@@ -678,25 +742,46 @@ def test_export_io_failure_reports_a_workspace_failure(target, run_plan, validat
 
 
 @pytest.mark.parametrize(("target", "run_plan"), [("terraform", False), ("pulumi-ts", True)])
-def test_workspace_cleanup_error_does_not_discard_completed_result(target, run_plan):
+def test_workspace_cleanup_error_does_not_discard_completed_result(target, run_plan, tmp_path):
     native_rmtree = shutil.rmtree
+    workspace = None
+    injected_paths = []
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
 
-    def finish_with_cleanup_error(path, *, onexc):
-        native_rmtree(path)
+    def record_workspace(spec, target, *, output_dir):
+        nonlocal workspace
+        workspace = Path(output_dir)
+
+    def finish_with_cleanup_error(path, *args, **kwargs):
+        native_rmtree(path, *args, **kwargs)
+        if kwargs.get("dir_fd") is not None or Path(os.fsdecode(path)) != workspace:
+            return
+        injected_paths.append(workspace)
         try:
             raise OSError(errno.EIO, "cleanup fixture")
         except OSError as exc:
-            onexc(os.unlink, path, exc)
+            kwargs["onexc"](os.unlink, path, exc)
 
     with (
         mock.patch("cloudwright.planner.shutil.which", side_effect=lambda tool: tool),
-        mock.patch("cloudwright.exporter.export_spec"),
+        mock.patch("cloudwright.exporter.export_spec", side_effect=record_workspace),
         mock.patch("cloudwright.planner._run", return_value=subprocess.CompletedProcess([], 0, "", "")),
-        mock.patch("cloudwright.planner.shutil.rmtree", side_effect=finish_with_cleanup_error) as cleanup,
+        mock.patch("cloudwright.planner.shutil.rmtree", side_effect=finish_with_cleanup_error),
     ):
         result = plan(_spec(), target, run_plan=run_plan)
+        if native_rmtree.avoids_symlink_attacks:
+            directory_fd = os.open(tmp_path, os.O_RDONLY)
+            try:
+                shutil.rmtree(unrelated.name, dir_fd=directory_fd)
+            finally:
+                os.close(directory_fd)
+        else:
+            shutil.rmtree(unrelated)
 
-    cleanup.assert_called_once()
+    assert workspace is not None
+    assert injected_paths == [workspace]
+    assert not unrelated.exists()
     assert result.ok and result.plan_ran == run_plan
     assert result.initialization.status == "passed"
     assert result.preview.status == ("passed" if run_plan else "skipped")

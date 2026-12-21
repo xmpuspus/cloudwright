@@ -132,6 +132,11 @@ def test_remediate_no_raise_when_terraform_absent(monkeypatch):
     # binary-absent branch is fast (no subprocess); plan reflects unavailability.
     import shutil
 
+    from cloudwright import planner
+
+    monkeypatch.delenv("CLOUDWRIGHT_TF_BINARY", raising=False)
+    monkeypatch.setattr(planner, "_run", lambda *_args, **_kwargs: pytest.fail("No Terraform subprocess expected"))
+
     original = shutil.which
 
     def patched_which(name, *a, **k):

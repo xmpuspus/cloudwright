@@ -34,6 +34,8 @@ VIDEO_H = 720
 GIF_W = 1100
 GIF_H = 620
 GIF_FPS = 12
+# The web API allows 180 seconds each for initialization and validation.
+VALIDATION_TIMEOUT_MS = 375_000
 
 
 def wait_for_server(url: str, timeout: float = 30.0) -> None:
@@ -55,8 +57,8 @@ def linger(page: Page, ms: int) -> None:
 
 def capture_validation(page: Page) -> None:
     page.get_by_role("button", name="Validate configuration", exact=True).click(timeout=5_000)
-    page.get_by_text("Validation passed", exact=True).wait_for(timeout=90_000)
-    page.get_by_text("Preview skipped", exact=True).wait_for(timeout=90_000)
+    page.get_by_text("Validation passed", exact=True).wait_for(timeout=VALIDATION_TIMEOUT_MS)
+    page.get_by_text("Preview skipped", exact=True).wait_for(timeout=5_000)
 
 
 def drive_demo(page: Page) -> None:

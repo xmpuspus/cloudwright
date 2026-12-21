@@ -44,6 +44,14 @@ REPORT = {
 }
 
 
+def test_comment_body_identifies_the_exact_run_attempt():
+    first = publisher.render({**REPORT, "source_run_attempt": 1}, REPO, RUN, PAIR)
+    next_run = publisher.render({**REPORT, "source_run_attempt": 2}, REPO, RUN, PAIR)
+    assert first != next_run
+    assert f"/actions/runs/{RUN}) · attempt 1" in first
+    assert f"/actions/runs/{RUN}) · attempt 2" in next_run
+
+
 def archive(text, *, name="review.json", mode=stat.S_IFREG):
     output = io.BytesIO()
     entry = zipfile.ZipInfo(name)
@@ -87,8 +95,196 @@ def test_validated_archive_is_rendered_locally_and_never_repeats_candidate_free_
     assert "`web.config.count` updated (2 → 4)" in comment
     assert "`SOC 2:access_controls`, high, existing" in comment and "Introduced blockers: 0" in comment
     assert "PRIVATE" not in comment and "<img" not in comment
+    assert "priced subtotal" not in comment and "omitted transfer estimates" not in comment
     with pytest.raises(publisher.PublishError, match="identities"):
         publisher.render(checked, REPO, RUN, tuple(reversed(PAIR)))
+
+
+def test_trusted_comment_keeps_the_complete_parallel_pci_dss_occurrence_code():
+    code = f"PCI-DSS:encryption_in_transit:parallel:{'a' * 64}"
+    review = {
+        **REPORT["review"],
+        "introduced_blockers": 1,
+        "findings": [{"code": code, "severity": "critical", "disposition": "introduced"}],
+        "decision": "violated",
+    }
+    checked = publisher.unpack_review(*archive(json.dumps({**REPORT, "review": review})))
+
+    assert len(code) == 103
+    assert f"`{code}`, critical, introduced" in publisher.render(checked, REPO, RUN, PAIR)
+
+
+@pytest.mark.parametrize("code", ["A" * 107, "PCI-DSS: encr\tyption"])
+def test_trusted_comment_rejects_invalid_finding_codes(code):
+    review = {**REPORT["review"], "findings": [{"code": code, "severity": "high", "disposition": "existing"}]}
+
+    with pytest.raises(publisher.PublishError, match="Unexpected published finding code"):
+        publisher.render({**REPORT, "review": review}, REPO, RUN, PAIR)
+
+
+def test_trusted_comment_reports_pricing_coverage_from_the_redacted_archive():
+    review = REPORT["review"]
+    result = {
+        **REPORT,
+        "review": {
+            **review,
+            "cost": {
+                **review["cost"],
+                "base": {
+                    "monthly_total": 575.59,
+                    "priced_subtotal": 575.59,
+                    "priced_rows": 4,
+                    "reported_rows": 4,
+                    "unpriced_count": 0,
+                    "omitted_transfers": 3,
+                    "confidence": "high",
+                    "pricing_confidence_detail": "PRIVATE_CATALOG_DESCRIPTION",
+                },
+                "head": {
+                    "monthly_total": 715.75,
+                    "priced_subtotal": 715.75,
+                    "priced_rows": 3,
+                    "reported_rows": 4,
+                    "unpriced_count": 1,
+                    "omitted_transfers": 3,
+                    "confidence": "low",
+                },
+            },
+        },
+    }
+    checked = publisher.unpack_review(*archive(json.dumps(result)))
+    body = publisher.render(checked, REPO, RUN, PAIR)
+    assert "### Priced monthly subtotals" in body
+    assert "USD 575.59 → USD 715.75 (change unknown)" in body
+    assert "- Base priced subtotal: USD 575.59." in body
+    assert "- Head priced subtotal: USD 715.75." in body
+    assert "- Base priced rows: 4/4." in body
+    assert "- Head priced rows: 3/4." in body
+    assert "- Base unpriced components: 0." in body
+    assert "- Head unpriced components: 1." in body
+    assert "- Base omitted transfer estimates for 3 connections." in body
+    assert "- Head omitted transfer estimates for 3 connections." in body
+    assert "- Base pricing confidence: `high`." in body
+    assert "- Head pricing confidence: `low`." in body
+    assert "PRIVATE_CATALOG_DESCRIPTION" not in body
+
+
+@pytest.mark.parametrize(
+    ("base_omitted", "head_omitted", "heading", "change"),
+    [
+        (0, 0, "Monthly estimates", "USD +140.16"),
+        (3, 3, "Priced monthly subtotals", "USD +140.16"),
+        (3, 2, "Priced monthly subtotals", "unknown"),
+        (0, 3, "Priced monthly subtotals", "unknown"),
+    ],
+)
+def test_legacy_estimates_use_recorded_transfer_coverage(base_omitted, head_omitted, heading, change):
+    review = REPORT["review"]
+    cost = {
+        **review["cost"],
+        "base": {"monthly_total": 575.59, "unpriced_count": 0, "omitted_transfers": base_omitted},
+        "head": {"monthly_total": 715.75, "unpriced_count": 0, "omitted_transfers": head_omitted},
+    }
+    body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
+    assert f"### {heading}" in body
+    assert f"USD 575.59 → USD 715.75 (change {change})" in body
+
+
+def test_legacy_quote_row_counts_can_mark_component_coverage_incomplete():
+    review = REPORT["review"]
+    cost = {
+        **review["cost"],
+        "base": {
+            "monthly_total": 575.59,
+            "unpriced_count": 0,
+            "omitted_transfers": 3,
+            "priced_rows": 4,
+            "reported_rows": 4,
+        },
+        "head": {
+            "monthly_total": 715.75,
+            "unpriced_count": 0,
+            "omitted_transfers": 3,
+            "priced_rows": 3,
+            "reported_rows": 4,
+        },
+    }
+    body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
+    assert "### Priced monthly subtotals" in body
+    assert "USD 575.59 → USD 715.75 (change unknown)" in body
+
+
+def test_partial_pricing_keeps_unknown_total_and_zero_subtotal_distinct():
+    review = REPORT["review"]
+    cost = {
+        **review["cost"],
+        "head": {"monthly_total": None, "priced_subtotal": 0, "omitted_transfers": 0},
+        "delta_monthly": None,
+    }
+    body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
+    assert "USD 575.59 → unknown (change unknown)" in body
+    assert "- Head priced subtotal: USD 0.00." in body
+    assert "- Head omitted transfer estimates for 0 connections." in body
+
+
+def test_priced_subtotal_change_uses_the_subtotal_amounts():
+    review = REPORT["review"]
+    cost = {
+        **review["cost"],
+        "base": {"monthly_total": None, "priced_subtotal": 575.59, "unpriced_count": 0, "omitted_transfers": 3},
+        "head": {"monthly_total": None, "priced_subtotal": 715.75, "unpriced_count": 0, "omitted_transfers": 3},
+        "delta_basis": "priced-subtotal",
+    }
+    body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
+    assert "### Priced monthly subtotals" in body
+    assert "USD 575.59 → USD 715.75 (change USD +140.16)" in body
+
+
+@pytest.mark.parametrize(
+    ("basis", "head_changes", "message"),
+    [
+        (None, {}, "basis must appear together"),
+        ("other", {}, "Unexpected price change basis"),
+        ("monthly-total", {}, "requires complete pricing coverage"),
+        ("priced-subtotal", {"omitted_transfers": 2}, "requires comparable transfer coverage"),
+        ("priced-subtotal", {"unpriced_count": 1}, "requires comparable transfer coverage"),
+        ("priced-subtotal", {"monthly_total": 715.75}, "requires comparable transfer coverage"),
+        ("priced-subtotal", {"priced_subtotal": 715.74}, "change does not match"),
+    ],
+)
+def test_priced_subtotal_change_checks_coverage_and_amounts(basis, head_changes, message):
+    review = REPORT["review"]
+    cost = {
+        **review["cost"],
+        "base": {"monthly_total": None, "priced_subtotal": 575.59, "unpriced_count": 0, "omitted_transfers": 3},
+        "head": {
+            "monthly_total": None,
+            "priced_subtotal": 715.75,
+            "unpriced_count": 0,
+            "omitted_transfers": 3,
+            **head_changes,
+        },
+        "delta_basis": basis,
+    }
+    with pytest.raises(publisher.PublishError, match=message):
+        publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
+
+
+@pytest.mark.parametrize(
+    ("coverage", "message"),
+    [
+        ({"priced_subtotal": 10**13}, "Unexpected published price"),
+        ({"unpriced_count": True}, "Unexpected published count"),
+        ({"omitted_transfers": -1}, "Unexpected published count"),
+        ({"priced_rows": 5, "reported_rows": 4}, "Priced rows exceed"),
+        ({"confidence": "PRIVATE_FAKE_DETAIL"}, "Unexpected pricing confidence"),
+    ],
+)
+def test_rejects_unsafe_pricing_coverage(coverage, message):
+    review = REPORT["review"]
+    cost = {**review["cost"], "head": {**review["cost"]["head"], **coverage}}
+    with pytest.raises(publisher.PublishError, match=message):
+        publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
 
 
 def test_hidden_spec_path_and_price_delta_are_checked_for_publication():

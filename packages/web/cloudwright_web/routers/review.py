@@ -6,7 +6,12 @@ import asyncio
 import logging
 
 from cloudwright import ArchSpec
-from cloudwright.change_review import ChangeReviewOptions, review_plan_only
+from cloudwright.change_review import (
+    ChangeReviewOptions,
+    InvalidReviewPricing,
+    review_plan_only,
+    validate_review_pricing,
+)
 from cloudwright.correction_review import CorrectionReviewRequest, review_with_corrections
 from cloudwright.critique import critique
 from cloudwright.terraform_plan import review_saved_plan
@@ -62,8 +67,6 @@ class ChangeReviewRequest(ChangeReviewOptions):
 
 @router.post("/review/change")
 async def compare_revisions(req: ChangeReviewRequest, request: Request):
-    from cloudwright.cost import has_invalid_pricing_quantities
-
     check_api_key(request)
     if error := check_rate_limit(request):
         return error
@@ -72,12 +75,8 @@ async def compare_revisions(req: ChangeReviewRequest, request: Request):
         head = ArchSpec.model_validate(req.head) if req.head is not None else None
         edited = req.correction_options.candidates.values() if req.correction_options else ()
         for spec in (base, head, *edited):
-            if spec is None:
-                continue
-            if error := check_component_limit(spec):
+            if spec is not None and (error := check_component_limit(spec)):
                 return error
-            if has_invalid_pricing_quantities(spec):
-                raise HTTPException(status_code=422, detail="Pricing quantities must be finite and non-negative.")
         options = ChangeReviewOptions.model_validate(req.model_dump(include=set(ChangeReviewOptions.model_fields)))
         plan_only = (
             base is None
@@ -96,6 +95,9 @@ async def compare_revisions(req: ChangeReviewRequest, request: Request):
                 raise ValueError("Cost corrections require an architecture proposal.")
             preview = review_plan_only(plan, options, head_git_sha=req.head_sha)
             return {"review": preview.model_dump(mode="json"), "summary": preview.summary_line()}
+        validate_review_pricing(base, head, saved=options.saved and req.correction_options is None)
+        for candidate in edited:
+            validate_review_pricing(None, candidate, saved=False)
         report, payload = await asyncio.to_thread(
             review_with_corrections,
             base,
@@ -111,6 +113,8 @@ async def compare_revisions(req: ChangeReviewRequest, request: Request):
         return payload
     except HTTPException:
         raise
+    except InvalidReviewPricing as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except (ValueError, TypeError, ArithmeticError) as exc:
         raise HTTPException(status_code=400, detail="Invalid architecture revision or review options.") from exc
     except Exception:

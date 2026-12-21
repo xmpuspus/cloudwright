@@ -26,7 +26,15 @@ TESTS = {
         "test_architect_chat",
     ),
     "core-schema": ("test_spec", "test_parsing_robust", "test_boundary_in_spec", "test_connection_kind"),
-    "core-plan": ("test_planner", "test_exporter", "test_hcl_escape", "test_gcp_deployment_pricing"),
+    "core-plan": (
+        "test_planner",
+        "test_exporter",
+        "test_exporter_pulumi_dispatch",
+        "test_hcl_escape",
+        "test_gcp_deployment_pricing",
+        "test_cost_honesty::test_vm_comparison_prices_the_sku_exported_by_the_target",
+        "test_cost_honesty::test_azure_vm_pricing_and_export_share_the_legacy_size_selectors",
+    ),
     "core-policy": (
         "test_change_review",
         "test_critique",
@@ -74,7 +82,7 @@ ROUTES = {
     "packages/core/cloudwright/catalog/formula.py": PRICING,
     "packages/core/cloudwright/catalog/store.py": (*PRICING, "core-design"),
     "packages/core/cloudwright/change_review.py": (*REVIEW, "action-writer"),
-    "packages/core/cloudwright/cost.py": (*PRICING, *REVIEW),
+    "packages/core/cloudwright/cost.py": (*PRICING, *REVIEW, "core-design"),
     "packages/core/cloudwright/critique.py": REVIEW,
     "packages/core/cloudwright/deployment_regions.py": (*PRICING, *DESIGN, *PLAN, *REVIEW),
     "packages/core/cloudwright/design_constraints.py": (*DESIGN, "core-price"),
@@ -83,7 +91,7 @@ ROUTES = {
     "packages/core/cloudwright/exporter/terraform/common.py": (*PLAN, "core-price"),
     "packages/core/cloudwright/exporter/terraform/gcp.py": (*PLAN, "core-price", "core-design"),
     "packages/core/cloudwright/llm/__init__.py": (*DESIGN, "web-health"),
-    "packages/core/cloudwright/parsing.py": (*DESIGN, "core-schema"),
+    "packages/core/cloudwright/parsing.py": (*DESIGN, "core-price"),
     "packages/core/cloudwright/planner.py": PLAN,
     "packages/core/cloudwright/providers/gcp.py": (*PLAN, *PRICING, "core-design"),
     "packages/core/cloudwright/scorer.py": REVIEW,
@@ -100,7 +108,7 @@ ROUTES = {
     "packages/cli/cloudwright_cli/output.py": ("cli-entry", "cli-price", "cli-design", "cli-plan", "cli-review"),
     "packages/web/cloudwright_web/app.py": tuple(name for name in TESTS if name.startswith("web-")),
     "packages/web/cloudwright_web/routers/__init__.py": tuple(name for name in TESTS if name.startswith("web-")),
-    "packages/web/cloudwright_web/routers/cost.py": ("web-price", "web-design", "web-review"),
+    "packages/web/cloudwright_web/routers/cost.py": ("web-price", "web-design", "web-review", "web-spec"),
     "packages/web/cloudwright_web/routers/design.py": ("web-design", "web-review", "web-health"),
     "packages/web/cloudwright_web/routers/export.py": ("web-plan", "web-spec"),
     "packages/web/cloudwright_web/routers/health.py": ("web-health",),
@@ -116,15 +124,18 @@ ROUTES = {
     ".github/actions/cloudwright-pr-comment/render_comment.py": ("action-writer",),
     ".github/actions/cloudwright/format-comment.py": ("action-writer",),
 }
-EXCLUSIONS = "not test_cost_with_comparison and not test_cost_multi_cloud_comparison and not test_terraform_validate"
+EXCLUSIONS = "not test_terraform_validate"
 
 
 def selected_suites():
     diff = subprocess.check_output(["git", "diff", "--name-only", "-z", "HEAD"], cwd=ROOT, timeout=10)
     paths = {os.fsdecode(path) for path in diff.split(b"\0") if path}
-    if not paths or paths - ROUTES.keys():
+    routes = [
+        ROUTES.get(path, PLAN if path.startswith("packages/core/cloudwright/exporter/") else ()) for path in paths
+    ]
+    if not routes or any(not suites for suites in routes):
         return paths, set(TESTS)
-    return paths, {suite for path in paths for suite in ROUTES[path]}
+    return paths, {suite for suites in routes for suite in suites}
 
 
 def test_engine_mutation_gate(tmp_path):

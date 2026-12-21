@@ -60,7 +60,9 @@ class CostSummary:
     monthly_total: float | None
     breakdown: dict[str, float]  # component_id -> monthly cost
     currency: str
-    omitted_transfers: list[int]
+    priced_subtotal: float | None
+    pricing_tier: str | None
+    workload_profile: str | None
 
 
 def _summarize_cost(env: dict[str, Any] | None) -> CostSummary | None:
@@ -69,7 +71,13 @@ def _summarize_cost(env: dict[str, Any] | None) -> CostSummary | None:
     if not isinstance(estimate, dict):
         return None
     value = estimate.get("monthly_total")
-    total = float(value) if value is not None else None
+    incomplete = (
+        estimate.get("total_complete") is False
+        or bool(estimate.get("omitted_transfer_connections"))
+        or bool(estimate.get("unpriced_components"))
+    )
+    total = float(value) if value is not None and not incomplete else None
+    subtotal = estimate.get("priced_subtotal", value if incomplete else None)
     bd_list = estimate.get("breakdown") or []
     bd: dict[str, float] = {}
     for row in bd_list:
@@ -82,15 +90,10 @@ def _summarize_cost(env: dict[str, Any] | None) -> CostSummary | None:
         monthly_total=total,
         breakdown=bd,
         currency=estimate.get("currency", "USD"),
-        omitted_transfers=estimate.get("omitted_transfer_connections") or [],
+        priced_subtotal=float(subtotal) if subtotal is not None else None,
+        pricing_tier=estimate.get("pricing_tier"),
+        workload_profile=estimate.get("workload_profile"),
     )
-
-
-def _omitted_connections(summary, spec):
-    edges = spec.get("connections", []) if spec else []
-    if any(type(index) is not int or index < 0 or index >= len(edges) for index in summary.omitted_transfers):
-        return None
-    return sorted(json.dumps(edges[index], sort_keys=True) for index in summary.omitted_transfers)
 
 
 def _summarize_components(spec: dict[str, Any] | None) -> dict[str, dict[str, str]]:
@@ -169,11 +172,16 @@ def render(
     head_total = head_summary.monthly_total if head_summary else (0.0 if head_spec is None else None)
     base_total = base_summary.monthly_total if base_summary else (0.0 if base_spec is None else None)
     monthly_delta = head_total - base_total if head_total is not None and base_total is not None else None
-    if head_summary and base_summary:
-        base_omitted = _omitted_connections(base_summary, base_spec)
-        head_omitted = _omitted_connections(head_summary, head_spec)
-        if base_omitted is None or base_omitted != head_omitted or base_summary.currency != head_summary.currency:
-            monthly_delta = None
+    if (
+        head_summary
+        and base_summary
+        and (
+            base_summary.currency != head_summary.currency
+            or base_summary.pricing_tier != head_summary.pricing_tier
+            or base_summary.workload_profile != head_summary.workload_profile
+        )
+    ):
+        monthly_delta = None
 
     head_components = _summarize_components(head_spec)
     base_components = _summarize_components(base_spec)
@@ -213,6 +221,9 @@ def render(
             f"- Monthly: {_format_money(base_total)} → **{_format_money(head_total)}** "
             f"({_format_delta(monthly_delta)}, {_format_delta(annual_delta).replace('/mo', '/yr')})"
         )
+    for label, quote in (("Base", base_summary), ("Head", head_summary)):
+        if quote is not None and quote.monthly_total is None and quote.priced_subtotal is not None:
+            lines.append(f"- {label} priced subtotal: {_format_money(quote.priced_subtotal)}.")
 
     # Component diff
     if added_ids or removed_ids or changed_ids:

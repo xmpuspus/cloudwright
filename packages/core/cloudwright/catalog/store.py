@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from cloudwright.catalog.formula import default_managed_price as _default_managed_price
+from cloudwright.providers.azure import virtual_machine_size
+from cloudwright.providers.gcp import cloud_sql_availability, cloud_sql_tier
 from cloudwright.registry import ServiceRegistry, get_registry
 
 _DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -584,7 +586,10 @@ class Catalog:
 
         # For compute instances, look up by instance_type
         if service in ("ec2", "compute_engine", "virtual_machines"):
-            instance_type = config.get("instance_type", config.get("machine_type", config.get("vm_size")))
+            if provider == "azure" and service == "virtual_machines":
+                instance_type = virtual_machine_size(config)
+            else:
+                instance_type = config.get("instance_type", config.get("machine_type", config.get("vm_size")))
             if instance_type:
                 count = config.get("count", 1)
                 if region:
@@ -601,7 +606,9 @@ class Catalog:
             # Database services
             if service in ("rds", "aurora", "cloud_sql", "azure_sql"):
                 configured_class = config.get("instance_class", config.get("tier", ""))
-                instance_class = config.get("tier", configured_class) if service == "cloud_sql" else configured_class
+                is_cloud_sql = service == "cloud_sql" and provider == "gcp"
+                instance_class = cloud_sql_tier(config) if is_cloud_sql else configured_class
+                regional_sql = is_cloud_sql and cloud_sql_availability(config) == "REGIONAL"
                 if instance_class:
                     row = conn.execute(
                         "SELECT price_per_hour, notes FROM managed_services WHERE provider_id = ? AND service = ? AND tier_name = ?",
@@ -617,14 +624,17 @@ class Catalog:
                         if "storage_per_gb=" in notes:
                             storage_rate = float(notes.split("storage_per_gb=")[1].split(",")[0])
                         monthly += round(storage_gb * storage_rate, 2)
-                        # Multi-AZ doubles compute cost
-                        if config.get("multi_az", False):
+                        # Regional Cloud SQL models two copies of compute and storage.
+                        if regional_sql:
+                            monthly = round(monthly * 2, 2)
+                        elif not is_cloud_sql and config.get("multi_az", False):
                             monthly = round(monthly + hourly * 730, 2)
                         return monthly, False
-                    if require_known_sku:
+                    if require_known_sku and (not is_cloud_sql or "tier" in config or "instance_class" in config):
                         return None, False
                 # Fallback default pricing
-                return _default_managed_price(service, config), False
+                fallback = _default_managed_price(service, config)
+                return fallback * 2 if regional_sql else fallback, False
 
             # Storage
             if service in ("s3", "cloud_storage", "blob_storage"):

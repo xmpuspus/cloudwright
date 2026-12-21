@@ -323,8 +323,8 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
     else:
         lines += [
-            f"# Unsupported AWS service: {svc}",
-            f"# component: {c.id} ({_safe_comment(label)})",
+            "# " + _safe_comment(f"Unsupported AWS service: {svc}"),
+            "# " + _safe_comment(f"component: {c.id} ({label})"),
         ]
 
     return "\n".join(lines)

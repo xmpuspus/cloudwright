@@ -240,6 +240,8 @@ def test_single_cloud_cost_discloses_transfer_and_unpriced_items(tmp_path, missi
     assert "priced subtotal" in output
     assert "Transfer volumes were unavailable" in output
     assert ("Total unknown. No price for web." in output) is missing_sku
+    assert "Pricing confidence: low" in output
+    assert ("formula or fallback" in output) is any(row["estimated"] for row in estimate["breakdown"])
 
 
 def test_design_dry_run_discloses_requirements_and_pricing_inputs(tmp_path):
@@ -301,3 +303,16 @@ def test_human_dry_run_discloses_its_model_projection_and_offline_template(monke
     generated = runner.invoke(app, ["--dry-run", "design", "AWS web app"])
     assert generated.exit_code == 0, generated.output
     assert f"Projection: {FAST_MODEL}" in generated.output
+
+
+def test_saved_focus_uses_the_tier_recorded_on_the_quote(tmp_path):
+    import csv
+    from io import StringIO
+
+    source = ArchSpec.from_file(FIXTURES / "base.yaml")
+    source.cost_estimate.pricing_tier = "reserved_1yr"
+    source.metadata["design_pricing"] = {"pricing_tier": "on_demand"}
+    path = tmp_path / "reserved.yaml"
+    path.write_text(source.to_yaml())
+    rows = list(csv.DictReader(StringIO(_run(tmp_path, "cost", path, "--saved", "--focus"))))
+    assert rows and {row["PricingCategory"] for row in rows} == {"Committed"}

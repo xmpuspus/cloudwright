@@ -38,14 +38,14 @@ BROWSER_CASES = {
     "App.tsx": "",
     "ArchitectureDiagram.tsx": "open, edit|finding|compare files|unknown instance|international",
     "CompliancePanel.tsx": "compliance reports|installing a model update",
-    "CostTable.tsx": "open, edit|cost|pricing|estimate|quote|priced|catalog outage",
-    "ExportPanel.tsx": "open, edit, undo, recheck, download and reopen",
+    "CostTable.tsx": "open, edit|cost|pricing|estimate|quote|priced|catalog outage|unknown instance",
+    "ExportPanel.tsx": "open, edit, undo, recheck, download and reopen|pending exports",
     "NodeSidePanel.tsx": "open, edit|finding filter|late cost|unknown instance|international",
-    "PlanPanel.tsx": "model update drops a plan|price refresh preserves a running plan",
+    "PlanPanel.tsx": "model update drops a plan|price refresh preserves a running plan|pending plan cannot overwrite",
     "ReviewPanel.tsx": "finding|compare files|paired|price refresh|model update",
     "SpecPanel.tsx": "open, edit|international|YAML panel|quote together",
     "SummaryBar.tsx": "",
-    "ValidationPanel.tsx": "open, edit|late cost|installing a model update|compliance reports",
+    "ValidationPanel.tsx": "open, edit|late cost|installing a model update|compliance reports|validation results belong",
     "pricingOptions.ts": "cost|pricing|estimate|quote|priced",
     "playwright.config.mjs": "",
 }
@@ -124,6 +124,8 @@ def category(path):
         return "release"
     if path in VERSION_MARKERS:
         return "metadata"
+    if path == "packages/cli/cloudwright_cli/commands/cost.py":
+        return "cli"
     if path == "packages/core/cloudwright/spec.py":
         return "schema"
     if path.startswith("packages/web/frontend/") and Path(path).suffix in {".ts", ".tsx", ".css", ".mjs"}:
@@ -171,6 +173,8 @@ def test_workflows_release_helpers_and_schema(offline, gate_scope):
         execute([sys.executable, "scripts/check_version_sync.py", VERSION], source)
     if groups & {"all", "release"}:
         execute([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_release_wheels.py"], source)
+    if groups & {"all", "cli"}:
+        execute([sys.executable, "-m", "pytest", "-xq", "packages/cli/tests/test_design_requirements_cli.py"], source)
 
 
 def stage_frontend(offline, tmp_path):
@@ -240,7 +244,7 @@ def run_actions(installed, runtime, *, complete, test_site=None):
             str(installed),
             "-c",
             "import sys; sys.path.append(sys.argv.pop(1)); "
-            "from pytest import console_main; raise SystemExit(console_main())",
+            "from pytest import main; raise SystemExit(main(sys.argv[1:]))",
             str(test_site),
         ]
     action = [*runner, "-xq", ".github/actions/cloudwright-pr-comment/tests"]
@@ -261,8 +265,8 @@ def installed_action_runtime(offline, installed, tmp_path):
 
 def test_built_wheels_actions_and_browser(offline, tmp_path, gate_scope):
     changed, groups = gate_scope
-    if groups == {"metadata"}:
-        pytest.skip("Version markers are covered by release metadata checks")
+    if groups in ({"metadata"}, {"cli"}):
+        pytest.skip("The source checks cover this change")
     if groups == {"browser"}:
         browser_against_mutant(offline, tmp_path, changed)
         return

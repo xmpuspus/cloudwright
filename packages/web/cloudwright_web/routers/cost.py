@@ -34,9 +34,6 @@ class _SpecCache:
 
     def _hash(self, spec_dict: dict) -> str:
         key_data = {k: v for k, v in spec_dict.items() if k != "cost_estimate"}
-        metadata = spec_dict.get("metadata")
-        if isinstance(metadata, dict) and "gcp_region" in metadata:
-            key_data["metadata"] = {"gcp_region": metadata["gcp_region"]}
         return hashlib.sha256(json.dumps(key_data, sort_keys=True).encode()).hexdigest()[:16]
 
     def get_cost(

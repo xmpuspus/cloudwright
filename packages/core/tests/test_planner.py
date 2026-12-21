@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -202,6 +203,70 @@ class TestTerraformPlanParsing:
         assert result.ok and result.validated and result.plan_ran
         assert result.summary == {"add": 5, "change": 2, "destroy": 1}
         assert result.output_tail == "terraform plan succeeded."
+
+    @pytest.mark.parametrize(
+        ("title", "expected_output"),
+        [
+            ("Invalid index", "Terraform reported: Invalid index"),
+            ("Unrecognized fixture diagnostic", "Terraform plan did not complete."),
+        ],
+    )
+    def test_machine_plan_filters_error_output(self, title, expected_output):
+        output = json.dumps(
+            {
+                "type": "diagnostic",
+                "diagnostic": {"severity": "error", "summary": title, "detail": "private fixture detail"},
+            }
+        )
+        with (
+            mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),
+            mock.patch("cloudwright.planner._run", side_effect=self._fake_run(plan_rc=1, plan_out=output)),
+        ):
+            result = plan_terraform(_spec())
+        assert result.validated and not result.ok and not result.plan_ran
+        assert result.preview.status == "failed" and result.preview.reason == "tool_failure"
+        assert "See the tool output" not in result.preview.message
+        assert "private fixture detail" not in str(result.as_dict())
+        assert result.output_tail == expected_output
+
+    @pytest.mark.parametrize("machine_output", [False, True])
+    def test_invalid_credentials_attribute_is_a_configuration_failure(self, machine_output):
+        title = "Incorrect attribute value type"
+        detail = 'The value for "credentials" must be a string.'
+        output = f"Error: {title}\n\n{detail}"
+        if machine_output:
+            output = json.dumps(
+                {"type": "diagnostic", "diagnostic": {"severity": "error", "summary": title, "detail": detail}}
+            )
+        with (
+            mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),
+            mock.patch("cloudwright.planner._run", side_effect=self._fake_run(plan_rc=1, plan_out=output)),
+        ):
+            result = plan_terraform(_spec())
+        assert result.validated and not result.ok and not result.plan_ran
+        assert result.preview.status == "failed" and result.preview.reason == "invalid_configuration"
+        assert title in result.output_tail
+        assert (detail in result.output_tail) == (not machine_output)
+
+    def test_machine_warning_does_not_override_cloud_credentials_failure(self):
+        warning = {
+            "type": "diagnostic",
+            "diagnostic": {"severity": "warning", "summary": "Incorrect attribute value type"},
+        }
+        error = {
+            "type": "diagnostic",
+            "diagnostic": {"severity": "error", "summary": "No valid credential sources found"},
+        }
+        with (
+            mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),
+            mock.patch(
+                "cloudwright.planner._run",
+                side_effect=self._fake_run(plan_rc=1, plan_out="\n".join(map(json.dumps, (warning, error)))),
+            ),
+        ):
+            result = plan_terraform(_spec())
+        assert result.preview.status == "blocked" and result.preview.reason == "credentials"
+        assert "Incorrect attribute value type" not in result.output_tail
 
     def test_no_changes_parsed(self):
         with (

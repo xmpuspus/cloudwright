@@ -9,21 +9,39 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from cloudwright.spec import ArchSpec
 
 _PLAN_RE = re.compile(r"^Plan:\s+(\d+) to add,\s+(\d+) to change,\s+(\d+) to destroy\.?$", re.MULTILINE)
 _NO_RESOURCE_CHANGES_RE = re.compile(r"^(No changes\.|Changes to Outputs:)", re.MULTILINE)
+_INVALID_CONFIG_TITLES = (
+    "Argument definition required",
+    "Incorrect attribute value type",
+    "Invalid block definition",
+    "Invalid value for input variable",
+    "Missing required argument",
+    "Unsupported argument",
+    "Unsupported block type",
+)
+_INVALID_CONFIG_TEXT_TITLE_RE = re.compile(
+    rf"^[ \t│]*Error:[ \t]*(?:{'|'.join(map(re.escape, _INVALID_CONFIG_TITLES))})[ \t]*\r?$",
+    re.MULTILINE,
+)
 _INVALID_CONFIG_RE = re.compile(
     r"Argument definition required|Unsupported argument|Invalid block definition|"
     r"Missing required argument|Unsupported block type|configuration is invalid|"
     r"Reference to undeclared|Incorrect attribute value type|Invalid value for",
     re.I,
+)
+_SAFE_TERRAFORM_ERROR_TITLES = frozenset(
+    (*_INVALID_CONFIG_TITLES, "Error in function call", "Invalid function argument", "Invalid index")
 )
 _PROVIDER_SCHEMA_RE = re.compile(
     r"Failed to load plugin schemas|Failed to obtain provider schema|Could not load the schema for provider|"
@@ -230,7 +248,38 @@ def _workspace_failure(
     )
 
 
+def _terraform_json_events(output: str) -> Iterator[dict[str, Any]]:
+    for line in output.splitlines():
+        if not line.lstrip().startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            yield event
+
+
+def _terraform_explicit_config_error(output: str) -> bool:
+    if _INVALID_CONFIG_TEXT_TITLE_RE.search(output):
+        return True
+    for event in _terraform_json_events(output):
+        diagnostic = event.get("diagnostic")
+        if (
+            event.get("type") == "diagnostic"
+            and isinstance(diagnostic, dict)
+            and diagnostic.get("severity") == "error"
+            and diagnostic.get("summary") in _INVALID_CONFIG_TITLES
+        ):
+            return True
+    return False
+
+
 def _diagnostic(name: str, output: str, seconds: float, *, provider_mirror: bool, setup: bool) -> PlanStep:
+    if name.startswith("terraform ") and _terraform_explicit_config_error(output):
+        return PlanStep(
+            "failed", f"{name} failed: generated configuration is invalid.", "invalid_configuration", seconds
+        )
     if _VARIABLES_RE.search(output):
         return PlanStep(
             "blocked", f"{name} requires input variables. See the tool output.", "missing_variables", seconds
@@ -327,29 +376,35 @@ def _terraform_init_args(tmp: str, env: dict[str, str]) -> list[str]:
     return args
 
 
-def _terraform_json_summary(output: str) -> tuple[dict[str, int] | None, bool, list[str]]:
-    """Read counts and required variable names without exposing machine UI payloads."""
+def _terraform_json_summary(output: str) -> tuple[dict[str, int] | None, bool, list[str], list[str]]:
+    """Read counts, known error titles, and input names from machine UI events."""
     machine_output = False
     summary = None
     missing_variables: list[str] = []
-    for line in output.splitlines():
-        if not line.lstrip().startswith("{"):
-            continue
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
+    error_titles: list[str] = []
+    for event in _terraform_json_events(output):
         event_type = event.get("type")
         if event.get("@module") == "terraform.ui" or (event_type == "version" and "ui" in event):
             machine_output = True
         if event_type == "diagnostic":
             diagnostic = event.get("diagnostic")
-            if isinstance(diagnostic, dict) and diagnostic.get("summary") == "No value for required variable":
-                machine_output = True
+            if not isinstance(diagnostic, dict):
+                continue
+            machine_output = True
+            title = diagnostic.get("summary")
+            if title == "No value for required variable":
                 detail = diagnostic.get("detail")
                 match = _REQUIRED_VARIABLE_RE.match(detail) if isinstance(detail, str) else None
                 if match and match[1] not in missing_variables and len(missing_variables) < 8:
                     missing_variables.append(match[1])
+            if (
+                diagnostic.get("severity") == "error"
+                and isinstance(title, str)
+                and title in _SAFE_TERRAFORM_ERROR_TITLES
+                and title not in error_titles
+                and len(error_titles) < 8
+            ):
+                error_titles.append(title)
         if event_type != "change_summary":
             continue
         machine_output = True
@@ -360,7 +415,7 @@ def _terraform_json_summary(output: str) -> tuple[dict[str, int] | None, bool, l
             }
             if all(type(count) is int and count >= 0 for count in counts.values()):
                 summary = counts
-    return summary, machine_output, missing_variables
+    return summary, machine_output, missing_variables, error_titles
 
 
 def plan_terraform(
@@ -452,7 +507,7 @@ def plan_terraform(
             env,
             accepted_codes=(0, 2),
         )
-        json_summary, machine_output, missing_variables = _terraform_json_summary(output)
+        json_summary, machine_output, missing_variables, error_titles = _terraform_json_summary(output)
         summary = None
         if preview.status == "passed":
             if machine_output:
@@ -466,9 +521,15 @@ def plan_terraform(
                     "failed", "Terraform plan returned no recognizable result.", "invalid_output", preview.seconds
                 )
         if machine_output:
+            if preview.reason == "tool_failure":
+                preview = replace(preview, message="Terraform plan did not complete.")
+            elif preview.reason == "missing_variables":
+                preview = replace(preview, message="Terraform plan requires input variables.")
             output = preview.message
             if preview.reason == "missing_variables" and missing_variables:
                 output = "Required variable has no value: " + ", ".join(missing_variables)
+            elif preview.status != "passed" and error_titles:
+                output = "Terraform reported: " + ", ".join(error_titles)
         return _result(
             tool, validation, preview, run_plan=run_plan, initialization=initialization, summary=summary, output=output
         )

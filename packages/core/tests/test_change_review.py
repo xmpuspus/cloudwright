@@ -129,6 +129,18 @@ def test_duplicate_codes_and_changed_wording_preserve_finding_occurrences():
     assert len({row.id for row in rows}) == 3
 
 
+def test_case_only_provider_edit_keeps_the_priced_subtotal_delta():
+    from cloudwright.change_review import review_change
+
+    base, head = spec("base"), spec("head-fresh")
+    next(component for component in head.components if component.id == "cdn").provider = "AWS"
+    result = review_change(base, head)
+    assert result.cost.base.priced_subtotal == pytest.approx(575.59)
+    assert result.cost.head.priced_subtotal == pytest.approx(715.75)
+    assert result.cost.delta_monthly == pytest.approx(140.16)
+    assert result.cost.delta_basis == "priced-subtotal"
+
+
 def test_unknown_baseline_and_unpriced_item_never_yield_zero_delta():
     from cloudwright.change_review import ChangeReviewOptions, review_change
 

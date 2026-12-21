@@ -151,6 +151,22 @@ GCP_SERVICES = {
 }
 
 
+GKE_NODE_COUNT_KEYS = ("initial_node_count", "node_count", "num_nodes")
+
+
+def gke_node_count(config: dict) -> int:
+    """Resolve the exported node count, including legacy sizing keys."""
+    value = next((config[key] for key in GKE_NODE_COUNT_KEYS if key in config), 1)
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or value < 0
+        or (isinstance(value, float) and not value.is_integer())
+    ):
+        raise ValueError("GKE node count must be a non-negative integer.")
+    return int(value)
+
+
 def compute_machine_type(config: dict) -> object:
     """Read the machine type before older instance type and VM size aliases."""
     default = GCP_SERVICES["compute_engine"]["default_config"]["instance_type"]

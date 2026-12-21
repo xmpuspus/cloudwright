@@ -475,6 +475,74 @@ def test_zero_vm_replicas_have_no_compute_charge_for_an_unlisted_sku(bundled_eng
     assert "count=0" in render(spec).replace(" ", "")
 
 
+@pytest.mark.parametrize("provider", ["gcp", "azure"])
+def test_zero_vm_replica_comparison_does_not_need_a_sku_equivalent(bundled_engine, provider):
+    from cloudwright.exporter.terraform import render
+
+    spec = _ec2_spec(instance_type="m5.unlisted")
+    spec.components[0].config["count"] = 0
+    [alternative] = bundled_engine.compare_providers(spec, [provider], require_known=True)
+    assert alternative.total_complete
+    assert alternative.monthly_total == 0
+    assert alternative.spec.cost_estimate.unpriced_components == []
+    config = alternative.spec.components[0].config
+    assert config["count"] == 0
+    assert "m5.unlisted" not in config.values()
+    assert "count=0" in render(alternative.spec).replace(" ", "")
+
+
+@pytest.mark.parametrize(
+    ("service", "assigned_provider", "config"),
+    [("lambda", "gcp", {}), ("alb", "gcp", {}), ("cloudfront", "azure", {"estimated_gb": 500}), ("iam", "gcp", {})],
+)
+def test_strict_pricing_rejects_foreign_managed_services(bundled_engine, service, assigned_provider, config):
+    from cloudwright.change_review import review_change
+    from cloudwright.spec import Connection
+
+    base = _ec2_spec(instance_type="m5.large")
+    base.components.append(Component(id="edge", provider="aws", service=service, label="Edge", config=config))
+    base.connections = [Connection(source="edge", target="web", estimated_monthly_gb=10)]
+    head = base.model_copy(deep=True)
+    head.components[1].provider = assigned_provider
+
+    source = bundled_engine.estimate(base, require_known=True)
+    estimate = bundled_engine.estimate(head, require_known=True)
+    assert source.unpriced_components == []
+    assert estimate.unpriced_components == ["edge"]
+    assert estimate.omitted_transfer_connections == [0]
+    assert [cost.component_id for cost in estimate.breakdown] == ["web"]
+    assert bundled_engine.catalog.get_service_pricing_with_match(
+        service, assigned_provider, config, require_known_sku=True
+    ) == (None, False)
+
+    review = review_change(base, head, engine=bundled_engine)
+    assert review.cost.head.monthly_total is None
+    assert review.cost.delta_monthly is None
+
+
+@pytest.mark.parametrize(
+    ("provider", "service", "price"),
+    [
+        ("gcp", "api_gateway", 15.0),
+        ("azure", "app_service", 55.0),
+        ("databricks", "databricks_dashboard", 0.0),
+        ("aws", "iam", 0.0),
+        ("aws", "cloudwatch", 5.0),
+        ("azure", "users", 0.0),
+    ],
+)
+def test_native_provider_aliases_and_actors_keep_their_strict_quotes(bundled_engine, provider, service, price):
+    spec = ArchSpec(
+        name="Native service",
+        provider=provider,
+        region="us-east-1",
+        components=[Component(id="native", label="Native", service=service, provider=provider)],
+    )
+    estimate = bundled_engine.estimate(spec, require_known=True)
+    assert estimate.unpriced_components == []
+    assert estimate.monthly_total == pytest.approx(price)
+
+
 def test_strict_review_cannot_price_s3_under_an_unsupported_provider(bundled_engine):
     from cloudwright.change_review import review_change
     from cloudwright.exporter.terraform import render
@@ -671,6 +739,36 @@ def test_provider_comparison_materializes_profile_sizing_in_the_exportable_desig
 
     reloaded = ArchSpec.model_validate_json(projected.model_dump_json())
     assert bundled_engine.estimate(reloaded, require_known=True).monthly_total == alternative.monthly_total
+
+
+@pytest.mark.parametrize(
+    ("config", "profile", "nodes"),
+    [
+        ({}, None, 1),
+        ({}, "large", 15),
+        ({"initial_node_count": 4, "node_count": 8}, "large", 4),
+        ({"node_count": 2}, "large", 2),
+        ({"num_nodes": 3}, "large", 3),
+    ],
+)
+def test_gke_quote_and_export_use_the_same_node_count(bundled_engine, config, profile, nodes):
+    from cloudwright.exporter.pulumi import render_pulumi_python, render_pulumi_ts
+    from cloudwright.exporter.terraform import render
+
+    spec = ArchSpec(
+        name="GKE",
+        provider="gcp",
+        region="us-central1",
+        components=[Component(id="cluster", label="Cluster", service="gke", provider="gcp", config=config)],
+    )
+    priced = bundled_engine.price(spec, workload_profile=profile, require_known=True)
+    restored = ArchSpec.model_validate_json(priced.model_dump_json())
+    assert restored.cost_estimate.unpriced_components == []
+    assert restored.cost_estimate.monthly_total == pytest.approx(200 * nodes)
+    assert bundled_engine.estimate(restored, require_known=True).monthly_total == pytest.approx(200 * nodes)
+    assert f"initial_node_count={nodes}\n" in render(restored).replace(" ", "")
+    assert f"initial_node_count={nodes}," in render_pulumi_python(restored)
+    assert f"initialNodeCount: {nodes}," in render_pulumi_ts(restored)
 
 
 @pytest.mark.parametrize(

@@ -423,9 +423,9 @@ def _omitted_edges(spec: ArchSpec, price: ReviewPrice) -> Counter | None:
         if source is None or target is None:
             return None
         terms = (
-            source.provider or spec.provider,
+            (source.provider or spec.provider).lower(),
             source.service,
-            target.provider,
+            (target.provider or spec.provider).lower(),
             _canonical(connection.model_dump(mode="json", exclude={"estimated_monthly_gb", "label"})),
         )
         exposure[terms] += 1

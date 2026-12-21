@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from cloudwright.catalog.formula import default_managed_price as _default_managed_price
-from cloudwright.providers import OBJECT_STORAGE_PROVIDERS, VM_SERVICES, vm_count
+from cloudwright.providers import OBJECT_STORAGE_PROVIDERS, VM_SERVICES, supports_service, vm_count
 from cloudwright.providers.aws import ec2_instance_type
 from cloudwright.providers.azure import virtual_machine_size
 from cloudwright.providers.gcp import cloud_sql_availability, cloud_sql_storage_gb, cloud_sql_tier
@@ -585,6 +585,8 @@ class Catalog:
         regional multiplier and downgrades confidence accordingly.
         """
         config = config or {}
+        if require_known_sku and not supports_service(provider, service, get_registry()):
+            return None, False
 
         # For compute instances, look up by instance_type
         if service in ("ec2", "compute_engine", "virtual_machines"):
@@ -644,8 +646,6 @@ class Catalog:
 
             # Storage
             if service in OBJECT_STORAGE_PROVIDERS:
-                if require_known_sku and OBJECT_STORAGE_PROVIDERS[service] != provider:
-                    return None, False
                 storage_gb = config.get("storage_gb", 50)
                 row = conn.execute(
                     "SELECT notes FROM managed_services WHERE provider_id = ? AND service = ?",

@@ -229,6 +229,9 @@ elif command == "validate":
         {"framework": "SOC 2", "passed": False, "detail": "CANARY_DO_NOT_RENDER"}
     ]
     print(json.dumps({"data": {"results": results}}))
+elif command == "cost":
+    assert len(args) == 1
+    print(json.dumps({"data": {"estimate": {"monthly_total": 575.59, "currency": "USD"}}}))
 elif command == "lint":
     print(json.dumps({"data": {"warnings": []}}))
 else:

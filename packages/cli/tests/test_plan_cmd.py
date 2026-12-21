@@ -10,13 +10,15 @@ import pytest
 from cloudwright import ArchSpec
 
 
-def test_plan_help_explains_validation_and_preview_limits():
+@pytest.mark.parametrize("columns", ["80", "160"])
+def test_plan_help_explains_validation_and_preview_limits(columns):
+    from click import unstyle
     from cloudwright_cli.main import app
     from typer.testing import CliRunner
 
-    result = CliRunner().invoke(app, ["plan", "--help"], env={"COLUMNS": "160", "NO_COLOR": "1"})
+    result = CliRunner().invoke(app, ["plan", "--help"], env={"COLUMNS": columns, "NO_COLOR": "1"})
     assert result.exit_code == 0, result.output
-    help_text = " ".join(result.output.split())
+    help_text = " ".join(unstyle(result.output).replace("│", " ").split())
     assert "Validate or preview exported infrastructure" in help_text
     assert "Initialization can download dependencies" in help_text
     assert "provider APIs and require credentials" in help_text

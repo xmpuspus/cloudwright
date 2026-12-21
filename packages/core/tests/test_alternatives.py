@@ -8,6 +8,7 @@ from cloudwright.alternatives import CorrectionOptions, DemandFloor, compare_cor
 from cloudwright.catalog import Catalog
 from cloudwright.cost import CostEngine
 from cloudwright.critique import CritiqueFinding, CritiqueReport
+from cloudwright.design_constraints import DesignOptions
 from cloudwright.spec import ArchSpec
 
 FIXTURES = Path(__file__).resolve().parents[3] / "examples/change-review"
@@ -58,6 +59,24 @@ def test_paired_fixture_reprices_and_checks_demand_under_600(pair, floor, status
         assert report.status == "no_eligible_candidates"
         assert report.preferred_id is None
         assert {item.code for item in candidate.rejected_because} == {"demand_below_floor"}
+
+
+def test_explicit_pricing_applies_to_the_current_design_and_corrections(pair):
+    base, supplied = pair
+    options = _options(pricing_tier="on_demand", workload_profile="small", assume_zero_transfer=False)
+    pricing = DesignOptions(pricing_tier="reserved_1yr", workload_profile="large")
+
+    report = compare_corrections(supplied, options, baseline=base, pricing=pricing)
+
+    assert report.inputs.pricing_tier == "reserved_1yr"
+    assert report.inputs.workload_profile == "large"
+    assert report.current.monthly_total == pytest.approx(614.45)
+    (candidate,) = report.candidates
+    assert candidate.monthly_total == pytest.approx(530.36)
+    assert candidate.delta_monthly == pytest.approx(-84.09)
+    assert candidate.estimate.defaulted_transfer_connections == [0, 1, 2]
+    assert options.pricing_tier == "on_demand"
+    assert options.workload_profile == "small"
 
 
 def test_unknown_transfers_are_unrankable_without_an_assumption(pair):

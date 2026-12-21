@@ -108,6 +108,40 @@ class TestPolicyEngine:
         result = engine.evaluate(sample_spec, rules, cost_estimate=cost)
         assert result.passed
 
+    @pytest.mark.parametrize(
+        "coverage",
+        [{"unpriced_components": ["web"]}, {"omitted_transfer_connections": [0]}],
+    )
+    @pytest.mark.parametrize(
+        ("monthly", "message"),
+        [
+            (435.43, "Budget status is unknown"),
+            (500.0, "Budget status is unknown"),
+            (575.59, "exceeds the budget by at least $75.59"),
+        ],
+    )
+    def test_budget_requires_all_known_charges_to_pass(self, engine, sample_spec, coverage, monthly, message):
+        cost = CostEstimate(monthly_total=monthly, **coverage)
+        rules = [PolicyRule(name="budget", check="budget_monthly", value=500, severity="deny")]
+
+        result = engine.evaluate(sample_spec, rules, cost_estimate=cost)
+
+        assert not result.passed and result.deny_count == 1
+        assert message in result.results[0].message
+
+    @pytest.mark.parametrize(
+        ("monthly", "transfer"),
+        [(float("nan"), 0), (float("inf"), 0), (float("-inf"), 0), (100, float("inf"))],
+    )
+    def test_budget_rejects_nonfinite_estimates(self, engine, sample_spec, monthly, transfer):
+        cost = CostEstimate(monthly_total=monthly, data_transfer_monthly=transfer)
+        rules = [PolicyRule(name="budget", check="budget_monthly", value=500, severity="deny")]
+
+        result = engine.evaluate(sample_spec, rules, cost_estimate=cost)
+
+        assert not result.passed and result.deny_count == 1
+        assert "finite" in result.results[0].message
+
     def test_budget_monthly_fail(self, engine, sample_spec):
         cost = CostEstimate(monthly_total=6000.0)
         rules = [PolicyRule(name="budget", check="budget_monthly", value=5000, severity="warn")]

@@ -158,6 +158,7 @@ class ConversationSession:
         if self.current_spec is None:
             raise ValueError("No current architecture to modify. Use send() to create one first.")
 
+        from cloudwright.design_constraints import carry_workload_defaults
         from cloudwright.evolution import create_version
         from cloudwright.parsing import _extract_json, _parse_arch_spec
 
@@ -208,6 +209,7 @@ class ConversationSession:
                 log.warning("Restored %d dropped components: %s", len(dropped), dropped)
                 self._add_error_hint("Do not remove existing components unless explicitly asked")
 
+        updated = carry_workload_defaults(old_spec, updated)
         if self.current_spec.cost_estimate and not updated.cost_estimate:
             updated = updated.model_copy(update={"cost_estimate": None})
             if not hasattr(updated, "metadata") or updated.metadata is None:

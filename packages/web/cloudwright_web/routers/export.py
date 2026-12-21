@@ -15,6 +15,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from cloudwright_web.middleware import check_api_key, check_component_limit, check_rate_limit
+from cloudwright_web.routers.spec import MAX_SPEC_FILE_BYTES
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -83,6 +84,11 @@ async def download(request: Request):
         media_type = "text/plain"
         if fmt == "yaml":
             content = spec.to_yaml()
+            if len(content.encode("utf-8")) > MAX_SPEC_FILE_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail="YAML downloads must be at most 256 KiB. Reduce the architecture size and try again.",
+                )
             filename = f"{safe_name}.yaml"
         elif fmt in {"calm", "calm-map"}:
             try:

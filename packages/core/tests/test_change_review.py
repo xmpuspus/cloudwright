@@ -1,5 +1,6 @@
 """Paired review acceptance with the pinned case and policy finding lifecycle."""
 
+import re
 import sqlite3
 from datetime import date
 from pathlib import Path
@@ -71,6 +72,9 @@ def test_fresh_prices_show_nested_resize_without_mutating_inputs(head_name):
     }
     assert result.catalog_date == "2026-02-27"
     assert result.cost.head.omitted_transfer_connections
+    digest = result.cost.head.omitted_transfer_scope_sha256
+    assert re.fullmatch(r"[0-9a-f]{64}", digest)
+    assert result.cost.base.omitted_transfer_scope_sha256 == digest
     assert head.model_dump() == frozen
 
 
@@ -127,6 +131,18 @@ def test_duplicate_codes_and_changed_wording_preserve_finding_occurrences():
     assert sorted(row.disposition for row in rows) == ["existing", "resolved", "worsened"]
     assert sum(row.introduced_blocker for row in rows) == 1
     assert len({row.id for row in rows}) == 3
+
+
+def test_case_only_provider_edit_keeps_the_priced_subtotal_delta():
+    from cloudwright.change_review import review_change
+
+    base, head = spec("base"), spec("head-fresh")
+    next(component for component in head.components if component.id == "cdn").provider = "AWS"
+    result = review_change(base, head)
+    assert result.cost.base.priced_subtotal == pytest.approx(575.59)
+    assert result.cost.head.priced_subtotal == pytest.approx(715.75)
+    assert result.cost.delta_monthly == pytest.approx(140.16)
+    assert result.cost.delta_basis == "priced-subtotal"
 
 
 def test_unknown_baseline_and_unpriced_item_never_yield_zero_delta():
@@ -282,7 +298,9 @@ def test_dropping_transfer_measurement_does_not_look_like_savings():
     assert report.cost.delta_basis is None
     assert next(check for check in report.checks if check.name == "pricing").status == "partial"
     head = base.model_copy(update={"connections": list(reversed(base.connections))})
-    assert review_change(base, head).cost.delta_monthly == 0
+    reordered = review_change(base, head).cost
+    assert reordered.delta_monthly == 0
+    assert reordered.base.omitted_transfer_scope_sha256 == reordered.head.omitted_transfer_scope_sha256
 
 
 def test_complete_transfer_coverage_reports_monthly_totals():
@@ -299,6 +317,8 @@ def test_complete_transfer_coverage_reports_monthly_totals():
     assert report.cost.head.monthly_total == report.cost.head.priced_subtotal
     assert report.cost.delta_monthly == 140.16
     assert report.cost.delta_basis == "monthly-total"
+    assert report.cost.base.omitted_transfer_scope_sha256 == report.cost.head.omitted_transfer_scope_sha256
+    assert re.fullmatch(r"[0-9a-f]{64}", report.cost.head.omitted_transfer_scope_sha256)
     assert next(check for check in report.checks if check.name == "pricing").status == "passed"
 
 
@@ -321,6 +341,42 @@ def test_omitted_transfer_cannot_cancel_a_rate_change(monkeypatch):
     assert report.cost.base.monthly_total is None and report.cost.head.monthly_total is None
     assert report.cost.base.priced_subtotal == report.cost.head.priced_subtotal == 500
     assert report.cost.delta_monthly is None
+    assert report.cost.base.omitted_transfer_scope_sha256 != report.cost.head.omitted_transfer_scope_sha256
+
+
+@pytest.mark.parametrize("duplicate_route", [False, True])
+def test_omitted_transfer_scope_distinguishes_equal_counts(duplicate_route):
+    from cloudwright.change_review import review_change
+
+    base = spec("base")
+    head = base.model_copy(deep=True)
+    if duplicate_route:
+        base.connections.append(base.connections[0].model_copy())
+        head.connections.append(head.connections[1].model_copy())
+    else:
+        head.connections[0].port = 8443
+    cost = review_change(base, head).cost
+    assert (
+        len(cost.base.omitted_transfer_connections)
+        == len(cost.head.omitted_transfer_connections)
+        == (4 if duplicate_route else 3)
+    )
+    assert cost.base.omitted_transfer_scope_sha256 and cost.head.omitted_transfer_scope_sha256
+    assert cost.base.omitted_transfer_scope_sha256 != cost.head.omitted_transfer_scope_sha256
+    assert cost.delta_monthly is None and cost.delta_basis is None
+
+
+def test_omitted_transfer_scope_is_unknown_when_saved_index_cannot_be_resolved():
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+
+    base = spec("base")
+    head = base.model_copy(deep=True)
+    base.cost_estimate.omitted_transfer_connections = [0]
+    head.cost_estimate.omitted_transfer_connections = [len(head.connections)]
+    cost = review_change(base, head, ChangeReviewOptions(saved=True)).cost
+    assert cost.base.omitted_transfer_scope_sha256
+    assert cost.head.omitted_transfer_scope_sha256 is None
+    assert cost.delta_monthly is None and cost.delta_basis is None
 
 
 def test_review_keeps_architecture_changes_when_pricing_overflows(monkeypatch):

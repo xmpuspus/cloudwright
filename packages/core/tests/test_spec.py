@@ -80,6 +80,21 @@ def test_yaml_roundtrip():
     assert restored.connections[0].port == 5432
 
 
+def test_yaml_roundtrip_preserves_authored_maps_in_nested_alternatives():
+    authored = {"nil": None, "empty_list": [], "empty_map": {}, "empty_text": "", "enabled": False, "limit": 0}
+    alternative = _sample_spec()
+    alternative.metadata = authored
+    alternative.components[0].config = {"options": authored}
+    alternative.boundaries = [Boundary(id="network", kind="vpc", component_ids=["web"], config=authored)]
+    nested = alternative.model_copy(deep=True)
+    nested.name = "Second alternative"
+    alternative.alternatives = [Alternative(provider="azure", spec=nested)]
+    spec = ArchSpec(name="Primary", alternatives=[Alternative(provider="gcp", spec=alternative)])
+
+    restored = ArchSpec.from_yaml(spec.to_yaml())
+    assert restored == spec
+
+
 def test_json_roundtrip():
     spec = _sample_spec()
     json_str = spec.to_json()

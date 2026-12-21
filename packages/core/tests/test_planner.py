@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import errno
+import json
 import os
 import shutil
 import subprocess
@@ -8,6 +10,7 @@ from unittest import mock
 
 import pytest
 from cloudwright import planner
+from cloudwright.exporter.terraform import render
 from cloudwright.planner import PlanResult, plan, plan_pulumi, plan_terraform
 from cloudwright.spec import ArchSpec, Component
 
@@ -50,6 +53,91 @@ def test_disable_dotenv_keeps_project_credentials_out_of_tool_environment(monkey
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
     monkeypatch.delenv("TF_VAR_fixture", raising=False)
     assert "TF_VAR_fixture" not in planner._subprocess_env()
+
+
+def _module_instance(**changes) -> dict:
+    return {
+        "approved": True,
+        "terraform": {"source": "./local-module"},
+        "component_ids": ["db"],
+        "expected_component_count": 1,
+        **changes,
+    }
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"approved": False}, {"partial": True}, {"component_ids": ["removed"]}, {"terraform": {}}],
+)
+def test_unemitted_module_metadata_allows_server_validation(changes):
+    spec = _spec()
+    spec.metadata["modules"] = {"instances": {"fixture": _module_instance(**changes)}}
+    assert 'module "fixture"' not in render(spec)
+    with mock.patch("cloudwright.planner.plan_terraform") as run:
+        plan(spec, run_plan=False, allow_terraform_modules=False)
+    run.assert_called_once_with(spec, run_plan=False, timeout=180)
+
+
+def test_emitted_module_blocks_server_validation_and_replaces_resource_inputs():
+    spec = _spec()
+    spec.metadata["modules"] = {"instances": {"fixture": _module_instance()}}
+    output = render(spec)
+    assert 'module "fixture"' in output
+    assert 'resource "aws_db_instance"' not in output
+    assert 'variable "db_password"' not in output
+    with (
+        mock.patch("cloudwright.planner.plan_terraform") as run,
+        pytest.raises(ValueError, match="trusted local file"),
+    ):
+        plan(spec, run_plan=False, allow_terraform_modules=False)
+    run.assert_not_called()
+
+
+def test_terraform_modules_sort_mixed_instance_labels():
+    spec = _spec()
+    spec.metadata["modules"] = {
+        "instances": {
+            "storage": _module_instance(component_ids=["store"]),
+            2: _module_instance(),
+        }
+    }
+    output = render(spec)
+    assert output.index('module "module_2"') < output.index('module "storage"')
+    assert 'resource "aws_db_instance"' not in output
+    assert 'resource "aws_s3_bucket"' not in output
+
+
+def test_terraform_modules_ignore_non_identifier_component_entries():
+    spec = _spec()
+    spec.metadata["modules"] = {"instances": {"fixture": _module_instance(component_ids=[{"id": "removed"}, "db"])}}
+    output = render(spec)
+    assert 'module "fixture"' in output
+    assert 'resource "aws_db_instance"' not in output
+    assert 'resource "aws_s3_bucket"' in output
+
+
+@pytest.mark.parametrize(
+    ("provider", "service", "inputs"),
+    [
+        ("aws", "s3", set()),
+        ("aws", "rds", {"db_password"}),
+        ("azure", "azure_sql", {"db_password"}),
+        ("aws", "lambda", {"lambda_role_arn"}),
+        ("aws", "eks", {"eks_role_arn"}),
+        ("databricks", "workspace", {"databricks_host", "databricks_token"}),
+    ],
+)
+def test_terraform_only_declares_inputs_for_emitted_resources_and_providers(provider, service, inputs):
+    spec = _spec().model_copy(
+        update={
+            "provider": provider,
+            "components": [Component(id="fixture", service=service, provider=provider, label="Resource")],
+        }
+    )
+    output = render(spec)
+    for variable in ("db_password", "lambda_role_arn", "eks_role_arn", "databricks_host", "databricks_token"):
+        assert (f'variable "{variable}"' in output) == (variable in inputs)
+        assert (f"var.{variable}" in output) == (variable in inputs)
 
 
 def _replica_spec(second_count: int) -> ArchSpec:
@@ -124,7 +212,8 @@ class TestDispatch:
 
     def test_local_plan_still_dispatches_specs_with_module_metadata(self):
         spec = _spec()
-        spec.metadata["modules"] = {"instances": {"fixture": {}}}
+        spec.metadata["modules"] = {"instances": {"fixture": _module_instance()}}
+        assert 'module "fixture"' in render(spec)
         with mock.patch("cloudwright.planner.plan_terraform") as run:
             plan(spec, run_plan=False)
         run.assert_called_once_with(spec, run_plan=False, timeout=180)
@@ -168,6 +257,169 @@ class TestTerraformPlanParsing:
         assert r.ok and r.validated and r.plan_ran
         assert r.summary == {"add": 5, "change": 2, "destroy": 1}
 
+    def test_machine_plan_summary_parsed_without_exposing_raw_events(self):
+        output = (
+            '{"@module":"terraform.ui","type":"change_summary",'
+            '"changes":{"add":5,"change":2,"remove":1,"operation":"plan"}}'
+        )
+        with (
+            mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),
+            mock.patch("cloudwright.planner._run", side_effect=self._fake_run(plan_rc=2, plan_out=output)),
+        ):
+            result = plan_terraform(_spec())
+        assert result.ok and result.validated and result.plan_ran
+        assert result.summary == {"add": 5, "change": 2, "destroy": 1}
+        assert result.output_tail == "terraform plan succeeded."
+
+    @pytest.mark.parametrize(
+        ("title", "expected_output"),
+        [
+            ("Invalid index", "Terraform reported: Invalid index"),
+            ("Invalid for_each argument", "Terraform reported: Invalid for_each argument"),
+            ("Unrecognized fixture diagnostic", "Terraform plan did not complete."),
+        ],
+    )
+    def test_machine_plan_filters_error_output(self, title, expected_output):
+        output = json.dumps(
+            {
+                "type": "diagnostic",
+                "diagnostic": {"severity": "error", "summary": title, "detail": "private fixture detail"},
+            }
+        )
+        with (
+            mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),
+            mock.patch("cloudwright.planner._run", side_effect=self._fake_run(plan_rc=1, plan_out=output)),
+        ):
+            result = plan_terraform(_spec())
+        assert result.validated and not result.ok and not result.plan_ran
+        assert result.preview.status == "failed" and result.preview.reason == "tool_failure"
+        assert "See the tool output" not in result.preview.message
+        assert "private fixture detail" not in str(result.as_dict())
+        assert result.output_tail == expected_output
+
+    @pytest.mark.parametrize("machine_output", [False, True])
+    def test_invalid_credentials_attribute_is_a_configuration_failure(self, machine_output):
+        title = "Incorrect attribute value type"
+        detail = 'The value for "credentials" must be a string.'
+        output = f"Error: {title}\n\n{detail}"
+        if machine_output:
+            output = json.dumps(
+                {"type": "diagnostic", "diagnostic": {"severity": "error", "summary": title, "detail": detail}}
+            )
+        with (
+            mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),
+            mock.patch("cloudwright.planner._run", side_effect=self._fake_run(plan_rc=1, plan_out=output)),
+        ):
+            result = plan_terraform(_spec())
+        assert result.validated and not result.ok and not result.plan_ran
+        assert result.preview.status == "failed" and result.preview.reason == "invalid_configuration"
+        assert title in result.output_tail
+        assert (detail in result.output_tail) == (not machine_output)
+
+    def test_machine_warning_does_not_override_cloud_credentials_failure(self):
+        warning = {
+            "type": "diagnostic",
+            "diagnostic": {
+                "severity": "warning",
+                "summary": "Incorrect attribute value type",
+                "detail": "Provider notes list network is unreachable as a possible warning.",
+            },
+        }
+        error = {
+            "type": "diagnostic",
+            "diagnostic": {"severity": "error", "summary": "No valid credential sources found"},
+        }
+        with (
+            mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),
+            mock.patch(
+                "cloudwright.planner._run",
+                side_effect=self._fake_run(plan_rc=1, plan_out="\n".join(map(json.dumps, (warning, error)))),
+            ),
+        ):
+            result = plan_terraform(_spec())
+        assert result.preview.status == "blocked" and result.preview.reason == "credentials"
+        assert "Incorrect attribute value type" not in result.output_tail
+
+    @pytest.mark.parametrize("warning_detail", ["Check optional credentials.", "Invalid value for an old setting."])
+    def test_machine_warning_detail_does_not_classify_a_preview_failure(self, warning_detail):
+        warning = {
+            "type": "diagnostic",
+            "diagnostic": {"severity": "warning", "summary": "Fixture warning", "detail": warning_detail},
+        }
+        error = {
+            "type": "diagnostic",
+            "diagnostic": {"severity": "error", "summary": "Invalid index", "detail": "Only one item exists."},
+        }
+        with (
+            mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),
+            mock.patch(
+                "cloudwright.planner._run",
+                side_effect=self._fake_run(plan_rc=1, plan_out="\n".join(map(json.dumps, (warning, error)))),
+            ),
+        ):
+            result = plan_terraform(_spec())
+        assert result.preview.status == "failed" and result.preview.reason == "tool_failure"
+        assert result.output_tail == "Terraform reported: Invalid index"
+
+    @pytest.mark.parametrize(
+        "output",
+        [
+            "Warning: Fixture warning\n\nCheck optional credentials.\n\nError: Invalid index\n\nOnly one item exists.",
+            (
+                "╷\n│ Error: Invalid index\n│\n│ Only one item exists.\n╵\n"
+                "╷\n│ Warning: Fixture warning\n│\n│ Invalid value for an old setting.\n╵"
+            ),
+        ],
+    )
+    def test_text_warning_detail_does_not_classify_a_preview_failure(self, output):
+        with (
+            mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),
+            mock.patch("cloudwright.planner._run", side_effect=self._fake_run(plan_rc=1, plan_out=output)),
+        ):
+            result = plan_terraform(_spec())
+        assert result.validated and not result.plan_ran
+        assert result.preview.status == "failed" and result.preview.reason == "tool_failure"
+        assert result.output_tail == output
+
+    @pytest.mark.parametrize(
+        ("title", "reason", "safe_output"),
+        [
+            ("Unsupported argument", "invalid_configuration", "Terraform reported: Unsupported argument"),
+            ("Fixture initialization error", "tool_failure", "Terraform init did not complete."),
+        ],
+    )
+    @pytest.mark.parametrize("machine_output", [True, False])
+    def test_initialization_failure_filters_only_machine_diagnostics(self, title, reason, safe_output, machine_output):
+        detail = "The fixture argument has an unexpected value."
+        output = f"Error: {title}\n\n{detail}"
+        if machine_output:
+            output = json.dumps(
+                {
+                    "type": "diagnostic",
+                    "diagnostic": {
+                        "severity": "error",
+                        "summary": title,
+                        "detail": detail,
+                        "snippet": {"code": detail},
+                    },
+                }
+            )
+        with (
+            mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),
+            mock.patch(
+                "cloudwright.planner._run",
+                return_value=subprocess.CompletedProcess([], 1, output, ""),
+            ) as runner,
+        ):
+            result = plan_terraform(_spec())
+        runner.assert_called_once()
+        assert result.initialization.status == "failed" and result.initialization.reason == reason
+        assert result.validation.status == result.preview.status == "blocked"
+        assert result.output_tail == (safe_output if machine_output else output)
+        if machine_output:
+            assert detail not in str(result.as_dict())
+            assert "See the tool output" not in result.initialization.message
+
     def test_no_changes_parsed(self):
         with (
             mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),
@@ -194,7 +446,8 @@ class TestTerraformPlanParsing:
     def test_provider_schema_failure_does_not_claim_invalid_configuration(self):
         def runner(cmd, cwd, timeout, env):
             if cmd[1] == "validate":
-                return subprocess.CompletedProcess(cmd, 1, "", "Error: Failed to load plugin schemas")
+                error = "Error: Failed to load plugin schemas\nPermission denied opening credential file."
+                return subprocess.CompletedProcess(cmd, 1, "", error)
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
         with (
@@ -207,6 +460,63 @@ class TestTerraformPlanParsing:
         assert result.validation.reason == "provider_schema_unavailable"
         assert result.preview.status == "blocked"
         assert run.call_count == 2
+
+    @pytest.mark.parametrize(
+        ("title", "status", "reason", "safe_output"),
+        [
+            ("Unsupported argument", "failed", "invalid_configuration", "Terraform reported: Unsupported argument"),
+            (
+                "Reference to undeclared input variable",
+                "failed",
+                "invalid_configuration",
+                "Terraform reported: Reference to undeclared input variable",
+            ),
+            (
+                "Failed to load plugin schemas",
+                "unavailable",
+                "provider_schema_unavailable",
+                "Terraform reported: Failed to load plugin schemas",
+            ),
+            ("Unrecognized fixture diagnostic", "failed", "tool_failure", "Terraform validate did not complete."),
+            (None, "passed", None, "terraform validate succeeded."),
+        ],
+    )
+    def test_machine_validation_filters_output(self, title, status, reason, safe_output):
+        success = title is None
+        diagnostics = []
+        if title:
+            detail = {
+                "Failed to load plugin schemas": "Permission denied opening credential file.",
+                "Reference to undeclared input variable": "The input variable credentials was not declared.",
+            }.get(title, "Fixture detail.")
+            diagnostics.append(
+                {
+                    "severity": "error",
+                    "summary": title,
+                    "detail": detail,
+                    "snippet": {"code": "fixture_marker = 42", "values": [{"value": "fixture value"}]},
+                }
+            )
+        report = {"format_version": "1.0", "valid": success, "diagnostics": diagnostics}
+
+        def runner(cmd, cwd, timeout, env):
+            if cmd[1] == "validate":
+                return subprocess.CompletedProcess(
+                    cmd, int(not success), json.dumps(report, indent=2), "fixture stderr"
+                )
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with (
+            mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),
+            mock.patch("cloudwright.planner._run", side_effect=runner) as run,
+        ):
+            result = plan_terraform(_spec(), run_plan=False)
+        assert run.call_count == 2
+        assert result.initialization.status == "passed"
+        assert result.validation.status == status and result.validation.reason == reason
+        assert result.preview.status == "skipped" and result.ok == success
+        assert result.output_tail == safe_output
+        assert "See the tool output" not in result.validation.message
 
     def test_missing_credentials_blocks_requested_preview(self):
         err_out = "Error: No valid credential sources found for AWS Provider"
@@ -296,7 +606,7 @@ class TestTerraformPlanParsing:
         monkeypatch.setenv("CLOUDWRIGHT_TF_LOCK_FILE", str(lock))
         with (
             mock.patch("cloudwright.planner._terraform_binary", return_value=("/usr/bin/terraform", "terraform")),
-            mock.patch("cloudwright.planner.shutil.copyfile", side_effect=OSError("File read failed")),
+            mock.patch("cloudwright.planner.Path.read_bytes", side_effect=OSError("File read failed")),
             mock.patch("cloudwright.planner._run") as runner,
         ):
             result = plan_terraform(_spec(), run_plan=False)
@@ -313,6 +623,32 @@ class TestTerraformPlanParsing:
         assert payload["output_tail"] == ""
         assert payload["validation"]["status"] == "blocked"
         assert payload["preview"]["reason"] == "validate_only"
+
+    @pytest.mark.parametrize(
+        ("file_operation", "error", "reason"),
+        [
+            ("expanduser", RuntimeError("unavailable home"), "provider_unavailable"),
+            ("write_bytes", OSError(errno.ENOSPC, "full workspace"), "workspace_setup_failed"),
+        ],
+    )
+    def test_validate_distinguishes_provider_path_and_workspace_failures(
+        self, monkeypatch, tmp_path, file_operation, error, reason
+    ):
+        lock = tmp_path / "provider.lock"
+        lock.touch()
+        monkeypatch.setenv("CLOUDWRIGHT_TF_LOCK_FILE", str(lock))
+        with (
+            mock.patch("cloudwright.planner._terraform_binary", return_value=("/usr/bin/terraform", "terraform")),
+            mock.patch.object(Path, file_operation, side_effect=error),
+            mock.patch("cloudwright.planner._run") as runner,
+        ):
+            result = plan_terraform(_spec(), run_plan=False)
+
+        runner.assert_not_called()
+        assert not result.ok
+        assert result.initialization.reason == reason
+        assert result.preview.reason == "validate_only"
+        assert not result.output_tail
 
     def test_validate_explains_missing_provider_lock_file(self, monkeypatch, tmp_path):
         monkeypatch.setenv("CLOUDWRIGHT_TF_LOCK_FILE", str(tmp_path / "missing.lock"))
@@ -396,6 +732,34 @@ class TestTerraformPlanParsing:
         assert result.preview.reason == reason and result.preview.seconds >= 0
 
 
+@pytest.mark.parametrize("requested_preview", [False, True])
+def test_terraform_azure_operations_disable_provider_auto_registration(monkeypatch, requested_preview):
+    monkeypatch.setenv("ARM_RESOURCE_PROVIDER_REGISTRATIONS", "all")
+    azure_storage = ArchSpec(
+        name="Azure storage preview",
+        provider="azure",
+        region="eastus",
+        components=[Component(id="storage", service="blob_storage", provider="azure", label="Storage", tier=1)],
+    )
+    invoked = []
+
+    def runner(cmd, cwd, timeout, env):
+        invoked.append(cmd[1])
+        assert env["ARM_RESOURCE_PROVIDER_REGISTRATIONS"] == "none"
+        assert 'resource "azurerm_storage_account" "storage"' in (Path(cwd) / "main.tf").read_text()
+        output = "Plan: 1 to add, 0 to change, 0 to destroy." if cmd[1] == "plan" else ""
+        return subprocess.CompletedProcess(cmd, 0, output, "")
+
+    with (
+        mock.patch("cloudwright.planner._terraform_binary", return_value=("/usr/bin/terraform", "terraform")),
+        mock.patch("cloudwright.planner._run", side_effect=runner),
+    ):
+        result = plan_terraform(azure_storage, run_plan=requested_preview)
+
+    assert invoked == (["init", "validate", "plan"] if requested_preview else ["init", "validate"])
+    assert result.ok and result.validation.status == "passed"
+
+
 @pytest.mark.parametrize("target", ["pulumi-python", "pulumi-ts"])
 @pytest.mark.parametrize("preview_rc", [0, 1])
 def test_pulumi_checks_preview_exit_without_claiming_validation(target, preview_rc):
@@ -419,12 +783,38 @@ def test_pulumi_checks_preview_exit_without_claiming_validation(target, preview_
     assert all(command[1] not in {"up", "apply", "destroy"} for command in commands)
     if target == "pulumi-python":
         assert [command[1:3] for command in commands[1:3]] == [["-m", "venv"], ["-m", "pip"]]
+        pip_call, preview_call = run.call_args_list[2], run.call_args_list[-1]
+        assert pip_call.args[0][0] == preview_call.args[3]["PULUMI_PYTHON_CMD"]
+        assert Path(pip_call.args[0][0]).is_relative_to(Path(preview_call.args[1]) / ".venv")
     else:
         assert commands[1][:2] == ["npm", "install"]
     assert result.validation.status == "unsupported" and not result.validated
     assert result.ok == result.plan_ran == (preview_rc == 0)
     assert result.preview.status == ("blocked" if preview_rc else "passed")
     assert result.preview.reason == ("credentials" if preview_rc else None)
+
+
+@pytest.mark.parametrize(
+    ("target", "error_prefix"),
+    [("pulumi-python", "pulumi.config.ConfigMissingError:"), ("pulumi-ts", "error:")],
+)
+def test_pulumi_reports_missing_stack_configuration(target, error_prefix):
+    def runner(cmd, cwd, timeout, env):
+        if cmd[1] == "preview":
+            detail = f"{error_prefix} Missing required configuration variable 'preview-example:dbPassword'"
+            return subprocess.CompletedProcess(cmd, 1, "", detail)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    with (
+        mock.patch("cloudwright.planner.shutil.which", side_effect=lambda tool: tool),
+        mock.patch("cloudwright.planner._run", side_effect=runner),
+    ):
+        result = plan(_spec(), target)
+
+    assert result.initialization.status == "passed"
+    assert result.validation.status == "unsupported"
+    assert result.preview.status == "blocked" and result.preview.reason == "missing_configuration"
+    assert not result.ok and not result.plan_ran
 
 
 def test_pulumi_dependency_failure_prevents_preview():
@@ -440,6 +830,167 @@ def test_pulumi_dependency_failure_prevents_preview():
     assert not result.ok and not result.plan_ran
     assert result.initialization.status == "failed"
     assert result.preview.status == "blocked" and result.preview.reason == "initialization_failed"
+
+
+@pytest.mark.parametrize(("target", "command"), [("terraform", ("tofu", "init")), ("pulumi-ts", ("npm", "install"))])
+def test_dependency_authentication_blocks_initialization_without_cloud_credential_guidance(target, command):
+    def runner(cmd, cwd, timeout, env):
+        if tuple(cmd[:2]) == command:
+            detail = "" if "--silent" in cmd else "Registry returned HTTP 401"
+            return subprocess.CompletedProcess(cmd, 1, "", detail)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    with (
+        mock.patch("cloudwright.planner.shutil.which", side_effect=lambda tool: tool),
+        mock.patch("cloudwright.planner._run", side_effect=runner) as run,
+    ):
+        result = plan(_spec(), target)
+
+    assert tuple(run.call_args.args[0][:2]) == command
+    assert result.initialization.status == "blocked"
+    assert result.initialization.reason == "setup_authentication"
+    assert "provider credentials" not in result.initialization.message
+    assert result.preview.status == "blocked" and result.preview.reason == "initialization_failed"
+
+
+@pytest.mark.parametrize("target", ["pulumi-python", "pulumi-ts"])
+def test_pulumi_blocks_preview_when_export_omits_a_component(target):
+    spec = _spec()
+    spec.components.append(Component(id="archive", service="legacy_storage", provider="aws", label="Archive"))
+    with (
+        mock.patch("cloudwright.planner.shutil.which", side_effect=lambda tool: tool),
+        mock.patch("cloudwright.planner._run") as runner,
+    ):
+        result = plan(spec, target)
+
+    runner.assert_not_called()
+    assert result.validation.status == "unsupported"
+    assert result.preview.status == "blocked"
+    assert result.preview.reason == "unsupported_components"
+    assert not result.ok and not result.plan_ran
+
+
+def test_preview_keeps_result_when_redaction_cannot_read_environment():
+    output = subprocess.CompletedProcess([], 0, "Resources ready after loading local configuration", "")
+    with (
+        mock.patch("cloudwright.planner.shutil.which", side_effect=lambda tool: tool),
+        mock.patch("cloudwright.planner._subprocess_env", side_effect=[{}, PermissionError("unavailable")]),
+        mock.patch("cloudwright.planner._run", return_value=output),
+    ):
+        result = plan(_spec(), "pulumi-ts")
+
+    assert result.ok and result.preview.status == "passed"
+    assert not result.output_tail
+
+
+@pytest.mark.parametrize(
+    ("target", "run_plan", "validation", "preview"),
+    [
+        ("terraform", True, "blocked", "blocked"),
+        ("terraform", False, "blocked", "skipped"),
+        ("pulumi-ts", True, "unsupported", "blocked"),
+    ],
+)
+def test_workspace_creation_failure_is_structured(target, run_plan, validation, preview):
+    with (
+        mock.patch("cloudwright.planner.shutil.which", side_effect=lambda tool: tool),
+        mock.patch("cloudwright.planner.tempfile.TemporaryDirectory", side_effect=PermissionError("/private/path")),
+        mock.patch("cloudwright.planner._run") as run,
+    ):
+        result = plan(_spec(), target, run_plan=run_plan)
+
+    run.assert_not_called()
+    assert result.initialization.status == "failed"
+    assert result.initialization.reason == "workspace_setup_failed"
+    assert result.validation.status == validation
+    assert result.preview.status == preview
+    assert result.preview.reason == ("workspace_setup_failed" if run_plan else "validate_only")
+    assert result.available and not result.ok and not result.output_tail
+
+
+def test_pulumi_backend_workspace_failure_is_structured():
+    with (
+        mock.patch("cloudwright.planner.shutil.which", side_effect=lambda tool: tool),
+        mock.patch("cloudwright.exporter.export_spec", return_value=""),
+        mock.patch("cloudwright.planner.Path.mkdir", side_effect=PermissionError("/private/path")),
+        mock.patch("cloudwright.planner._run") as run,
+    ):
+        result = plan(_spec(), "pulumi-ts")
+
+    run.assert_not_called()
+    assert result.initialization.reason == result.preview.reason == "workspace_setup_failed"
+    assert result.validation.status == "unsupported" and not result.output_tail
+
+
+@pytest.mark.parametrize(
+    ("target", "run_plan", "validation", "preview"),
+    [
+        ("terraform", False, "blocked", "skipped"),
+        ("terraform", True, "blocked", "blocked"),
+        ("pulumi-ts", True, "unsupported", "blocked"),
+    ],
+)
+def test_export_io_failure_reports_a_workspace_failure(target, run_plan, validation, preview):
+    with (
+        mock.patch("cloudwright.planner.shutil.which", side_effect=lambda tool: tool),
+        mock.patch("cloudwright.exporter.export_spec", side_effect=OSError(errno.ENOSPC, "disk full")),
+        mock.patch("cloudwright.planner._run") as run,
+    ):
+        result = plan(_spec(), target, run_plan=run_plan)
+    run.assert_not_called()
+    assert result.initialization.status == "failed"
+    assert result.initialization.reason == "workspace_setup_failed"
+    assert result.validation.status == validation
+    assert result.preview.status == preview
+    assert result.preview.reason == ("workspace_setup_failed" if run_plan else "validate_only")
+    assert result.available and not result.ok and not result.output_tail
+
+
+@pytest.mark.parametrize(("target", "run_plan"), [("terraform", False), ("pulumi-ts", True)])
+def test_workspace_cleanup_error_does_not_discard_completed_result(target, run_plan, tmp_path):
+    native_rmtree = shutil.rmtree
+    workspace = None
+    injected_paths = []
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+
+    def record_workspace(spec, target, *, output_dir):
+        nonlocal workspace
+        workspace = Path(output_dir)
+        return ""
+
+    def finish_with_cleanup_error(path, *args, **kwargs):
+        native_rmtree(path, *args, **kwargs)
+        if kwargs.get("dir_fd") is not None or Path(os.fsdecode(path)) != workspace:
+            return
+        injected_paths.append(workspace)
+        try:
+            raise OSError(errno.EIO, "cleanup fixture")
+        except OSError as exc:
+            kwargs["onexc"](os.unlink, path, exc)
+
+    with (
+        mock.patch("cloudwright.planner.shutil.which", side_effect=lambda tool: tool),
+        mock.patch("cloudwright.exporter.export_spec", side_effect=record_workspace),
+        mock.patch("cloudwright.planner._run", return_value=subprocess.CompletedProcess([], 0, "", "")),
+        mock.patch("cloudwright.planner.shutil.rmtree", side_effect=finish_with_cleanup_error),
+    ):
+        result = plan(_spec(), target, run_plan=run_plan)
+        if native_rmtree.avoids_symlink_attacks:
+            directory_fd = os.open(tmp_path, os.O_RDONLY)
+            try:
+                shutil.rmtree(unrelated.name, dir_fd=directory_fd)
+            finally:
+                os.close(directory_fd)
+        else:
+            shutil.rmtree(unrelated)
+
+    assert workspace is not None
+    assert injected_paths == [workspace]
+    assert not unrelated.exists()
+    assert result.ok and result.plan_ran == run_plan
+    assert result.initialization.status == "passed"
+    assert result.preview.status == ("passed" if run_plan else "skipped")
 
 
 def _inject_terraform_fixture(monkeypatch, tmp_path, fixture):
@@ -468,7 +1019,7 @@ def _inject_terraform_fixture(monkeypatch, tmp_path, fixture):
 class TestTerraformIntegration:
     @pytest.mark.skipif(
         not (os.environ.get("CLOUDWRIGHT_TEST_TF_EXPORT_MIRROR") and os.environ.get("CLOUDWRIGHT_TEST_TF_EXPORT_LOCK")),
-        reason="set both CLOUDWRIGHT_TEST_TF_EXPORT_MIRROR and CLOUDWRIGHT_TEST_TF_EXPORT_LOCK for offline export validation",
+        reason="set CLOUDWRIGHT_TEST_TF_EXPORT_MIRROR and CLOUDWRIGHT_TEST_TF_EXPORT_LOCK for offline validation",
     )
     def test_real_validate_passes_on_exported_spec(self, monkeypatch):
         monkeypatch.setattr(planner, "_terraform_binary", lambda: (shutil.which("terraform"), "terraform"))
@@ -508,6 +1059,25 @@ class TestTerraformIntegration:
         assert result.validated and not result.plan_ran and not result.ok
         assert result.preview.reason == "missing_variables"
         assert result.output_tail == "Required variable has no value: regions"
+
+    def test_real_builtin_warning_does_not_classify_text_plan_failure(self, monkeypatch, tmp_path):
+        _inject_terraform_fixture(monkeypatch, tmp_path, "built-in")
+
+        def export_warning_fixture(spec, fmt, *, output_dir):
+            assert fmt == "terraform"
+            (Path(output_dir) / "main.tf").write_text(
+                'variable "offset" {\n  default = 1\n}\n'
+                'check "optional_inputs" {\n  assert {\n    condition = var.offset == 0\n'
+                '    error_message = "Check optional credentials."\n  }\n}\n'
+                'output "result" {\n  value = ["available"][var.offset]\n}\n'
+            )
+
+        monkeypatch.setattr("cloudwright.exporter.export_spec", export_warning_fixture)
+        result = plan(_spec(), timeout=30)
+        assert result.initialization.status == "passed" and result.validated
+        assert result.preview.status == "failed" and result.preview.reason == "tool_failure"
+        assert "Check optional credentials." in result.output_tail
+        assert "Invalid index" in result.output_tail
 
     @pytest.mark.skipif(not os.environ.get("CLOUDWRIGHT_TEST_TF_MIRROR"), reason="set up the pinned provider mirror")
     def test_cold_and_mirrored_initialization(self, monkeypatch, tmp_path):

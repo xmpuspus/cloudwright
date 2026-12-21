@@ -73,6 +73,6 @@ def deployment_locations(spec: ArchSpec) -> list[tuple[str, str | None]]:
             locations.append((provider, gcp_deployment_region(component, spec)))
         elif provider.lower() == "azure":
             locations.append((provider, azure_resource_group_region(spec)))
-        elif "region" not in component.config:
+        elif provider.lower() == "aws" or "region" not in component.config:
             locations.append((provider, spec.region))
     return locations

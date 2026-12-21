@@ -10,7 +10,13 @@ from pydantic import BaseModel, Field, model_validator
 
 from cloudwright.cost import CostEngine
 from cloudwright.critique import CritiqueFinding, critique
-from cloudwright.design_constraints import DesignOptions, RequirementResult, assess_design, design_options
+from cloudwright.design_constraints import (
+    DesignOptions,
+    RequirementResult,
+    assess_design,
+    design_options,
+    validate_design_pricing,
+)
 from cloudwright.spec import ArchSpec, Constraints, CostEstimate
 
 CountField = Literal["count", "node_count", "num_nodes"]
@@ -266,16 +272,24 @@ def compare_corrections(
     candidate_limit: int | None = None,
     pricing: DesignOptions | None = None,
 ) -> CorrectionReport:
-    """Generate reversible size corrections and independently recheck edited alternatives."""
+    """Price current and edited designs using explicit pricing when supplied.
+
+    Otherwise use the requested tier and profile, inheriting the design's
+    workload profile when the options leave it unspecified.
+    """
     from cloudwright.change_review import _structure
 
     options = options or CorrectionOptions()
     constraints = _policy_scope(spec, options)
-    if "workload_profile" in options.model_fields_set:
-        pricing = DesignOptions(pricing_tier=options.pricing_tier, workload_profile=options.workload_profile)
-    else:
-        pricing = design_options(spec, pricing_tier=options.pricing_tier)
-    options = options.model_copy(update={"workload_profile": pricing.workload_profile})
+    if pricing is None:
+        if "workload_profile" in options.model_fields_set:
+            pricing = DesignOptions(pricing_tier=options.pricing_tier, workload_profile=options.workload_profile)
+        else:
+            pricing = design_options(spec, pricing_tier=options.pricing_tier)
+    validate_design_pricing(pricing.pricing_tier, pricing.workload_profile)
+    options = options.model_copy(
+        update={"pricing_tier": pricing.pricing_tier, "workload_profile": pricing.workload_profile}
+    )
     engine = engine or CostEngine()
     floors = {(floor.component_id, floor.field): floor.minimum for floor in options.demand_floors}
     original = spec.model_copy(

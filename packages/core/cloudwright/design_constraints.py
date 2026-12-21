@@ -11,7 +11,13 @@ from typing import Literal
 from pydantic import BaseModel
 
 from cloudwright.catalog.store import REGION_MAP
-from cloudwright.cost import VALID_WORKLOAD_PROFILES, CostEngine, has_invalid_pricing_quantities
+from cloudwright.cost import (
+    _WORKLOAD_DEFAULTS_METADATA,
+    VALID_WORKLOAD_PROFILES,
+    CostEngine,
+    _workload_provenance,
+    has_invalid_pricing_quantities,
+)
 from cloudwright.deployment_regions import deployment_locations
 from cloudwright.prompts import DATABASE_SERVICES
 from cloudwright.providers.gcp import cloud_sql_availability
@@ -62,6 +68,27 @@ def design_options(
     profile = spec.metadata.get("workload_profile") if workload_profile is None else workload_profile
     workload = profile if isinstance(profile, str) and profile in VALID_WORKLOAD_PROFILES else None
     return DesignOptions(provider=provider, pricing_tier=pricing_tier, workload_profile=workload)
+
+
+def carry_workload_defaults(original: ArchSpec, updated: ArchSpec) -> ArchSpec:
+    """Keep application-recorded defaults across edits of the same resources."""
+    metadata = {key: value for key, value in updated.metadata.items() if key != _WORKLOAD_DEFAULTS_METADATA}
+    defaults = _workload_provenance(original)
+    if defaults:
+        updated_identities = {(component.id, component.provider, component.service) for component in updated.components}
+        same_components = {
+            component.id
+            for component in original.components
+            if (component.id, component.provider, component.service) in updated_identities
+        }
+        by_component = defaults.get("components")
+        retained = (
+            {key: by_component[key] for key in same_components if key in by_component}
+            if isinstance(by_component, dict)
+            else {}
+        )
+        metadata[_WORKLOAD_DEFAULTS_METADATA] = {**defaults, "components": retained}
+    return updated.model_copy(update={"metadata": metadata})
 
 
 def assess_design(spec: ArchSpec, options: DesignOptions, *, engine: CostEngine | None = None) -> ArchSpec:
@@ -271,6 +298,8 @@ def _policy(spec: ArchSpec, constraints: Constraints) -> RequirementResult:
 
 
 def requirements_regressed(previous: ArchSpec, proposed: ArchSpec) -> bool:
+    if previous.cost_estimate is not None and proposed.cost_estimate is None:
+        return True
     before = {item["name"]: item for item in previous.metadata["requirements"]}
     for after in proposed.metadata["requirements"]:
         original = before[after["name"]]

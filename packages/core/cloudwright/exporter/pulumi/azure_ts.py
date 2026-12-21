@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 from cloudwright.deployment_regions import azure_resource_group_region
 from cloudwright.exporter.pulumi.common import (
     _dns_name,
-    _safe_comment,
     _ts_string,
     _var_name,
     ts_replica_name,
@@ -69,8 +68,8 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
             "  },",
             "  osProfile: {",
             f"    computerName: {ts_replica_name(name, count, index, replicas)},",
-            "    adminUsername: dbUsername,",
-            "    adminPassword: dbPassword,",
+            '    adminUsername: azureConfig.get("dbUsername") ?? "cloudwright_admin",',
+            '    adminPassword: new pulumi.Config().requireSecret("dbPassword"),',
             "  },",
             "  networkProfile: {",
             f"    networkInterfaces: [{{ id: {var}Nic.id }}],",
@@ -121,8 +120,8 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
             f"const {var}Server = new azure.sql.Server({_ts_string(c.id)}, {{",
             "  resourceGroupName: resourceGroup.name,",
             "  location: resourceGroup.location,",
-            "  administratorLogin: dbUsername,",
-            "  administratorLoginPassword: dbPassword,",
+            '  administratorLogin: azureConfig.get("dbUsername") ?? "cloudwright_admin",',
+            '  administratorLoginPassword: new pulumi.Config().requireSecret("dbPassword"),',
             '  version: "12.0",',
             '  minimalTlsVersion: "1.2",',
             "  tags: {",
@@ -225,10 +224,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
         ]
 
     else:
-        lines += [
-            "// " + _safe_comment(f"Unsupported Azure service: {svc}"),
-            "// " + _safe_comment(f"component: {c.id} ({label})"),
-        ]
+        lines.append("// Unsupported Azure service")
 
     return "\n".join(lines)
 
@@ -256,9 +252,6 @@ def render_azure_preamble(spec: "ArchSpec") -> list[str]:
         '  addressPrefix: "10.0.1.0/24",',
         "});",
         "",
-        'import * as pulumi from "@pulumi/pulumi";',
         "const azureConfig = new pulumi.Config();",
-        'const dbUsername = azureConfig.get("dbUsername") ?? "cloudwright_admin";',
-        'const dbPassword = azureConfig.requireSecret("dbPassword");',
         "",
     ]

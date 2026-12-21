@@ -68,6 +68,30 @@ test("the packaged demo shows complete and missing subscriber evidence", async (
   await expect(page.getByRole("region", { name: "Closure blockers" })).toHaveCount(0);
 });
 
+test("retry the same migration verification after entering the server API key", async ({ page }) => {
+  const key = "local-migration-fixture-key";
+  const attempts: Array<{ authenticated: boolean; body: string | null }> = [];
+  await page.route("**/api/migration/verify/document", (route) => {
+    const request = route.request();
+    expect(request.method()).toBe("POST");
+    const authenticated = request.headers()["x-api-key"] === key;
+    attempts.push({ authenticated, body: request.postData() });
+    return authenticated
+      ? route.continue()
+      : route.fulfill({ status: 401, json: { detail: "Invalid or missing API key" } });
+  });
+  await openMigration(page);
+  await load(page, "Project", migrations, "ph-telco-project.yaml");
+  await load(page, "Evidence", migrations, "ph-telco-evidence.yaml");
+  expect((await run(page, "verify")).status()).toBe(401);
+  await page.getByLabel("Server API key").fill(key);
+  await page.getByRole("button", { name: "Save and retry", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Ready to close" })).toBeVisible();
+  expect(attempts.map(({ authenticated }) => authenticated)).toEqual([false, true]);
+  expect(attempts[0].body).toBeTruthy();
+  expect(attempts[1].body).toBe(attempts[0].body);
+});
+
 test("edit and round-trip the five-wave PH telecommunications assessment and evidence", async ({ page }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openMigration(page);

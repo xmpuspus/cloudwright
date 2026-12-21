@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.comments import line_comment
 from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote
 
 if TYPE_CHECKING:
@@ -152,9 +151,6 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     else:
-        lines += [
-            "# " + line_comment(f"Unsupported Databricks service: {svc}"),
-            "# " + line_comment(f"component: {c.id} ({c.label})"),
-        ]
+        return "# Unsupported Databricks service"
 
     return "\n".join(lines)

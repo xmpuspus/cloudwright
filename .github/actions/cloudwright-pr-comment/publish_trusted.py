@@ -273,6 +273,8 @@ def _reported_price(estimate, *, legacy):
     )
     has_row_counts = "priced_rows" in estimate or "reported_rows" in estimate
     complete_rows = priced is not None and priced == reported
+    total, subtotal = estimate.get("monthly_total"), estimate.get("priced_subtotal")
+    has_estimate = any(value is not None for value in (priced, reported, total, subtotal))
     unknown_coverage = any(
         field in estimate and estimate[field] is None for field in ("unpriced_count", "omitted_transfers")
     )
@@ -280,7 +282,7 @@ def _reported_price(estimate, *, legacy):
         unpriced
         or omitted
         or unknown_coverage
-        or (has_row_counts and not complete_rows)
+        or (has_estimate and has_row_counts and not complete_rows)
         or estimate.get("status") == "partial"
     )
     complete = complete_rows and unpriced == omitted == 0 and not partial
@@ -291,7 +293,6 @@ def _reported_price(estimate, *, legacy):
         scope is None or (isinstance(scope, str) and SCOPE_SHA256.fullmatch(scope)),
         "Unexpected omitted transfer scope.",
     )
-    total, subtotal = estimate.get("monthly_total"), estimate.get("priced_subtotal")
     require(all(value is None or _bounded_price(value) for value in (total, subtotal)), "Unexpected published price.")
     if complete and total is not None and subtotal is not None:
         require(subtotal <= total, "Priced subtotal exceeds the complete monthly total.")
@@ -315,14 +316,14 @@ def _paired_prices(cost, base_expense, head_expense):
     base = _reported_price(base_expense, legacy=legacy)
     head = _reported_price(head_expense, legacy=legacy)
     comparable = base.comparable_omissions is not None and base.comparable_omissions == head.comparable_omissions
+    same_scope = base.omitted_transfer_scope_sha256 == head.omitted_transfer_scope_sha256
     if basis == "priced-subtotal":
         require(
             base.monthly_total is None and head.monthly_total is None and comparable,
             "Priced subtotal change requires comparable transfer coverage.",
         )
         require(
-            base.omitted_transfer_scope_sha256 is not None
-            and base.omitted_transfer_scope_sha256 == head.omitted_transfer_scope_sha256,
+            base.omitted_transfer_scope_sha256 is not None and same_scope,
             "Priced subtotal change requires matching transfer scope.",
         )
     elif basis == "monthly-total":
@@ -335,12 +336,11 @@ def _paired_prices(cost, base_expense, head_expense):
     if delta is not None:
         matches = _matches_delta(delta, base_amount, head_amount)
         if legacy and use_subtotals:
-            matches = comparable and matches
             require(
                 matches or _matches_delta(delta, base.monthly_total, head.monthly_total),
                 "Published price change does not match the paired estimates.",
             )
-            if not matches:
+            if not (matches and comparable and same_scope):
                 delta = None
         else:
             require(matches, "Published price change does not match the paired estimates.")

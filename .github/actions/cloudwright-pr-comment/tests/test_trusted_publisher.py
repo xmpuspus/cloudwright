@@ -232,16 +232,21 @@ def test_legacy_quote_row_counts_can_mark_component_coverage_incomplete():
     assert "USD 575.59 → USD 715.75 (change unknown)" in body
 
 
-def test_partial_pricing_keeps_unknown_total_and_zero_subtotal_distinct():
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("subtotal", [0, 120])
+def test_subtotal_without_a_total_stays_in_the_pricing_headline(legacy, subtotal):
     review = REPORT["review"]
     cost = {
         **review["cost"],
-        "head": {"monthly_total": None, "priced_subtotal": 0, "omitted_transfers": 0},
+        "head": {"monthly_total": None, "priced_subtotal": subtotal, "omitted_transfers": 0},
         "delta_monthly": None,
     }
+    if not legacy:
+        cost["delta_basis"] = None
     body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
-    assert "USD 575.59 → unknown (change unknown)" in body
-    assert "- Head priced subtotal: USD 0.00." in body
+    base = "USD 575.59" if legacy else "unknown"
+    assert f"### Priced monthly subtotals\n\n{base} → USD {subtotal:.2f} (change unknown)" in body
+    assert f"- Head priced subtotal: USD {subtotal:.2f}." in body
     assert "- Head omitted transfer estimates for 0 connections." in body
 
 
@@ -309,10 +314,18 @@ def test_legacy_delta_uses_comparable_subtotals_before_showing_a_change(delta_mo
     assert "SOC 2:access_controls" in body
 
 
-def test_a_first_architecture_can_show_a_head_estimate_without_a_base():
+@pytest.mark.parametrize(
+    "base",
+    [
+        None,
+        {"priced_rows": None, "reported_rows": None, "unpriced_count": 0, "omitted_transfers": 0},
+        {"priced_rows": None, "reported_rows": None, "unpriced_count": None, "omitted_transfers": None},
+    ],
+)
+def test_a_first_architecture_can_show_a_head_estimate_without_a_base(base):
     review = REPORT["review"]
-    cost = {**review["cost"], "base": None, "head": {"monthly_total": 120}, "delta_monthly": None, "delta_basis": None}
-    cost["base"] = {"priced_rows": None, "reported_rows": None, "unpriced_count": 0, "omitted_transfers": 0}
+    head = {"monthly_total": 120, "priced_rows": 4, "reported_rows": 4, "unpriced_count": 0, "omitted_transfers": 0}
+    cost = {**review["cost"], "base": base, "head": head, "delta_monthly": None, "delta_basis": None}
     body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
     assert "### Monthly estimates\n\nunknown → USD 120.00 (change unknown)" in body
 
@@ -418,24 +431,32 @@ def test_explicit_monthly_total_rejects_incomplete_or_unknown_coverage(side, mis
         publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
 
 
-@pytest.mark.parametrize("omitted", [0, 3])
-def test_priced_subtotal_change_uses_the_subtotal_amounts(omitted):
+@pytest.mark.parametrize(
+    ("omitted", "scope", "error"),
+    [
+        (0, OMITTED_SCOPE, "requires comparable transfer coverage"),
+        (3, None, "requires matching transfer scope"),
+        (3, OMITTED_SCOPE, None),
+    ],
+)
+def test_priced_subtotal_change_uses_the_subtotal_amounts(omitted, scope, error):
     review = REPORT["review"]
     coverage = {
         "priced_rows": 4,
         "reported_rows": 4,
         "unpriced_count": 0,
         "omitted_transfers": omitted,
-        "omitted_transfer_scope_sha256": OMITTED_SCOPE,
     }
+    if scope is not None:
+        coverage["omitted_transfer_scope_sha256"] = scope
     cost = {
         **review["cost"],
         "base": {"monthly_total": None, "priced_subtotal": 575.59, **coverage},
         "head": {"monthly_total": None, "priced_subtotal": 715.75, **coverage},
         "delta_basis": "priced-subtotal",
     }
-    if not omitted:
-        with pytest.raises(publisher.PublishError, match="requires comparable transfer coverage"):
+    if error:
+        with pytest.raises(publisher.PublishError, match=error):
             publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
         return
     body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)

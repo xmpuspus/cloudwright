@@ -184,3 +184,36 @@ def test_migration_rate_limit_runs_before_body_validation(client: TestClient, mo
 
     assert response.status_code == 429
     assert response.json()["code"] == "rate_limited"
+
+
+def test_missing_demo_uses_same_plan_and_evaluator(client: TestClient):
+    complete = client.get("/api/migration/demo").json()
+    response = client.get("/api/migration/demo?scenario=missing-evidence")
+    assert response.status_code == 200
+    demo = response.json()
+    assert demo["assessment"] == complete["assessment"]
+    assert demo["evidence"]["observations"] == [
+        item for item in complete["evidence"]["observations"] if item["criterion_id"] != "subscriber-record-parity"
+    ]
+    verified = client.post("/api/migration/verify", json={"project": demo["project"], "evidence": demo["evidence"]})
+    pack = demo["evidence_pack"]
+    assert verified.json()["evidence_pack"] == pack
+    assert (pack["closed"], pack["passed"], pack["missing"], pack["blocking_failures"]) == (False, 21, 1, 1)
+    assert client.get("/api/migration/demo?scenario=complete").json() == complete
+
+
+def test_migration_demo_rejects_unknown_scenario(client: TestClient):
+    assert client.get("/api/migration/demo?scenario=unknown").status_code == 422
+
+
+@pytest.mark.parametrize(("field", "value"), [("source", "different-job"), ("observed_at", "2019-01-01T00:00:00Z")])
+def test_subscriber_observation_must_be_current_and_match_source(client: TestClient, field, value):
+    project, evidence = load_demo()
+    body = evidence.as_dict()
+    observation = next(item for item in body["observations"] if item["criterion_id"] == "subscriber-record-parity")
+    observation[field] = value
+    response = client.post("/api/migration/verify", json={"project": project.as_dict(), "evidence": body})
+    assert response.status_code == 200
+    pack = response.json()["evidence_pack"]
+    assert (pack["closed"], pack["missing"], pack["blocking_failures"]) == (False, 0, 1)
+    assert [item["criterion_id"] for item in pack["results"] if not item["passed"]] == ["subscriber-record-parity"]

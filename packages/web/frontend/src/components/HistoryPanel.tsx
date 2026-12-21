@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { parseApiError } from "../lib/apiError";
+import { fetchWithApiKey } from "../lib/sessionApiKey";
 
 type Event = {
   actor: string;
@@ -44,13 +45,13 @@ export default function HistoryPanel({ apiBase }: { apiBase: string }) {
     setBusy(true);
     async function load() {
       try {
-        const response = await fetch(base, { signal: controller.signal });
+        const response = await fetchWithApiKey(base, { signal: controller.signal });
         if (!response.ok) throw new Error(await parseApiError(response));
         const history = await response.json();
         if (controller.signal.aborted) return;
         setEntries(history.records);
         if (request.digest) {
-          const detail = await fetch(`${base}/${request.digest}`, { signal: controller.signal });
+          const detail = await fetchWithApiKey(`${base}/${request.digest}`, { signal: controller.signal });
           if (!detail.ok) throw new Error(await parseApiError(detail));
           const record = await detail.json();
           if (!controller.signal.aborted) setSelected(record);

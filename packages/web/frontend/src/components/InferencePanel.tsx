@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { parseApiError } from "../lib/apiError";
+import { fetchWithApiKey } from "../lib/sessionApiKey";
 import "./InferencePanel.css";
 
 type Feasibility = {
@@ -135,7 +136,7 @@ export function InferencePanel({ apiBase }: { apiBase: string }) {
       const measurementBody = observation === undefined ? "" : `,"measurement":{` +
         `"source":${JSON.stringify(source.trim())},"summary":${observation.trim()},` +
         `"max_in_flight_per_replica":${JSON.stringify(concurrency ? Number(concurrency) : null)}}`;
-      const response = await fetch(`${apiBase}/cost/inference`, {
+      const response = await fetchWithApiKey(`${apiBase}/cost/inference`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: `{"comparison":${comparison.trim()}${measurementBody}}`,

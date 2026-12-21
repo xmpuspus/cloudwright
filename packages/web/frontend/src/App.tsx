@@ -17,9 +17,9 @@ import SpecPanel from "./components/SpecPanel";
 import ConfirmDialog from "./components/ConfirmDialog";
 import EmptyState from "./components/EmptyState";
 import Icon, { type IconName } from "./components/Icon";
-import { parseApiError, formatApiError } from "./lib/apiError";
+import { parseApiError } from "./lib/apiError";
 import { pricingOptions } from "./lib/pricingOptions";
-import { apiKeyRequest, savedApiKey } from "./lib/sessionApiKey";
+import { fetchWithApiKey, saveApiKey } from "./lib/sessionApiKey";
 import { useTheme } from "./lib/theme";
 import { useToast } from "./lib/toast";
 
@@ -172,12 +172,25 @@ function renderMarkdown(text: string): React.ReactNode[] {
   });
 }
 
-function postArchitecture(path: string, payload: object, signal?: AbortSignal): Promise<Response> {
-  const endpoint = `${API_BASE}/${path}`;
-  const authentication = apiKeyRequest(endpoint, savedApiKey());
-  const headers = new Headers(authentication.headers);
-  headers.set("Content-Type", "application/json");
-  return fetch(endpoint, { ...authentication, method: "POST", headers, body: JSON.stringify(payload), signal });
+function postArchitecture(path: string, payload: object | string, signal?: AbortSignal): Promise<Response> {
+  const body = typeof payload === "string" ? payload : JSON.stringify(payload);
+  return fetchWithApiKey(`${API_BASE}/${path}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body, signal,
+  });
+}
+
+interface ArchitectureTurn {
+  instruction: string;
+  path: "design" | "modify";
+  body: string;
+  streaming: boolean;
+}
+
+class ArchitectureKeyRequired extends Error {}
+
+async function checkArchitectureResponse(response: Response) {
+  if (response.status === 401) throw new ArchitectureKeyRequired();
+  if (!response.ok) throw new Error(await parseApiError(response));
 }
 
 async function analyzeSpec(spec: ArchSpec, signal: AbortSignal, refreshPrice = true): Promise<Analysis> {
@@ -280,14 +293,12 @@ interface StreamCallbacks {
 /** Reads the SSE stream. Throws on a transport failure or a server `error` event,
  *  so the caller can decide whether a retry is safe. */
 async function streamDesignOrModify(
-  isModify: boolean,
-  payload: object,
+  turn: ArchitectureTurn,
   callbacks: StreamCallbacks,
   signal?: AbortSignal,
 ) {
-  const response = await postArchitecture(isModify ? "modify/stream" : "design/stream", payload, signal);
-
-  if (!response.ok) throw new Error(await parseApiError(response));
+  const response = await postArchitecture(`${turn.path}/stream`, turn.body, signal);
+  await checkArchitectureResponse(response);
 
   const reader = response.body?.getReader();
   if (!reader) throw new Error("Streaming is not available in this browser.");
@@ -369,12 +380,15 @@ function App() {
   const [visited, setVisited] = useState<Set<TabKey>>(() => new Set<TabKey>(["diagram", activeTab]));
   const [mobilePane, setMobilePane] = useState<"chat" | "workspace">(() => activeTab === "history" ? "workspace" : "chat");
   const [confirmReset, setConfirmReset] = useState(false);
+  const [pendingTurn, setPendingTurn] = useState<(ArchitectureTurn & { revision: number }) | null>(null);
+  const [keyDraft, setKeyDraft] = useState("");
 
   const [modifyInput, setModifyInput] = useState("");
   const [validationSummary, setValidationSummary] = useState<ValidationSummary | null>(null);
   const [lastUsage, setLastUsage] = useState<UsageInfo | null>(null);
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const keyInputRef = useRef<HTMLInputElement>(null);
   const currentFileRef = useRef<HTMLInputElement>(null);
   const baselineFileRef = useRef<HTMLInputElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
@@ -392,6 +406,10 @@ function App() {
   const { notify } = useToast();
 
   const busy = loadingStage !== "idle";
+
+  useEffect(() => {
+    if (pendingTurn) keyInputRef.current?.focus();
+  }, [pendingTurn]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -439,6 +457,8 @@ function App() {
   const advanceRevision = useCallback(() => {
     const next = ++revisionRef.current;
     setRevision(next);
+    setPendingTurn(null);
+    setKeyDraft("");
     return next;
   }, []);
 
@@ -509,28 +529,22 @@ function App() {
     node.style.height = `${Math.min(node.scrollHeight, 168)}px`;
   }, [input]);
 
-  const runTurn = useCallback(
-    async (instruction: string, options: { echoUser: boolean }) => {
-      if (!generationConfigured) return;
+  const runArchitecture = useCallback(
+    async (turn: ArchitectureTurn) => {
+      if (!generationConfigured || abortRef.current) return;
       const previousSpec = currentSpecRef.current;
       const previousAuthored = authoredSpecRef.current;
-      const isModify = previousSpec !== null;
+      const isModify = turn.path === "modify";
       let turnRevision = beginRevision();
       const controller = new AbortController();
       abortRef.current = controller;
       const isCurrent = () => turnRevision === revisionRef.current && !controller.signal.aborted;
-      rememberDraft();
       setLoadingStage(isModify ? "modifying" : "generating");
 
       let finalSpec: ArchSpec | null = null;
       let renderedDraft: string | undefined;
       let streamValidation: ValidationSummary | undefined;
-      let streamFailed = false;
-      let streamError: unknown = null;
-
-      if (options.echoUser) {
-        setMessages((prev) => [...prev, { role: "user", content: instruction }]);
-      }
+      let streaming = turn.streaming;
 
       const callbacks: StreamCallbacks = {
         onStage: (stage) => {
@@ -542,6 +556,7 @@ function App() {
           if (!isCurrent()) return;
           const spec = restoreUnchangedConfig(proposed, previousSpec);
           if (hasUnsafeNumber(spec)) throw new UnsafeModelArchitecture();
+          if (renderedDraft === undefined) rememberDraft();
           turnRevision = advanceRevision();
           clearReviewInspection();
           // Early render, so the diagram appears before pricing finishes.
@@ -567,27 +582,23 @@ function App() {
       };
 
       try {
-        const payload = isModify ? { spec: previousSpec, instruction } : { description: instruction };
-
-        try {
-          await streamDesignOrModify(isModify, payload, callbacks, controller.signal);
-        } catch (err) {
-          if (controller.signal.aborted || err instanceof UnsafeModelArchitecture) throw err;
-          streamFailed = true;
-          streamError = err;
+        if (streaming) {
+          try {
+            await streamDesignOrModify(turn, callbacks, controller.signal);
+          } catch (err) {
+            if (controller.signal.aborted || err instanceof UnsafeModelArchitecture ||
+                err instanceof ArchitectureKeyRequired || renderedDraft !== undefined) throw err;
+            streaming = false;
+          }
         }
         if (!isCurrent()) return;
 
-        // Retry without streaming only when the stream produced nothing. Retrying
-        // after a spec arrived would bill a second generation and overwrite the first.
-        if (streamFailed && renderedDraft !== undefined) throw streamError;
-
-        if (streamFailed) {
+        if (!streaming) {
           setLoadingStage(isModify ? "modifying" : "generating");
-          const res = await postArchitecture(isModify ? "modify" : "design", payload, controller.signal);
+          const res = await postArchitecture(turn.path, turn.body, controller.signal);
+          await checkArchitectureResponse(res);
           const data = await res.json();
           if (!isCurrent()) return;
-          if (!res.ok) throw new Error(formatApiError(data));
           if (data.usage) setLastUsage(data.usage as UsageInfo);
           finalSpec = data.spec as ArchSpec;
         }
@@ -610,6 +621,7 @@ function App() {
         const estimate = analysis.estimate === undefined && samePricing ? restored.cost_estimate : analysis.estimate;
         const spec = preserveAssessment ? authored : applyFreshAnalysis(authored, { ...analysis, estimate });
         const draftMatches = renderedDraft === JSON.stringify({ ...authored, cost_estimate: undefined });
+        if (renderedDraft === undefined) rememberDraft();
         // A check can start while the earlier draft is visible. Only a quote
         // change can share the draft's check revision.
         if (!draftMatches) {
@@ -647,6 +659,9 @@ function App() {
         }
         if (controller.signal.aborted) {
           setMessages((prev) => [...prev, { role: "assistant", content: "Stopped.", isError: true }]);
+        } else if (err instanceof ArchitectureKeyRequired) {
+          setMobilePane("chat");
+          setPendingTurn({ ...turn, streaming, revision: turnRevision });
         } else {
           const text = err instanceof Error ? err.message : "Unknown error";
           setMessages((prev) => [...prev, { role: "assistant", content: `Error: ${text}`, isError: true }]);
@@ -663,12 +678,30 @@ function App() {
     [advanceRevision, beginRevision, clearReviewInspection, generationConfigured, notify, rememberDraft, selectTab, syncSpec, validationSummary],
   );
 
+  const runTurn = useCallback((instruction: string) => {
+    if (abortRef.current || pendingTurn || !generationConfigured) return;
+    const spec = currentSpecRef.current;
+    const path = spec ? "modify" : "design";
+    const payload = spec ? { spec, instruction } : { description: instruction };
+    setMessages((prev) => [...prev, { role: "user", content: instruction }]);
+    void runArchitecture({ path, instruction, body: JSON.stringify(payload), streaming: true });
+  }, [generationConfigured, pendingTurn, runArchitecture]);
+
+  function submitArchitectureKey(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const key = keyDraft.trim();
+    if (!key || !pendingTurn || !generationConfigured || abortRef.current ||
+        !isRevisionCurrent(pendingTurn.revision)) return;
+    saveApiKey(key);
+    void runArchitecture(pendingTurn);
+  }
+
   const sendMessage = useCallback(() => {
     const text = input.trim();
-    if (!text || busy || !generationConfigured) return;
+    if (!text || busy || !generationConfigured || pendingTurn) return;
     setInput("");
-    void runTurn(text, { echoUser: true });
-  }, [busy, generationConfigured, input, runTurn]);
+    runTurn(text);
+  }, [busy, generationConfigured, input, pendingTurn, runTurn]);
 
   const stopGeneration = useCallback(() => {
     abortRef.current?.abort();
@@ -1026,13 +1059,45 @@ function App() {
               <button className="btn btn--sm" onClick={retryGenerationProbe}>Retry model check</button>
             </div>
           )}
+          {pendingTurn && (
+            <form onSubmit={submitArchitectureKey}>
+              <p id="design-key-error" className="callout callout--danger" role="alert">
+                This server requires its API key.
+              </p>
+              <label className="field-label" htmlFor="design-api-key">Server API key</label>
+              <input
+                ref={keyInputRef}
+                id="design-api-key"
+                className="field"
+                type="password"
+                autoComplete="off"
+                aria-describedby="design-key-error"
+                value={keyDraft}
+                onChange={(event) => setKeyDraft(event.target.value)}
+                required
+              />
+              <div className="composer__hint">
+                <button className="btn btn--primary btn--sm" type="submit" disabled={!keyDraft.trim()}>
+                  {pendingTurn.path === "design" ? "Retry design" : "Retry modification"}
+                </button>
+                <button className="btn btn--sm" type="button" onClick={() => {
+                  setInput(pendingTurn.instruction);
+                  setPendingTurn(null);
+                  setKeyDraft("");
+                  requestAnimationFrame(() => inputRef.current?.focus());
+                }}>
+                  Edit request
+                </button>
+              </div>
+            </form>
+          )}
           <div className="composer__box">
             <textarea
               ref={inputRef}
               className="composer__input"
               rows={1}
               value={input}
-              disabled={!generationConfigured}
+              disabled={!generationConfigured || pendingTurn !== null}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
                 // isComposing guard: an input method confirming a candidate also fires Enter.
@@ -1050,7 +1115,7 @@ function App() {
                 Stop
               </button>
             ) : (
-              <button className="btn btn--primary btn--sm" onClick={sendMessage} disabled={!generationConfigured || !input.trim()}>
+              <button className="btn btn--primary btn--sm" onClick={sendMessage} disabled={!generationConfigured || !input.trim() || pendingTurn !== null}>
                 <Icon name="send" size={13} />
                 Send
               </button>
@@ -1310,25 +1375,25 @@ function App() {
                       className="field"
                       value={modifyInput}
                       aria-label="Modification instruction"
-                      disabled={busy || !generationConfigured}
+                      disabled={busy || !generationConfigured || pendingTurn !== null}
                       onChange={(e) => setModifyInput(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
                         const instruction = modifyInput.trim();
                         if (!instruction || busy) return;
                         setModifyInput("");
-                        void runTurn(instruction, { echoUser: true });
+                        runTurn(instruction);
                       }}
                       placeholder="e.g. Add a Redis cache between web and database"
                     />
                     <button
                       className="btn btn--primary"
-                      disabled={busy || !generationConfigured || !modifyInput.trim()}
+                      disabled={busy || !generationConfigured || !modifyInput.trim() || pendingTurn !== null}
                       onClick={() => {
                         const instruction = modifyInput.trim();
                         if (!instruction) return;
                         setModifyInput("");
-                        void runTurn(instruction, { echoUser: true });
+                        runTurn(instruction);
                       }}
                     >
                       Apply

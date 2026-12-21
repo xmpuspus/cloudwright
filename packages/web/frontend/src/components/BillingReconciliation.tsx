@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { parseApiError } from "../lib/apiError";
+import { fetchWithApiKey } from "../lib/sessionApiKey";
 
 interface ChargeSummary {
   actual_rows: number;
@@ -66,7 +67,7 @@ export function BillingReconciliation({ apiBase }: { apiBase: string }) {
     setReport(null);
     try {
       const [manifest, ...sources] = await Promise.all([mapping, ...actuals].map((file) => file.text()));
-      const response = await fetch(`${apiBase}/cost/reconcile`, {
+      const response = await fetchWithApiKey(`${apiBase}/cost/reconcile`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,

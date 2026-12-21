@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { parseApiError } from "../lib/apiError";
+import { fetchWithApiKey } from "../lib/sessionApiKey";
 
 interface ImportReport {
   source_sha256: string;
@@ -72,7 +73,7 @@ export default function CalmImportPanel({ apiBase, onOpen }: Props) {
     setLoading(true);
     try {
       if (mapping && mapping.size > 256 * 1024) throw new Error("CALM mappings must be at most 256 KiB.");
-      const result = await fetch(apiBase + "/spec/import-calm", {
+      const result = await fetchWithApiKey(apiBase + "/spec/import-calm", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           original_base64: await encodeFile(source),

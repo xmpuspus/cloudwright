@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { parseApiError } from "../lib/apiError";
+import { fetchWithApiKey } from "../lib/sessionApiKey";
 import { pricingOptions, type PricingOptions } from "../lib/pricingOptions";
 import EmptyState from "./EmptyState";
 import FindingCard from "./FindingCard";
@@ -293,7 +294,7 @@ export default function ReviewPanel({
     const timeout = window.setTimeout(async () => {
       const reviewTarget = latestReviewTarget.current;
       try {
-        const response = await fetch(apiBase + "/review" + (pair ? "/change" : ""), {
+        const response = await fetchWithApiKey(apiBase + "/review" + (pair ? "/change" : ""), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(pair

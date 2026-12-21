@@ -8,7 +8,9 @@ cloudwright --json plan spec.yaml
 cloudwright --json plan spec.yaml --target pulumi-python
 ```
 
-The CLI attempts a preview by default. Use `--no-plan` for Terraform validation. This is the default mode of the MCP `plan_infrastructure` tool. Set `run_plan=true` in MCP to request a preview. Pulumi Python and TypeScript return a structured unsupported result for validate-only requests. Pulumi blocks preview when the exporter cannot represent every component.
+The CLI runs a preview by default. Use `--no-plan` for Terraform validation. This is the default mode of the MCP `plan_infrastructure` tool. Set `run_plan=true` in MCP to request a preview. Pulumi Python and TypeScript return a structured unsupported result for validate-only requests.
+
+Terraform and Pulumi block preview with `unsupported_components` if the export leaves out a component. Terraform can still validate the generated configuration.
 
 The CLI emits a `data` object even when the requested check fails and exits with status 1 for an unsuccessful result. The API returns the result from `POST /api/plan` and uses `run_plan` to select the mode. The web canvas shows the result of each step.
 

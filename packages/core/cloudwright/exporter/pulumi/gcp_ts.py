@@ -18,6 +18,7 @@ from cloudwright.providers import vm_count
 from cloudwright.providers.gcp import (
     cloud_sql_availability,
     cloud_sql_recovery_setting,
+    cloud_sql_storage_gb,
     cloud_sql_tier,
     compute_machine_type,
 )
@@ -40,7 +41,7 @@ SUPPORTED: set[str] = {
 def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | None = None) -> str:
     svc = c.service
     cfg = c.config
-    var = _var_name(c.id)
+    var = _var_name(c.id, spec)
     name = _dns_name(c.id)
     label = c.label or c.id
     lines: list[str] = []
@@ -74,6 +75,10 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
     elif svc == "cloud_sql":
         db_version = cfg.get("database_version", "POSTGRES_15")
         settings = [f"    tier: {_ts_string(cloud_sql_tier(cfg))},"]
+        storage_gb = cloud_sql_storage_gb(cfg)
+        if storage_gb:
+            settings.append(f"    diskSize: {storage_gb},")
+        closing = '}, { ignoreChanges: ["settings.diskSize"] });' if storage_gb else "});"
         availability = cloud_sql_availability(cfg)
         if availability is not None:
             settings.append(f"    availabilityType: {_ts_string(availability)},")
@@ -97,7 +102,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
             *settings,
             "  },",
             "  deletionProtection: true,",
-            "});",
+            closing,
         ]
 
     elif svc == "cloud_storage":

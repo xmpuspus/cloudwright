@@ -128,6 +128,36 @@ def test_validated_archive_is_rendered_locally_and_never_repeats_candidate_free_
 
 
 @pytest.mark.parametrize("extra_evidence", [False, True])
+def test_trusted_comment_keeps_the_complete_parallel_pci_dss_occurrence_code(extra_evidence):
+    code = f"PCI-DSS:encryption_in_transit:parallel:{'a' * 64}"
+    review = {
+        **REPORT["review"],
+        "introduced_blockers": 1,
+        "findings": [{"code": code, "severity": "critical", "disposition": "introduced"}],
+        "decision": "violated",
+    }
+    report = {**REPORT, "review": review}
+    if extra_evidence:
+        report.update(terraform_changes=1, terraform_plan=PLAN, calm=PASSING_CALM)
+    checked = publisher.unpack_review(*archive(json.dumps(report)))
+
+    assert len(code) == 103
+    body = publisher.render(checked, REPO, RUN, PAIR)
+    assert f"`{code}`, critical, introduced" in body
+    if extra_evidence:
+        assert "Terraform plan coverage: `complete`" in body
+        assert "CALM" in body
+
+
+@pytest.mark.parametrize("code", ["A" * 107, "PCI-DSS: encr\tyption"])
+def test_trusted_comment_rejects_invalid_finding_codes(code):
+    review = {**REPORT["review"], "findings": [{"code": code, "severity": "high", "disposition": "existing"}]}
+
+    with pytest.raises(publisher.PublishError, match="Unexpected published finding code"):
+        publisher.render({**REPORT, "review": review}, REPO, RUN, PAIR)
+
+
+@pytest.mark.parametrize("extra_evidence", [False, True])
 def test_trusted_comment_reports_pricing_coverage_from_the_redacted_archive(extra_evidence):
     review = REPORT["review"]
     result = {

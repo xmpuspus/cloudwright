@@ -14,7 +14,7 @@ from cloudwright.catalog.formula import default_managed_price as _default_manage
 from cloudwright.providers import vm_count
 from cloudwright.providers.aws import ec2_instance_type
 from cloudwright.providers.azure import virtual_machine_size
-from cloudwright.providers.gcp import cloud_sql_availability, cloud_sql_tier
+from cloudwright.providers.gcp import cloud_sql_availability, cloud_sql_storage_gb, cloud_sql_tier
 from cloudwright.registry import ServiceRegistry, get_registry
 
 _DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -622,7 +622,7 @@ class Catalog:
                         hourly = row["price_per_hour"]
                         monthly = round(hourly * 730, 2)
                         # Add storage cost
-                        storage_gb = config.get("storage_gb", 20)
+                        storage_gb = cloud_sql_storage_gb(config) if is_cloud_sql else config.get("storage_gb", 20)
                         notes = row["notes"]
                         storage_rate = 0.115  # default
                         if "storage_per_gb=" in notes:

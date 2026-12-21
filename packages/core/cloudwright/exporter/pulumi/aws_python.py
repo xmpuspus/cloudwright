@@ -47,7 +47,7 @@ SUPPORTED: set[str] = {
 def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | None = None) -> str:
     svc = c.service
     cfg = c.config
-    var = _var_name(c.id)
+    var = _var_name(c.id, spec)
     name = _dns_name(c.id)
     label = c.label or c.id
     lines: list[str] = []
@@ -70,7 +70,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
         replicas = replicas or ReplicaNames(spec)
         index = f"{var}_replica"
         lines += [
-            f"{var} = aws.ec2.Instance(",
+            "aws.ec2.Instance(",
             f"    {python_replica_name(c.id, count, index, replicas)},",
             f"    instance_type={_py_string(instance_type)},",
             "    ami=amazon_linux_ami.value,",

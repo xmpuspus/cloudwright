@@ -827,8 +827,12 @@ def test_vm_quote_and_exports_agree_on_replicas(bundled_engine, provider, hourly
         assert "for (let web_replica" not in typescript
     else:
         assert hcl.count(f"count={count}\n") == (2 if provider == "azure" else 1)
-        assert f"while web_replica < {count}:" in python
-        assert f"web_replica < {count};" in typescript
+        if count == 0 and provider == "aws":
+            assert "aws.ec2.Instance(" not in python and "new aws.ec2.Instance(" not in typescript
+            assert "get_parameter_output(" not in python and "getParameterOutput(" not in typescript
+        else:
+            assert f"while web_replica < {count}:" in python
+            assert f"web_replica < {count};" in typescript
     if provider == "azure":
         nic_ref = "azurerm_network_interface.web_nic"
         assert f"{nic_ref}{'[count.index]' if count not in (None, 1) else ''}.id" in hcl

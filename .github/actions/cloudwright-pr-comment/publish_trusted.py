@@ -428,6 +428,32 @@ def render(report, repository, run_id, pair):
         base_total = base_expense.get("monthly_total")
         head_total = head_expense.get("monthly_total")
         delta_total = cost.get("delta_monthly")
+        basis = cost.get("delta_basis", "monthly-total" if delta_total is not None else None)
+        require(basis in (None, "monthly-total", "priced-subtotal"), "Unexpected price change basis.")
+        require((basis is None) == (delta_total is None), "Price change and basis must appear together.")
+        heading = "Monthly estimates"
+        if basis == "priced-subtotal":
+            base_omitted = count(base_expense.get("omitted_transfers"))
+            head_omitted = count(head_expense.get("omitted_transfers"))
+            require(
+                base_total is None
+                and head_total is None
+                and base_omitted == head_omitted > 0
+                and count(base_expense.get("unpriced_count")) == count(head_expense.get("unpriced_count")) == 0,
+                "Priced subtotal change requires comparable transfer coverage.",
+            )
+            base_total = base_expense.get("priced_subtotal")
+            head_total = head_expense.get("priced_subtotal")
+            heading = "Priced monthly subtotals"
+        elif basis == "monthly-total" and "delta_basis" in cost:
+            require(
+                all(
+                    count(expense.get(key, 0)) == 0
+                    for expense in (base_expense, head_expense)
+                    for key in ("unpriced_count", "omitted_transfers")
+                ),
+                "Monthly total change requires complete pricing coverage.",
+            )
         baseline = price(base_total, currency)
         proposal = price(head_total, currency)
         delta = price(delta_total, currency, delta=True)
@@ -436,7 +462,7 @@ def render(report, repository, run_id, pair):
                 base_total is not None and head_total is not None and delta_total == round(head_total - base_total, 2),
                 "Published price change does not match the paired estimates.",
             )
-        lines.extend(("", "### Monthly estimates", "", f"{baseline} → {proposal} (change {delta})"))
+        lines.extend(("", f"### {heading}", "", f"{baseline} → {proposal} (change {delta})"))
         coverage = pricing_coverage("Base", base_expense, currency) + pricing_coverage("Head", head_expense, currency)
         if coverage:
             lines.extend(("", *coverage))

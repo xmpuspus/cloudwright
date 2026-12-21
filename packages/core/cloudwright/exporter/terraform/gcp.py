@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING
 
 from cloudwright.deployment_regions import gcp_resource_location
 from cloudwright.exporter.comments import line_comment
-from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote
+from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote, replica_name
+from cloudwright.providers import vm_count
 from cloudwright.providers.gcp import (
     cloud_sql_availability,
     cloud_sql_recovery_setting,
@@ -50,9 +51,11 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
     if svc == "compute_engine":
         machine_type = compute_machine_type(cfg)
+        count = vm_count(cfg)
         lines += [
             f'resource "google_compute_instance" "{c.id}" {{',
-            f"  name         = {_hcl_quote(safe_id)}",
+            *([f"  count        = {count}"] if count != 1 else []),
+            f"  name         = {replica_name(safe_id, count, spec)}",
             f"  machine_type = {_hcl_quote(machine_type)}",
             f"  zone         = {_hcl_quote(gcp_resource_location(c, spec))}",
             "  boot_disk {",

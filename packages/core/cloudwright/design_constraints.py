@@ -14,7 +14,8 @@ from cloudwright.catalog.store import REGION_MAP
 from cloudwright.cost import VALID_WORKLOAD_PROFILES, CostEngine, has_invalid_pricing_quantities
 from cloudwright.deployment_regions import deployment_locations
 from cloudwright.prompts import DATABASE_SERVICES
-from cloudwright.spec import ArchSpec, Constraints
+from cloudwright.providers.gcp import cloud_sql_availability
+from cloudwright.spec import ArchSpec, Component, Constraints
 from cloudwright.validator import Validator
 
 log = logging.getLogger(__name__)
@@ -177,6 +178,18 @@ def _region(spec: ArchSpec, constraints: Constraints, provider: str | None) -> R
     )
 
 
+def _has_explicit_single_zone(component: Component) -> bool:
+    config = component.config
+    if component.provider == "gcp" and component.service == "cloud_sql":
+        try:
+            availability = cloud_sql_availability(config)
+        except ValueError:
+            return False
+        if availability is not None:
+            return availability == "ZONAL"
+    return config.get("multi_az") is False
+
+
 def _availability(spec: ArchSpec, constraints: Constraints) -> RequirementResult:
     name = "availability"
     if constraints.availability is None:
@@ -187,12 +200,7 @@ def _availability(spec: ArchSpec, constraints: Constraints) -> RequirementResult
             name=name, status="violated", reason="The availability target is outside its valid range."
         )
     if target >= HIGH_AVAILABILITY_TARGET and any(
-        c.service in DATABASE_SERVICES
-        and (
-            c.config.get("multi_az") is False
-            or (c.service == "cloud_sql" and str(c.config.get("availability_type", "")).strip().upper() == "ZONAL")
-        )
-        for c in spec.components
+        c.service in DATABASE_SERVICES and _has_explicit_single_zone(c) for c in spec.components
     ):
         return RequirementResult(
             name=name,

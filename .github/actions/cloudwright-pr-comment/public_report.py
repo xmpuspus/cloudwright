@@ -233,6 +233,8 @@ def project_review(review: dict) -> dict:
     base = project_expense(cost.get("base"))
     head = project_expense(cost.get("head"))
     currency = object_or_empty(cost.get("head")).get("currency") or object_or_empty(cost.get("base")).get("currency")
+    basis = cost.get("delta_basis")
+    basis_field = {"delta_basis": basis if basis in ("monthly-total", "priced-subtotal") else None}
     return {
         "fingerprint": _hash(review.get("fingerprint")),
         "catalog_digest": _hash(review.get("catalog_digest")),
@@ -244,6 +246,7 @@ def project_review(review: dict) -> dict:
             "base": base,
             "head": head,
             "delta_monthly": money(cost.get("delta_monthly")),
+            **(basis_field if "delta_basis" in cost else {}),
             "currency": currency if isinstance(currency, str) and re.fullmatch(r"[A-Z]{3}", currency) else None,
         },
         "changes": [_change(object_or_empty(change)) for change in review["changes"][:30]],
@@ -324,10 +327,13 @@ def render(report: dict, marker: str) -> str:
     if review:
         cost = review["cost"]
         currency = cost["currency"]
-        base = _price(cost["base"]["monthly_total"], currency)
-        head = _price(cost["head"]["monthly_total"], currency)
+        subtotal = cost.get("delta_basis") == "priced-subtotal"
+        amount = "priced_subtotal" if subtotal else "monthly_total"
+        heading = "Priced monthly subtotals" if subtotal else "Monthly estimates"
+        base = _price(cost["base"][amount], currency)
+        head = _price(cost["head"][amount], currency)
         delta = _price(cost["delta_monthly"], currency, delta=True)
-        lines.extend(["", "### Monthly estimates", "", f"{base} → {head} (change {delta})"])
+        lines.extend(["", f"### {heading}", "", f"{base} → {head} (change {delta})"])
         if review["catalog_date"]:
             lines.append(f"Catalog date `{review['catalog_date']}`.")
         for label in ("base", "head"):

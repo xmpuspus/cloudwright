@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from cloudwright.exporter.replicas import replica_prefix
+
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec
 
@@ -46,6 +48,14 @@ def _hcl_quote(value: object) -> str:
 def hcl_string(value: str) -> str:
     """Backward-compatible wrapper around :func:`_hcl_quote`."""
     return _hcl_quote(value)
+
+
+def replica_name(name: str, count: int, spec: "ArchSpec") -> str:
+    primary = _hcl_quote(name)
+    if count == 1:
+        return primary
+    prefix = _hcl_quote(replica_prefix(name, spec))
+    return f'count.index == 0 ? {primary} : format("%s%d", {prefix}, count.index + 1)'
 
 
 def _hcl_num(value: object, default: float, *, allow_float: bool = False) -> str:

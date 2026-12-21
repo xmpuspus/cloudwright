@@ -4,7 +4,15 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.pulumi.common import _dns_name, _py_string, _safe_comment, _var_name
+from cloudwright.exporter.pulumi.common import (
+    _dns_name,
+    _py_string,
+    _safe_comment,
+    _var_name,
+    python_replica_name,
+    python_replicas,
+)
+from cloudwright.providers import vm_count
 from cloudwright.providers.gcp import (
     cloud_sql_availability,
     cloud_sql_recovery_setting,
@@ -38,10 +46,12 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
     if svc == "compute_engine":
         machine_type = compute_machine_type(cfg)
         zone = cfg.get("zone", "us-central1-a")
+        count = vm_count(cfg)
+        index = f"{var}_replica"
         lines += [
             f"{var} = gcp.compute.Instance(",
-            f"    {_py_string(c.id)},",
-            f"    name={_py_string(name)},",
+            f"    {python_replica_name(c.id, count, index, spec)},",
+            f"    name={python_replica_name(name, count, index, spec)},",
             f"    machine_type={_py_string(machine_type)},",
             f"    zone={_py_string(zone)},",
             "    boot_disk=gcp.compute.InstanceBootDiskArgs(",
@@ -55,6 +65,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             f'    labels={{"name": {_py_string(_dns_name(label))}}},',
             ")",
         ]
+        lines = python_replicas(lines, count, index)
 
     elif svc == "cloud_sql":
         db_version = cfg.get("database_version", "POSTGRES_15")

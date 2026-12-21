@@ -4,7 +4,15 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.pulumi.common import _dns_name, _safe_comment, _ts_string, _var_name
+from cloudwright.exporter.pulumi.common import (
+    _dns_name,
+    _safe_comment,
+    _ts_string,
+    _var_name,
+    ts_replica_name,
+    ts_replicas,
+)
+from cloudwright.providers import vm_count
 from cloudwright.providers.gcp import (
     cloud_sql_availability,
     cloud_sql_recovery_setting,
@@ -38,9 +46,11 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
     if svc == "compute_engine":
         machine_type = compute_machine_type(cfg)
         zone = cfg.get("zone", "us-central1-a")
+        count = vm_count(cfg)
+        index = f"{var}_replica"
         lines += [
-            f"const {var} = new gcp.compute.Instance({_ts_string(c.id)}, {{",
-            f"  name: {_ts_string(name)},",
+            f"const {var} = new gcp.compute.Instance({ts_replica_name(c.id, count, index, spec)}, {{",
+            f"  name: {ts_replica_name(name, count, index, spec)},",
             f"  machineType: {_ts_string(machine_type)},",
             f"  zone: {_ts_string(zone)},",
             "  bootDisk: {",
@@ -56,6 +66,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             "  },",
             "});",
         ]
+        lines = ts_replicas(lines, count, index)
 
     elif svc == "cloud_sql":
         db_version = cfg.get("database_version", "POSTGRES_15")

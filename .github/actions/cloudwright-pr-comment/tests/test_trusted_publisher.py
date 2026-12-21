@@ -192,6 +192,49 @@ def test_partial_pricing_keeps_unknown_total_and_zero_subtotal_distinct():
     assert "- Head omitted transfer estimates for 0 connections." in body
 
 
+def test_priced_subtotal_change_uses_the_subtotal_amounts():
+    review = REPORT["review"]
+    cost = {
+        **review["cost"],
+        "base": {"monthly_total": None, "priced_subtotal": 575.59, "unpriced_count": 0, "omitted_transfers": 3},
+        "head": {"monthly_total": None, "priced_subtotal": 715.75, "unpriced_count": 0, "omitted_transfers": 3},
+        "delta_basis": "priced-subtotal",
+    }
+    body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
+    assert "### Priced monthly subtotals" in body
+    assert "USD 575.59 → USD 715.75 (change USD +140.16)" in body
+
+
+@pytest.mark.parametrize(
+    ("basis", "head_changes", "message"),
+    [
+        (None, {}, "basis must appear together"),
+        ("other", {}, "Unexpected price change basis"),
+        ("monthly-total", {}, "requires complete pricing coverage"),
+        ("priced-subtotal", {"omitted_transfers": 2}, "requires comparable transfer coverage"),
+        ("priced-subtotal", {"unpriced_count": 1}, "requires comparable transfer coverage"),
+        ("priced-subtotal", {"monthly_total": 715.75}, "requires comparable transfer coverage"),
+        ("priced-subtotal", {"priced_subtotal": 715.74}, "change does not match"),
+    ],
+)
+def test_priced_subtotal_change_checks_coverage_and_amounts(basis, head_changes, message):
+    review = REPORT["review"]
+    cost = {
+        **review["cost"],
+        "base": {"monthly_total": None, "priced_subtotal": 575.59, "unpriced_count": 0, "omitted_transfers": 3},
+        "head": {
+            "monthly_total": None,
+            "priced_subtotal": 715.75,
+            "unpriced_count": 0,
+            "omitted_transfers": 3,
+            **head_changes,
+        },
+        "delta_basis": basis,
+    }
+    with pytest.raises(publisher.PublishError, match=message):
+        publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
+
+
 @pytest.mark.parametrize(
     ("coverage", "message"),
     [

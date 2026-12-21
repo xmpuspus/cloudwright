@@ -76,7 +76,7 @@ def render_pulumi_ts(spec: "ArchSpec") -> str:
     if "gcp" in providers:
         parts.extend(gcp_ts.render_gcp_preamble(spec))
     if "azure" in providers:
-        parts.extend(azure_ts.render_azure_preamble())
+        parts.extend(azure_ts.render_azure_preamble(spec))
 
     parts.append("// Resources")
     for c in spec.components:
@@ -98,7 +98,7 @@ def render_pulumi_python(spec: "ArchSpec") -> str:
     if "gcp" in providers:
         parts.extend(gcp_python.render_gcp_preamble(spec))
     if "azure" in providers:
-        parts.extend(azure_python.render_azure_preamble())
+        parts.extend(azure_python.render_azure_preamble(spec))
 
     parts.append("# Resources")
     for c in spec.components:

@@ -38,21 +38,41 @@ def _make_spec():
     )
 
 
-def test_concurrent_design_requests_keep_their_own_usage():
+@pytest.mark.parametrize(
+    ("first_path", "second_path"),
+    [
+        ("/api/design", "/api/design"),
+        ("/api/design/stream", "/api/design/stream"),
+        ("/api/design", "/api/design/stream"),
+        ("/api/modify", "/api/modify"),
+        ("/api/modify/stream", "/api/modify/stream"),
+    ],
+)
+def test_concurrent_requests_keep_their_own_usage(first_path, second_path):
     from cloudwright_web.app import app
 
     concurrent = Barrier(2)
 
     class Architect:
         def design(self, description, constraints, **options):
-            tokens = 100 if description == "Design a first web app" else 200
+            return self.respond(description)
+
+        def modify(self, spec, instruction):
+            return self.respond(instruction)
+
+        def respond(self, description):
+            tokens = 100 if "first" in description else 200
             self.last_usage = {"input_tokens": tokens}
             concurrent.wait(timeout=10)
             return _make_spec().model_copy(update={"metadata": {"requirements": []}})
 
     def run(path, description):
+        if "/modify" in path:
+            payload = {"spec": _make_spec().model_dump(), "instruction": description}
+        else:
+            payload = {"description": description}
         with TestClient(app) as client:
-            response = client.post(path, json={"description": description})
+            response = client.post(path, json=payload)
         assert response.status_code == 200, response.text
         if path.endswith("/stream"):
             events = (json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:"))
@@ -60,8 +80,8 @@ def test_concurrent_design_requests_keep_their_own_usage():
         return response.json()["usage"]
 
     with patch("cloudwright_web.singletons.get_architect", return_value=Architect()), ThreadPoolExecutor(2) as pool:
-        first = pool.submit(run, "/api/design", "Design a first web app")
-        second = pool.submit(run, "/api/design/stream", "Design a second web app")
+        first = pool.submit(run, first_path, "Change the first web app")
+        second = pool.submit(run, second_path, "Change the second web app")
         assert first.result(timeout=20) == {"input_tokens": 100}
         assert second.result(timeout=20) == {"input_tokens": 200}
 

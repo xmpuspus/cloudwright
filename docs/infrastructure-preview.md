@@ -25,7 +25,7 @@ For example, missing variables can leave Terraform validation passed and preview
 
 Run `make test-preview` from the repository root after installing the Python test dependencies and populating the npm cache. It runs the planner and client fixtures in separate Python processes and compares the locked frontend build with the packaged files.
 
-Put the `terraform` executable on PATH for the three provider-free integration cases. These cases use Terraform 1.9.8 in the prepared environment. The AWS export and cold registry cases run separately with the mirror setup below.
+Put Terraform 1.9.8 on PATH as `terraform` for the four provider-free integration cases in `make test-preview`. The target uses the bundled model cost map and ignores project dotenv files and local Terraform mirror and lock settings. Run the AWS export and cold registry cases separately with the mirror setup below.
 
 ## Use a pinned provider mirror
 

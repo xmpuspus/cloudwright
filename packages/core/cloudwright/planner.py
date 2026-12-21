@@ -27,6 +27,7 @@ _INVALID_CONFIG_TITLES = (
     "Invalid block definition",
     "Invalid value for input variable",
     "Missing required argument",
+    "Reference to undeclared input variable",
     "Unsupported argument",
     "Unsupported block type",
 )
@@ -59,6 +60,10 @@ _SAFE_TERRAFORM_ERROR_TITLES = frozenset(
 )
 _PROVIDER_SCHEMA_RE = re.compile("|".join(map(re.escape, _PROVIDER_SCHEMA_TITLES)), re.I)
 _VARIABLES_RE = re.compile(r"No value for required variable|not set, and has no\s*default", re.I)
+_PULUMI_CONFIG_RE = re.compile(
+    r"^[ \t]*(?:error|(?:pulumi\.config\.)?ConfigMissingError):[ \t]+Missing required configuration variable\b",
+    re.I | re.MULTILINE,
+)
 _REQUIRED_VARIABLE_RE = re.compile(
     r'\AThe root module input variable "([a-zA-Z_][a-zA-Z0-9_-]{0,127})" is not set, and has no default value\.'
 )
@@ -349,6 +354,8 @@ def _diagnostic(name: str, output: str, seconds: float, *, provider_mirror: bool
         return PlanStep(
             "blocked", f"{name} requires input variables. See the tool output.", "missing_variables", seconds
         )
+    if name == "pulumi preview" and _PULUMI_CONFIG_RE.search(output):
+        return PlanStep("blocked", "Pulumi preview needs stack configuration.", "missing_configuration", seconds)
     if _NETWORK_RE.search(output):
         return PlanStep("unavailable", f"{name} could not reach a network dependency.", "network", seconds)
     credentials = _CREDENTIALS_RE.search(output)
@@ -514,6 +521,8 @@ def plan_terraform(
 
     try:
         env = _subprocess_env()
+        # AzureRM can register providers when it starts, including during a plan.
+        env["ARM_RESOURCE_PROVIDER_REGISTRATIONS"] = "none"
         workspace = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
     except OSError:
         return _workspace_failure(tool, run_plan=run_plan)

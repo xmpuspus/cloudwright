@@ -7,9 +7,12 @@ writes a Python Pulumi project.
 
 from __future__ import annotations
 
+import ast
+import json
 from pathlib import Path
 
 import pytest
+import yaml
 from cloudwright.exporter import FORMATS, export_spec
 from cloudwright.spec import ArchSpec, Component
 
@@ -46,6 +49,105 @@ def test_pulumi_python_returns_python_string():
     out = export_spec(spec, "pulumi-python")
     assert "import pulumi_aws as aws" in out
     assert "aws.s3.Bucket(" in out
+
+
+@pytest.mark.parametrize(("target", "prefix"), [("pulumi-python", "#"), ("pulumi-ts", "//")])
+@pytest.mark.parametrize(
+    ("provider", "notice"),
+    [
+        ("aws", "Unsupported AWS service"),
+        ("azure", "Unsupported Azure service"),
+        ("gcp", "Unsupported GCP service"),
+        ("internal", "Unsupported provider"),
+    ],
+)
+def test_unsupported_pulumi_resource_uses_a_fixed_notice(target, prefix, provider, notice):
+    spec = _demo_spec()
+    spec.components.append(
+        Component(
+            id="archive",
+            service="legacy_storage",
+            provider=provider,
+            label="Archive label\nRetention details",
+        )
+    )
+
+    output = export_spec(spec, target)
+
+    assert [line for line in output.splitlines() if "Unsupported" in line] == [f"{prefix} {notice}"]
+    assert all(value not in output for value in ("legacy_storage", "Archive label", "Retention details"))
+    assert "aws.s3.Bucket(" in output
+    if target == "pulumi-python":
+        ast.parse(output)
+
+
+@pytest.mark.parametrize(("target", "runtime"), [("pulumi-python", "python"), ("pulumi-ts", "nodejs")])
+@pytest.mark.parametrize("name", ["Storage: Primary", "Storage: Primary\nRetention"])
+def test_pulumi_manifest_serializes_the_authored_description(tmp_path, target, runtime, name):
+    spec = _demo_spec()
+    spec.name = name
+    export_spec(spec, target, output_dir=str(tmp_path))
+
+    project_slug = "storage-primary" if "\n" not in name else "storage-primary-retention"
+    assert yaml.safe_load((tmp_path / "Pulumi.yaml").read_text()) == {
+        "name": project_slug,
+        "runtime": runtime,
+        "description": name,
+    }
+    if target == "pulumi-ts":
+        assert json.loads((tmp_path / "package.json").read_text())["name"] == project_slug
+
+
+@pytest.mark.parametrize(
+    ("target", "vpc_lookup", "subnet_lookup", "subnet_reference", "ami_lookup", "ami_reference"),
+    [
+        (
+            "pulumi-python",
+            "get_vpc_output",
+            "get_subnets_output",
+            "default_subnets.ids",
+            "get_parameter_output",
+            "amazon_linux_ami.value",
+        ),
+        (
+            "pulumi-ts",
+            "getVpcOutput",
+            "getSubnetsOutput",
+            "defaultSubnets.ids",
+            "getParameterOutput",
+            "amazonLinuxAmi.value",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("service", "config", "needs_subnets"),
+    [
+        ("s3", {}, False),
+        ("ec2", {}, False),
+        ("alb", {}, True),
+        ("nlb", {}, True),
+        ("eks", {}, True),
+        ("ecs", {}, True),
+        ("ecs", {"launch_type": "EC2"}, False),
+    ],
+)
+def test_aws_pulumi_only_emits_lookups_used_by_resources(
+    target, vpc_lookup, subnet_lookup, subnet_reference, ami_lookup, ami_reference, service, config, needs_subnets
+):
+    spec = _demo_spec()
+    spec.components = [Component(id="fixture", service=service, provider="aws", label="Fixture", config=config)]
+
+    output = export_spec(spec, target)
+
+    assert (vpc_lookup in output) == needs_subnets
+    assert (subnet_lookup in output) == needs_subnets
+    assert (subnet_reference in output) == needs_subnets
+    if needs_subnets:
+        assert output.index(subnet_lookup) < output.index(subnet_reference)
+    assert (ami_lookup in output) == (service == "ec2")
+    assert (ami_reference in output) == (service == "ec2")
+    if service == "ec2":
+        assert output.index(ami_lookup) < output.index(ami_reference)
 
 
 @pytest.mark.parametrize(

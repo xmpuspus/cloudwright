@@ -19,6 +19,12 @@ SSE+PITR, etc.
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
+
+import yaml
+
+if TYPE_CHECKING:
+    from cloudwright.spec import ArchSpec
 
 # TypeScript identifier safety: must start with a letter/underscore/dollar and
 # may contain letters, digits, underscores, dollars. We additionally lowercase
@@ -69,10 +75,20 @@ def _dns_name(component_id: str) -> str:
 
 
 def _safe_comment(value: str | None) -> str:
-    """Strip newlines so an injected ``c.label`` cannot break out of // or #."""
-    if not value:
-        return ""
-    return value.replace("\n", " ").replace("\r", " ")
+    """Keep a generated line comment on one source line."""
+    return " ".join(value.splitlines()) if value else ""
+
+
+def aws_preamble_lookups(spec: ArchSpec) -> tuple[bool, bool]:
+    """Report whether the AWS resources use the default subnets and AMI."""
+    components = [component for component in spec.components if component.provider.lower() == "aws"]
+    needs_default_subnets = any(
+        component.service in ("alb", "nlb", "eks")
+        or (component.service == "ecs" and component.config.get("launch_type", "FARGATE") == "FARGATE")
+        for component in components
+    )
+    needs_default_ami = any(component.service == "ec2" for component in components)
+    return needs_default_subnets, needs_default_ami
 
 
 def header_ts(spec_name: str) -> list[str]:
@@ -98,25 +114,31 @@ def header_py(spec_name: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def _project_name(spec_name: str) -> str:
+    return re.sub(r"[^a-z0-9._-]+", "-", spec_name.lower()).strip("-._") or "cloudwright-stack"
+
+
+def _pulumi_yaml(spec_name: str, runtime: str) -> str:
+    return yaml.safe_dump(
+        {"name": _project_name(spec_name), "runtime": runtime, "description": spec_name or "cloudwright-stack"},
+        sort_keys=False,
+        allow_unicode=True,
+    )
+
+
 def pulumi_yaml_ts(spec_name: str) -> str:
     """Pulumi.yaml for a TypeScript project."""
-    safe_name = _safe_comment(spec_name) or "cloudwright-stack"
-    project_name = _dns_name(safe_name) or "cloudwright-stack"
-    description = safe_name
-    return f"name: {project_name}\nruntime: nodejs\ndescription: {description}\n"
+    return _pulumi_yaml(spec_name, "nodejs")
 
 
 def pulumi_yaml_python(spec_name: str) -> str:
     """Pulumi.yaml for a Python project."""
-    safe_name = _safe_comment(spec_name) or "cloudwright-stack"
-    project_name = _dns_name(safe_name) or "cloudwright-stack"
-    description = safe_name
-    return f"name: {project_name}\nruntime: python\ndescription: {description}\n"
+    return _pulumi_yaml(spec_name, "python")
 
 
 def package_json(spec_name: str, providers: set[str]) -> str:
     """package.json declaring the @pulumi/* SDK deps for the given providers."""
-    safe_name = _dns_name(_safe_comment(spec_name) or "cloudwright-stack")
+    safe_name = _project_name(spec_name)
     deps = {
         "@pulumi/pulumi": "^3.130.0",
     }

@@ -1,7 +1,9 @@
 .PHONY: install test test-preview lint format build clean
 
 CLOUDWRIGHT_PREVIEW_PYTHON ?= python3
-PREVIEW_TEST = CLOUDWRIGHT_TF_BINARY= PYTHONPATH=packages/core:packages/cli:packages/web:packages/mcp $(CLOUDWRIGHT_PREVIEW_PYTHON) -m pytest -xq
+PREVIEW_TEST = LITELLM_LOCAL_MODEL_COST_MAP=True PYTHON_DOTENV_DISABLED=1 \
+	CLOUDWRIGHT_TF_BINARY= CLOUDWRIGHT_TF_MIRROR= CLOUDWRIGHT_TF_LOCK_FILE= \
+	PYTHONPATH=packages/core:packages/cli:packages/web:packages/mcp $(CLOUDWRIGHT_PREVIEW_PYTHON) -m pytest -xq
 
 install:
 	pip install -e packages/core -e packages/cli -e packages/web -e packages/mcp
@@ -11,7 +13,9 @@ test:
 	pytest packages/core/tests/ packages/web/tests/ packages/cli/tests/ -x -q
 
 test-preview:
-	@command -v terraform >/dev/null 2>&1 || { printf '%s\n' 'test-preview needs Terraform on PATH as terraform for the three provider-free integration tests.' >&2; exit 1; }
+	@version_json=$$(CHECKPOINT_DISABLE=1 terraform version -json 2>/dev/null) && \
+		version=$$(printf '%s\n' "$$version_json" | $(CLOUDWRIGHT_PREVIEW_PYTHON) -c 'import json, sys; print(json.load(sys.stdin)["terraform_version"])' 2>/dev/null) && \
+		test "$$version" = 1.9.8 || { printf '%s\n' 'test-preview needs Terraform 1.9.8 on PATH as terraform.' >&2; exit 1; }
 	$(PREVIEW_TEST) packages/core/tests/test_planner.py packages/core/tests/test_remediation.py packages/core/tests/test_exporter_pulumi_dispatch.py -k 'not test_real_validate_passes_on_exported_spec and not test_cold_and_mirrored_initialization'
 	$(PREVIEW_TEST) packages/cli/tests/test_plan_cmd.py packages/cli/tests/test_drift_cmd.py
 	$(PREVIEW_TEST) packages/web/tests/test_plan_api.py

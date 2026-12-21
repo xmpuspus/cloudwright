@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { parseApiError } from "../lib/apiError";
+import { apiKeyRequest, isSameOriginApi, savedApiKey, saveApiKey } from "../lib/sessionApiKey";
 import EmptyState from "./EmptyState";
 
 interface PlanStep {
@@ -35,6 +36,9 @@ export default function PlanPanel({ spec, apiBase, revision }: PlanPanelProps) {
   const [result, setResult] = useState<PlanResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [retryStage, setRetryStage] = useState<boolean | null>(null);
+  const [keyDraft, setKeyDraft] = useState("");
+  const keyInput = useRef<HTMLInputElement>(null);
   const pending = useRef<AbortController | null>(null);
   const requestScope = useMemo(() => revision ?? JSON.stringify({ ...spec, cost_estimate: undefined }), [revision, spec]);
 
@@ -42,23 +46,44 @@ export default function PlanPanel({ spec, apiBase, revision }: PlanPanelProps) {
     setResult(null);
     setError(null);
     setLoading(false);
+    setRetryStage(null);
+    setKeyDraft("");
     return () => pending.current?.abort();
   }, [apiBase, requestScope, target]);
 
-  async function run(runPlan: boolean) {
+  useEffect(() => {
+    if (retryStage !== null) keyInput.current?.focus();
+  }, [retryStage]);
+
+  async function run(runPlan: boolean, key = savedApiKey()) {
     pending.current?.abort();
     const controller = new AbortController();
     pending.current = controller;
     setLoading(true);
     setError(null);
     setResult(null);
+    setRetryStage(null);
     try {
-      const res = await fetch(`${apiBase}/plan`, {
+      const endpoint = `${apiBase}/plan`;
+      const authentication = apiKeyRequest(endpoint, key);
+      const headers = new Headers(authentication.headers);
+      headers.set("Content-Type", "application/json");
+      const res = await fetch(endpoint, {
+        ...authentication,
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({ spec, target, run_plan: runPlan }),
         signal: controller.signal,
       });
+      if (controller.signal.aborted) return;
+      if (res.status === 401) {
+        setError("This server requires its API key.");
+        if (isSameOriginApi(endpoint)) {
+          setKeyDraft("");
+          setRetryStage(runPlan);
+        }
+        return;
+      }
       if (!res.ok) throw new Error(await parseApiError(res));
       const next: PlanResult = await res.json();
       if (!controller.signal.aborted) setResult(next);
@@ -67,6 +92,15 @@ export default function PlanPanel({ spec, apiBase, revision }: PlanPanelProps) {
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
+  }
+
+  function submitApiKey(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const key = keyDraft.trim();
+    if (!key || retryStage === null) return;
+    saveApiKey(key);
+    setKeyDraft("");
+    void run(retryStage, key);
   }
 
   const stages = result ? [
@@ -109,9 +143,28 @@ export default function PlanPanel({ spec, apiBase, revision }: PlanPanelProps) {
       {loading && <p role="status">Checking infrastructure…</p>}
 
       {error && (
-        <div className="callout callout--danger" style={{ marginTop: "var(--space-4)" }}>
+        <div role="alert" className="callout callout--danger" style={{ marginTop: "var(--space-4)" }}>
           {error}
         </div>
+      )}
+
+      {retryStage !== null && (
+        <form className="migration__auth" onSubmit={submitApiKey}>
+          <label className="field-label" htmlFor="plan-api-key">Server API key</label>
+          <input
+            ref={keyInput}
+            id="plan-api-key"
+            className="field"
+            type="password"
+            autoComplete="off"
+            value={keyDraft}
+            onChange={(event) => setKeyDraft(event.target.value)}
+            required
+          />
+          <button className="btn btn--primary" type="submit" disabled={!keyDraft.trim()}>
+            {retryStage ? "Retry preview" : "Retry validation"}
+          </button>
+        </form>
       )}
 
       {result && (

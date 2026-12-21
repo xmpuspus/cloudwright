@@ -114,7 +114,7 @@ jobs:
         run: |
           npm ci --prefix packages/web/frontend --no-audit --no-fund
           npm run build --prefix packages/web/frontend
-          rsync -aci --delete packages/web/frontend/dist/ packages/web/cloudwright_web/static/
+          diff -qr packages/web/frontend/dist packages/web/cloudwright_web/static
       - name: Build and inspect the Cloudwright distributions
         run: |
           python -m pip install build==1.6.1 hatchling==1.33.0
@@ -125,8 +125,10 @@ jobs:
           SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$revision")"
           export SOURCE_DATE_EPOCH
           for package in core cli web mcp; do
-            python -m build --no-isolation --wheel --outdir "$candidate/wheels" "packages/$package"
             python -m build --no-isolation --sdist --outdir "$candidate/sdists" "packages/$package"
+          done
+          for source in "$candidate/sdists/"*.tar.gz; do
+            python -m build --no-isolation --wheel --outdir "$candidate/wheels" "$source"
           done
           python scripts/release_wheels.py inspect --require-sdists --version "$version" --revision "$revision" \
             --frontend packages/web/frontend/dist "$candidate" >> "$GITHUB_STEP_SUMMARY"

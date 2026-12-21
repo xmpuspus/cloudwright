@@ -10,9 +10,11 @@ import re
 import shutil
 import sys
 import time
+import tomllib
 from email.parser import BytesParser
 from pathlib import Path
 from tarfile import TarError, TarFile
+from tempfile import TemporaryDirectory
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import urlopen
@@ -104,6 +106,18 @@ def inspect_sdist(name: str, version: str, path: Path, frontend: dict[str, bytes
             with archive.extractfile(entries[entry]) as stream:
                 return stream.read()
 
+        try:
+            build = tomllib.loads(read(root + "pyproject.toml").decode()).get("build-system")
+        except ValueError as error:
+            raise ValueError(f"{path.name} has an invalid pyproject.toml") from error
+        if (
+            not isinstance(build, dict)
+            or not isinstance(build.get("build-backend"), str)
+            or not build["build-backend"]
+            or not isinstance(build.get("requires"), list)
+            or not all(isinstance(requirement, str) and requirement for requirement in build["requires"])
+        ):
+            raise ValueError(f"{path.name} has no valid pyproject.toml build configuration")
         metadata = BytesParser().parsebytes(read(root + "PKG-INFO"))
         if (metadata["Name"], metadata["Version"]) != (name, version):
             raise ValueError(f"{path.name} package metadata does not match {name} {version}")
@@ -152,13 +166,17 @@ def record_candidate(
         print(f"- `{sdist['sha256']}` `{sdist['filename']}`")
 
 
-def verify_candidate(candidate: Path, version: str, revision: str, *, require_sdists: bool = False) -> dict[str, Path]:
+def verify_candidate(
+    candidate: Path, version: str, revision: str, *, require_sdists: bool = False
+) -> tuple[dict[str, Path], dict[str, Path], dict[str, str]]:
     paths = wheel_paths(candidate, version)
     sdists = sdist_paths(candidate, version, required=require_sdists)
     recorded = json.loads((candidate / "manifest.json").read_text(encoding="utf-8"))
     if candidate_manifest(paths, version, revision, sdists=sdists) != recorded:
         raise ValueError("Candidate bytes, version, or source revision differ from the tested manifest")
-    return paths
+    digests = {item["filename"]: item["sha256"] for item in recorded["wheels"].values()}
+    digests.update({item["filename"]: item["sha256"] for item in recorded.get("sdists", {}).values()})
+    return paths, sdists, digests
 
 
 def fetch_record(url: str, *, wait_for_version: bool, filenames: frozenset[str] = frozenset()) -> dict | None:
@@ -168,6 +186,8 @@ def fetch_record(url: str, *, wait_for_version: bool, filenames: frozenset[str] 
         try:
             with urlopen(url, timeout=10) as response:
                 record = json.load(response)
+            if not isinstance(record, dict):
+                raise ValueError(f"Expected an object in the response from {url}")
             if not filenames or delay == delays[-1] or filenames <= {entry["filename"] for entry in record["urls"]}:
                 return record
         except HTTPError as exc:
@@ -182,12 +202,11 @@ def fetch_record(url: str, *, wait_for_version: bool, filenames: frozenset[str] 
     raise RuntimeError(f"Could not read {url}")
 
 
-def verify_pypi_record(name: str, path: Path, version: str, record: dict) -> str:
+def verify_pypi_record(name: str, path: Path, version: str, record: dict, digest: str) -> None:
     records = [item for item in record["urls"] if item["filename"] == path.name]
     is_wheel = path.suffix == ".whl"
     kind = "wheel" if is_wheel else "source distribution"
     packagetype = "bdist_wheel" if is_wheel else "sdist"
-    digest = sha256(path)
     if (
         (record["info"]["name"], record["info"]["version"]) != (name, version)
         or len(records) != 1
@@ -196,11 +215,16 @@ def verify_pypi_record(name: str, path: Path, version: str, record: dict) -> str
         or records[0]["digests"]["sha256"] != digest
     ):
         raise ValueError(f"PyPI record for {name} {version} does not match the tested {kind}")
-    return digest
 
 
 def reconcile_pypi(
-    paths: dict[str, Path], version: str, stage: Path | None, requirements: Path | None, *, sdists: dict[str, Path]
+    paths: dict[str, Path],
+    version: str,
+    stage: Path | None,
+    requirements: Path | None,
+    *,
+    sdists: dict[str, Path],
+    digests: dict[str, str],
 ) -> None:
     pending = []
     requirements_lines = []
@@ -222,14 +246,23 @@ def reconcile_pypi(
             if item.name not in available and not verify_only:
                 pending.append(item)
                 continue
-            digest = verify_pypi_record(name, item, version, record)
+            digest = digests[item.name]
+            verify_pypi_record(name, item, version, record, digest)
             if item == path:
                 requirements_lines.append(f"{name}=={version} --hash=sha256:{digest}")
             print(f"- [PyPI {name} {version}](https://pypi.org/project/{name}/{version}/) `{item.name}` `{digest}`")
     if stage is not None:
-        stage.mkdir()
-        for path in pending:
-            shutil.copyfile(path, stage / path.name)
+        if stage.exists():
+            raise FileExistsError(stage)
+        with TemporaryDirectory(dir=stage.parent) as temporary:
+            prepared = Path(temporary) / "pending"
+            prepared.mkdir()
+            for path in pending:
+                staged = prepared / path.name
+                shutil.copyfile(path, staged)
+                if sha256(staged) != digests[path.name]:
+                    raise ValueError(f"{path.name} differs from the tested manifest after staging")
+            prepared.rename(stage)
         print(f"Staged {len(pending)} distributions for publication")
     if requirements is not None:
         requirements.write_text("\n".join(requirements_lines) + "\n", encoding="utf-8")
@@ -237,13 +270,16 @@ def reconcile_pypi(
 
 def reconcile_registry(version: str, metadata: Path, check_existing: Path | None) -> None:
     expected = json.loads(metadata.read_text(encoding="utf-8"))
-    package = expected["packages"][0]
+    packages = expected["packages"]
+    if len(packages) != 1:
+        raise ValueError("server.json must describe one Cloudwright MCP package")
+    package = packages[0]
     if (
         expected["name"] != MCP_NAME
         or expected["version"] != version
-        or len(expected["packages"]) != 1
         or package["identifier"] != "cloudwright-ai-mcp"
         or package["registryType"] != "pypi"
+        or package.get("registryBaseUrl") != "https://pypi.org"
         or package["version"] != version
         or package["transport"]["type"] != "stdio"
     ):
@@ -302,7 +338,7 @@ def main() -> None:
         )
         return
     publishing = arguments.command == "pypi"
-    paths = verify_candidate(
+    paths, sdists, digests = verify_candidate(
         arguments.candidate,
         arguments.version,
         arguments.revision,
@@ -314,7 +350,8 @@ def main() -> None:
             arguments.version,
             arguments.stage,
             arguments.requirements,
-            sdists=sdist_paths(arguments.candidate, arguments.version, required=True),
+            sdists=sdists,
+            digests=digests,
         )
     else:
         print(f"Verified distribution digests at {arguments.revision}")

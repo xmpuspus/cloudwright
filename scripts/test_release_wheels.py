@@ -35,6 +35,9 @@ class ReleaseWheelsTest(unittest.TestCase):
             (sdists / f"{identifier}.tar.gz").write_text(name, encoding="utf-8")
         self.paths = release_wheels.wheel_paths(self.candidate, VERSION)
         self.sdists = release_wheels.sdist_paths(self.candidate, VERSION, required=True)
+        self.digests = {
+            path.name: release_wheels.sha256(path) for path in (*self.paths.values(), *self.sdists.values())
+        }
 
     def pypi_record(self, name: str, *, wheel: bool = True, sdist: bool = True) -> dict:
         files = []
@@ -58,7 +61,9 @@ class ReleaseWheelsTest(unittest.TestCase):
     def test_changed_bytes_or_revision_reject_the_artifact(self) -> None:
         manifest = release_wheels.candidate_manifest(self.paths, VERSION, REVISION, sdists=self.sdists)
         (self.candidate / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-        self.assertEqual(release_wheels.verify_candidate(self.candidate, VERSION, REVISION), self.paths)
+        self.assertEqual(
+            release_wheels.verify_candidate(self.candidate, VERSION, REVISION), (self.paths, self.sdists, self.digests)
+        )
         with self.assertRaisesRegex(ValueError, "differ from the tested manifest"):
             release_wheels.verify_candidate(self.candidate, VERSION, "2" * 40)
         self.paths["cloudwright-ai-web"].write_bytes(b"changed")
@@ -79,6 +84,12 @@ class ReleaseWheelsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exactly the four Cloudwright source distributions"):
             release_wheels.sdist_paths(self.candidate, VERSION, required=True)
 
+    def test_missing_sdist_directory_rejects_the_release_artifact(self) -> None:
+        empty = self.candidate / "empty"
+        empty.mkdir()
+        with self.assertRaisesRegex(ValueError, "exactly the four Cloudwright source distributions"):
+            release_wheels.sdist_paths(empty, VERSION, required=True)
+
     def test_stale_frontend_rejects_the_web_wheel(self) -> None:
         name = "cloudwright-ai-web"
         path = self.paths[name]
@@ -91,11 +102,16 @@ class ReleaseWheelsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "static assets differ"):
             release_wheels.inspect_archive(name, VERSION, path, {"index.html": b"new"})
 
-    def write_sdist(self, name: str, extra: str | None = None) -> Path:
+    def write_sdist(self, name: str, extra: str | None = None, *, build_config: bytes | None = None) -> Path:
         path = self.sdists[name]
         root = path.name.removesuffix(".tar.gz")
         metadata = f"Name: {name}\nVersion: {VERSION}\n\nDescription\n".encode()
-        files = dict.fromkeys((*release_wheels.PACKAGES[name], "pyproject.toml"), b"contents")
+        files = dict.fromkeys(release_wheels.PACKAGES[name], b"contents")
+        files["pyproject.toml"] = (
+            b'[build-system]\nbuild-backend = "hatchling.build"\nrequires = ["hatchling"]\n'
+            if build_config is None
+            else build_config
+        )
         files["PKG-INFO"] = metadata
         if extra:
             files[extra] = b"generated"
@@ -113,6 +129,13 @@ class ReleaseWheelsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "static assets differ"):
             release_wheels.inspect_sdist(name, VERSION, path, {"index.html": b"new"})
 
+    def test_source_distribution_rejects_invalid_build_configuration(self) -> None:
+        name = "cloudwright-ai-web"
+        for config in (b"[invalid", b"[build-system]\nrequires = 42\n"):
+            with self.subTest(config=config), self.assertRaisesRegex(ValueError, "pyproject.toml"):
+                path = self.write_sdist(name, build_config=config)
+                release_wheels.inspect_sdist(name, VERSION, path, {"index.html": b"contents"})
+
     def test_web_source_distribution_excludes_generated_frontend_files(self) -> None:
         name = "cloudwright-ai-web"
         for entry in ("frontend/node_modules/react/package.json", "frontend/dist/index.html"):
@@ -127,7 +150,7 @@ class ReleaseWheelsTest(unittest.TestCase):
         web = self.pypi_record("cloudwright-ai-web")
         mcp = self.pypi_record("cloudwright-ai-mcp", wheel=False)
         with patch.object(release_wheels, "fetch_record", side_effect=[core, None, web, mcp]):
-            release_wheels.reconcile_pypi(self.paths, VERSION, pending, None, sdists=self.sdists)
+            release_wheels.reconcile_pypi(self.paths, VERSION, pending, None, sdists=self.sdists, digests=self.digests)
         files = [
             self.sdists["cloudwright-ai"],
             self.paths["cloudwright-ai-cli"],
@@ -146,7 +169,9 @@ class ReleaseWheelsTest(unittest.TestCase):
             with self.subTest(field=key), patch.object(release_wheels, "fetch_record", side_effect=[None, cli]):
                 cli["urls"][0][key] = invalid
                 with self.assertRaisesRegex(ValueError, "does not match the tested wheel"):
-                    release_wheels.reconcile_pypi(self.paths, VERSION, pending, None, sdists=self.sdists)
+                    release_wheels.reconcile_pypi(
+                        self.paths, VERSION, pending, None, sdists=self.sdists, digests=self.digests
+                    )
                 self.assertFalse(pending.exists())
                 cli = self.pypi_record("cloudwright-ai-cli")
 
@@ -156,13 +181,27 @@ class ReleaseWheelsTest(unittest.TestCase):
         cli["urls"][1]["digests"]["sha256"] = "no-match"
         with patch.object(release_wheels, "fetch_record", side_effect=[None, cli]):
             with self.assertRaisesRegex(ValueError, "does not match the tested source distribution"):
-                release_wheels.reconcile_pypi(self.paths, VERSION, pending, None, sdists=self.sdists)
+                release_wheels.reconcile_pypi(
+                    self.paths, VERSION, pending, None, sdists=self.sdists, digests=self.digests
+                )
+        self.assertFalse(pending.exists())
+
+    def test_changed_candidate_leaves_no_staged_distributions(self) -> None:
+        pending = self.candidate / "pending"
+        self.sdists["cloudwright-ai-web"].write_bytes(b"changed source archive")
+        with (
+            patch.object(release_wheels, "fetch_record", return_value=None),
+            self.assertRaisesRegex(ValueError, "differs from the tested manifest after staging"),
+        ):
+            release_wheels.reconcile_pypi(self.paths, VERSION, pending, None, sdists=self.sdists, digests=self.digests)
         self.assertFalse(pending.exists())
 
     def test_public_install_requirements_pin_four_verified_hashes(self) -> None:
         requirements = self.candidate / "public-wheels.txt"
         with patch.object(release_wheels, "fetch_record", side_effect=[self.pypi_record(name) for name in self.paths]):
-            release_wheels.reconcile_pypi(self.paths, VERSION, None, requirements, sdists=self.sdists)
+            release_wheels.reconcile_pypi(
+                self.paths, VERSION, None, requirements, sdists=self.sdists, digests=self.digests
+            )
         self.assertEqual(
             requirements.read_text(encoding="utf-8").splitlines(),
             [f"{name}=={VERSION} --hash=sha256:{release_wheels.sha256(path)}" for name, path in self.paths.items()],
@@ -177,6 +216,14 @@ class ReleaseWheelsTest(unittest.TestCase):
         ):
             self.assertEqual(release_wheels.fetch_record(url, wait_for_version=True), {"record": True})
         self.assertEqual(fetch.call_count, 2)
+
+    def test_non_object_response_is_not_an_absent_version(self) -> None:
+        url = "https://pypi.org/pypi/cloudwright-ai/1.11.0/json"
+        with (
+            patch.object(release_wheels, "urlopen", return_value=io.BytesIO(b"null")),
+            self.assertRaisesRegex(ValueError, "Expected an object"),
+        ):
+            release_wheels.fetch_record(url, wait_for_version=False)
 
     def test_public_readback_waits_at_least_two_minutes_for_a_partial_record(self) -> None:
         name = "cloudwright-ai"
@@ -201,6 +248,7 @@ class ReleaseWheelsTest(unittest.TestCase):
                 {
                     "identifier": "cloudwright-ai-mcp",
                     "registryType": "pypi",
+                    "registryBaseUrl": "https://pypi.org",
                     "version": VERSION,
                     "transport": {"type": "stdio"},
                 }
@@ -220,6 +268,14 @@ class ReleaseWheelsTest(unittest.TestCase):
             server["packages"][0]["transport"]["type"] = "streamable-http"
             with self.assertRaisesRegex(ValueError, "does not match"):
                 release_wheels.reconcile_registry(VERSION, metadata, None)
+        package = server["packages"][0]
+        bad_package = {**package, "transport": {"type": "stdio"}, "registryBaseUrl": "https://example.org"}
+        with patch.object(release_wheels, "fetch_record", return_value=None) as fetch:
+            for packages, message in (([], "must describe one"), ([bad_package], "does not describe")):
+                metadata.write_text(json.dumps({**server, "packages": packages}), encoding="utf-8")
+                with self.subTest(packages=packages), self.assertRaisesRegex(ValueError, message):
+                    release_wheels.reconcile_registry(VERSION, metadata, check)
+            fetch.assert_not_called()
 
 
 if __name__ == "__main__":

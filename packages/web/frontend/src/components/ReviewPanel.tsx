@@ -135,6 +135,9 @@ function fieldValue(value: unknown) {
 
 function ChangeSummary({ report }: { report: ChangeReview }) {
   const { base, head, delta_monthly, delta_basis } = report.cost;
+  const controlsChecked = report.checks.some(({ name, status }) => name === "compliance" && status === "passed");
+  const blockingControls = report.findings.filter(({ after }) => after?.source === "validator" &&
+    (after.severity === "critical" || after.severity === "high")).length;
   const basePrices = new Map(base?.breakdown?.map((line) => [line.component_id, line.monthly]));
   const headPrices = new Map(head?.breakdown?.map((line) => [line.component_id, line.monthly]));
   const changedCosts = [...new Set([...basePrices.keys(), ...headPrices.keys()])].filter(
@@ -146,8 +149,10 @@ function ChangeSummary({ report }: { report: ChangeReview }) {
         <div><dt>Base / month</dt><dd>{money(base?.monthly_total)}</dd></div>
         <div><dt>Current / month</dt><dd>{money(head?.monthly_total)}</dd></div>
         <div><dt>{delta_basis === "priced-subtotal" ? "Priced subtotal change / month" : "Change / month"}</dt><dd>{money(delta_monthly)}</dd></div>
-        <div><dt>Policy verdict</dt><dd>{report.decision}</dd></div>
+        {report.decision === "advisory" ? <div><dt>Review mode</dt><dd>Advisory</dd></div>
+          : <div><dt>Policy verdict</dt><dd>{report.decision}</dd></div>}
         <div><dt>Introduced blockers</dt><dd>{report.introduced_blockers ?? "Unknown"}</dd></div>
+        <div><dt>Current blocking control findings</dt><dd>{controlsChecked ? blockingControls : "Unknown"}</dd></div>
       </dl>
       <dl className="review-checks">
         <div><dt>Pricing tier for both revisions</dt><dd>{report.pricing_inputs.pricing_tier.replaceAll("_", " ")}</dd></div>
@@ -160,8 +165,8 @@ function ChangeSummary({ report }: { report: ChangeReview }) {
       <dl className="review-checks">
         {report.checks.map(({ name, status, reason }) => (
           <div key={name}>
-            <dt>{name.replaceAll("_", " ")}</dt>
-            <dd>{status}{reason && " · " + reason}</dd>
+            <dt>{name === "compliance" ? "Compliance validators" : name.replaceAll("_", " ")}</dt>
+            <dd>{name === "compliance" && status === "passed" ? "Completed" : status}{reason && " · " + reason}</dd>
           </div>
         ))}
       </dl>
@@ -242,7 +247,8 @@ export default function ReviewPanel({
     return true;
   });
   const reportLevel = inspection && !inspection.component;
-  const reviewTarget = baseline ? pairedHead : spec;
+  const latestReviewTarget = useRef(baseline ? pairedHead : spec);
+  latestReviewTarget.current = baseline ? pairedHead : spec;
 
   useEffect(() => {
     if (!baseline) setFilter((value) => value === "introduced" || value === "resolved" ? "all" : value);
@@ -255,6 +261,7 @@ export default function ReviewPanel({
     setError(null);
     const timeout = window.setTimeout(async () => {
       const pair = baseline !== null;
+      const reviewTarget = latestReviewTarget.current;
       try {
         const response = await fetch(apiBase + "/review" + (pair ? "/change" : ""), {
           method: "POST",
@@ -275,7 +282,10 @@ export default function ReviewPanel({
         const report: ReviewResult = pair ? { kind: "change", value: data.review } : { kind: "single", value: data };
         if (!controller.signal.aborted) setResult({ revision, baseline, framework, wellArchitected, report });
       } catch (error) {
-        if (!controller.signal.aborted) setError(error instanceof Error ? error.message : "Review failed");
+        if (!controller.signal.aborted) {
+          setResult(null);
+          setError(error instanceof Error ? error.message : "Review failed");
+        }
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -284,7 +294,7 @@ export default function ReviewPanel({
       window.clearTimeout(timeout);
       controller.abort();
     };
-  }, [apiBase, baseline, disabled, framework, requestCount, reviewTarget, revision, wellArchitected]);
+  }, [apiBase, baseline, disabled, framework, requestCount, revision, wellArchitected]);
 
   useEffect(() => {
     if (!reportLevel) return;
@@ -322,7 +332,8 @@ export default function ReviewPanel({
     onInspect({
       id: row.id,
       alternatives,
-      component: component && components?.some(({ id }) => id === component) ? component : null,
+      component: row.disposition !== "resolved" && component && components?.some(({ id }) => id === component)
+        ? component : null,
       finding: row.finding,
       scrollTop: rowButtons.current.get(row.id)?.closest("#panel-review")?.scrollTop ?? 0,
     });
@@ -333,7 +344,7 @@ export default function ReviewPanel({
       <h2 className="panel__title">{baseline ? "Change review" : "Architecture review"}</h2>
       {baseline ? (
         <label className="review-options">
-          Policy
+          Compliance framework
           <select value={framework} className="field" onChange={(event) => {
             onClearInspection();
             setFramework(event.target.value);

@@ -256,6 +256,49 @@ def test_architecture_download_uses_a_utf8_filename_parameter(client):
     assert ArchSpec.from_yaml(response.text).name == "東京"
 
 
+def test_architecture_download_reopens_alternative_configuration(client):
+    spec = client.get("/api/spec/example").json()["spec"]
+    authored = {"placeholder": None, "empty_list": [], "empty_map": {}, "empty_text": ""}
+    spec["alternatives"] = [
+        {
+            "provider": "gcp",
+            "spec": {
+                "name": "Alternative",
+                "provider": "gcp",
+                "components": [
+                    {"id": "web", "service": "compute_engine", "provider": "gcp", "label": "Web", "config": authored}
+                ],
+            },
+        }
+    ]
+    download = client.post("/api/download", json={"spec": spec, "format": "yaml"})
+    assert download.status_code == 200
+    opened = client.post("/api/spec/open", json={"document": download.text, "format": "yaml"})
+    assert opened.status_code == 200
+    assert opened.json()["spec"]["alternatives"][0]["spec"]["components"][0]["config"] == authored
+
+
+def test_architecture_download_rejects_yaml_above_the_import_byte_limit(client):
+    limit = 256 * 1024
+    spec = {"name": "Large design", "metadata": {"items": ["é" * 129] * 1000}}
+    compact = json.dumps(spec, ensure_ascii=False, separators=(",", ":"))
+    assert len(compact.encode("utf-8")) <= limit
+    opened = client.post("/api/spec/open", json={"document": compact, "format": "json"})
+    assert opened.status_code == 200
+
+    yaml = ArchSpec.model_validate(spec).to_yaml()
+    assert len(yaml) < limit < len(yaml.encode("utf-8"))
+    reopen = client.post("/api/spec/open", json={"document": yaml, "format": "yaml"})
+    assert reopen.status_code == 413
+    download = client.post("/api/download", json={"spec": opened.json()["spec"], "format": "yaml"})
+    assert download.status_code == 413
+    assert (
+        download.json()["detail"]
+        == "YAML downloads must be at most 256 KiB. Reduce the architecture size and try again."
+    )
+    assert "Content-Disposition" not in download.headers
+
+
 @pytest.mark.parametrize(
     "document",
     [

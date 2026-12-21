@@ -67,8 +67,8 @@ function parseScalar(value: string): unknown {
       return value;
     }
   }
-  if (trimmed !== "" && Number.isFinite(Number(trimmed))) return Number(trimmed);
-  return value;
+  const number = Number(trimmed);
+  return trimmed && !Number.isNaN(number) ? number : value;
 }
 
 function parseKeyValue(text: string): Record<string, unknown> {

@@ -19,7 +19,18 @@ def test_plan_route_refuses_module_declarations_before_export(monkeypatch, run_p
         "provider": "aws",
         "region": "us-east-1",
         "components": [{"id": "store", "service": "s3", "provider": "aws", "label": "Store", "tier": 4}],
-        "metadata": {"modules": {"instances": {"fixture": {}}}},
+        "metadata": {
+            "modules": {
+                "instances": {
+                    "fixture": {
+                        "approved": True,
+                        "component_ids": ["store"],
+                        "expected_component_count": 1,
+                        "terraform": {"source": "./local-module"},
+                    }
+                }
+            }
+        },
     }
     response = TestClient(app).post("/api/plan", json={"spec": spec, "target": "tf", "run_plan": run_plan})
     assert response.status_code == 400
@@ -46,6 +57,7 @@ def test_plan_route_keeps_failed_preview_separate(monkeypatch, run_plan):
         "provider": "aws",
         "region": "us-east-1",
         "components": [{"id": "store", "service": "s3", "provider": "aws", "label": "Store", "tier": 4}],
+        "metadata": {"modules": {"instances": {"unused": {"partial": True}}}},
     }
     response = TestClient(app).post("/api/plan", json={"spec": spec, "run_plan": run_plan})
     assert response.status_code == 200

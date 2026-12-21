@@ -431,6 +431,81 @@ class TestTerraformPlanParsing:
             r = plan_terraform(_spec())
         assert r.summary == {"add": 0, "change": 0, "destroy": 0}
 
+    @pytest.mark.parametrize("retain_bucket", [False, True])
+    def test_terraform_preview_blocks_when_render_omits_a_catalog_component(self, retain_bucket):
+        spec = _spec()
+        app = Component(id="app", service="container_apps", provider="azure", label="Container app")
+        spec.components = [app, spec.components[1]] if retain_bucket else [app]
+        assert "# Unsupported Azure service" in render(spec)
+        with (
+            mock.patch("cloudwright.planner._terraform_binary", return_value=("/usr/bin/terraform", "terraform")),
+            mock.patch(
+                "cloudwright.planner._run",
+                side_effect=self._fake_run(plan_out="No changes. Your infrastructure matches the configuration."),
+            ) as runner,
+        ):
+            result = plan_terraform(spec)
+
+        assert [call.args[0][1] for call in runner.call_args_list] == ["init", "validate"]
+        assert result.initialization.status == result.validation.status == "passed"
+        assert result.preview.status == "blocked" and result.preview.reason == "unsupported_components"
+        assert not result.ok and result.validated and not result.plan_ran
+        assert result.summary is None
+
+    @pytest.mark.parametrize(
+        ("case", "expected"),
+        [("empty", "passed"), ("zero", "passed"), ("approved", "passed"), ("partial", "blocked")],
+    )
+    def test_terraform_preview_uses_emitted_resources_and_approved_modules_for_coverage(self, case, expected):
+        spec = _spec()
+        spec.components = []
+        if case == "zero":
+            spec.components.append(
+                Component(id="app", service="ecs", provider="aws", label="App", config={"desired_count": 0})
+            )
+            assert "desired_count   = 0" in render(spec)
+        elif case in ("approved", "partial"):
+            spec.components.append(Component(id="app", service="container_apps", provider="azure", label="App"))
+            spec.metadata["modules"] = {
+                "instances": {"app": _module_instance(component_ids=["app"], partial=case == "partial")}
+            }
+            assert ('module "app"' in render(spec)) == (case == "approved")
+        with (
+            mock.patch("cloudwright.planner._terraform_binary", return_value=("/usr/bin/terraform", "terraform")),
+            mock.patch(
+                "cloudwright.planner._run",
+                side_effect=self._fake_run(plan_out="No changes. Your infrastructure matches the configuration."),
+            ) as runner,
+        ):
+            result = plan_terraform(spec)
+
+        assert result.preview.status == expected
+        if expected == "passed":
+            assert result.ok and result.summary == {"add": 0, "change": 0, "destroy": 0}
+            assert [call.args[0][1] for call in runner.call_args_list] == ["init", "validate", "plan"]
+        else:
+            assert result.preview.reason == "unsupported_components"
+            assert [call.args[0][1] for call in runner.call_args_list] == ["init", "validate"]
+
+    @pytest.mark.parametrize(
+        ("run_plan", "validation_rc", "validation_status", "preview_reason", "ok"),
+        [(False, 0, "passed", "validate_only", True), (True, 1, "failed", "validation_failed", False)],
+    )
+    def test_terraform_incomplete_export_keeps_validation_outcome(
+        self, run_plan, validation_rc, validation_status, preview_reason, ok
+    ):
+        spec = _spec()
+        spec.components.append(Component(id="app", service="container_apps", provider="azure", label="App"))
+        with (
+            mock.patch("cloudwright.planner._terraform_binary", return_value=("/usr/bin/terraform", "terraform")),
+            mock.patch("cloudwright.planner._run", side_effect=self._fake_run(val_rc=validation_rc)) as runner,
+        ):
+            result = plan_terraform(spec, run_plan=run_plan)
+
+        assert [call.args[0][1] for call in runner.call_args_list] == ["init", "validate"]
+        assert result.validation.status == validation_status and result.preview.reason == preview_reason
+        assert result.ok == ok
+
     def test_detailed_exit_code_two_is_a_completed_nonempty_plan(self):
         with (
             mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),

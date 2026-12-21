@@ -32,3 +32,11 @@ export function apiKeyRequest(endpoint: string, key: string): RequestInit {
   if (!key || !isSameOriginApi(endpoint)) return {};
   return { headers: { "X-API-Key": key }, redirect: "error" };
 }
+
+export function fetchWithApiKey(endpoint: string, request: RequestInit = {}): Promise<Response> {
+  const authentication = apiKeyRequest(endpoint, savedApiKey());
+  const headers = new Headers(request.headers);
+  headers.delete("X-API-Key");
+  new Headers(authentication.headers).forEach((value, name) => headers.set(name, value));
+  return fetch(endpoint, { ...request, ...authentication, headers });
+}

@@ -1,6 +1,7 @@
 import React, { useState, useCallback, useRef, useMemo, useEffect } from "react";
 import { parseApiError } from "../lib/apiError";
 import Icon from "./Icon";
+import { fetchWithApiKey } from "../lib/sessionApiKey";
 
 interface Component {
   id: string;
@@ -89,7 +90,7 @@ export default function SpecPanel({ spec, apiBase }: SpecPanelProps) {
     if (tab !== "yaml") return;
     const controller = new AbortController();
     setCopied(false);
-    fetch(`${apiBase}/download`, {
+    fetchWithApiKey(`${apiBase}/download`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ spec, format: "yaml" }),

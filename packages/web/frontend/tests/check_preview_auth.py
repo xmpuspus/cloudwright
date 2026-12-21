@@ -27,8 +27,6 @@ def open_panel(
 ):
     page = browser.new_page(viewport={"width": 1280, "height": 900})
     page.set_default_timeout(8_000)
-    if protected_design:
-        page.add_init_script(f'sessionStorage.setItem("cloudwright-api-key", {json.dumps(key)});')
     if storage_fails:
         page.add_init_script("""
             sessionStorage.setItem("cloudwright-api-key", "");
@@ -59,7 +57,14 @@ def open_panel(
         """)
     requests = []
     other_requests = []
-    state = {"redirect": False, "old_result": False, "counts": [], "design_requests": [], "analysis_requests": []}
+    state = {
+        "redirect": False,
+        "old_result": False,
+        "counts": [],
+        "design_requests": [],
+        "analysis_requests": [],
+        "protect_panels": False,
+    }
 
     def reply(route):
         request = route.request
@@ -87,12 +92,21 @@ def open_panel(
                 return route.fulfill(content_type="text/event-stream", body=f"data: {json.dumps(event)}\n\n")
             return route.fulfill(json=event)
         if path in ("/api/cost", "/api/validate"):
-            if protected_design:
+            validate_panel = (
+                state["protect_panels"] and path == "/api/validate" and request.post_data_json["compliance"] == ["soc2"]
+            )
+            if protected_design or validate_panel:
                 accepted = request.header_value("x-api-key") == key
                 state["analysis_requests"].append((path, accepted))
                 if not accepted:
                     return route.fulfill(status=401, json={"detail": "Invalid or missing API key"})
             return route.fulfill(json={"estimate": None} if path == "/api/cost" else {"results": []})
+        if path == "/api/download" and state["protect_panels"]:
+            accepted = request.header_value("x-api-key") == key
+            state["analysis_requests"].append((path, accepted))
+            if not accepted:
+                return route.fulfill(status=401, json={"detail": "Invalid or missing API key"})
+            return route.fulfill(content_type="text/yaml", body="name: Plan fixture\n")
         if path == "/api/plan":
             data = request.post_data_json
             state["counts"].append(data["spec"]["components"][0]["config"]["count"])
@@ -119,6 +133,12 @@ def open_panel(
         prompt = page.get_by_label("Describe your architecture")
         prompt.fill("Show a local plan fixture")
         prompt.press("Enter")
+        field = page.get_by_label("Server API key")
+        field.wait_for()
+        assert state["design_requests"] == [("/api/design/stream", False)]
+        assert field.evaluate("(element) => element === document.activeElement && element.type === 'password'")
+        field.fill(key)
+        page.get_by_role("button", name="Retry design", exact=True).click()
         page.get_by_text("Designed", exact=False).wait_for()
     else:
         page.get_by_role("button", name="Open example", exact=True).click()
@@ -152,7 +172,7 @@ def check_protected_design(browser, key, *, fallback):
     prompt.fill("Add a local backup")
     prompt.press("Enter")
     page.get_by_text("Modified", exact=False).wait_for()
-    expected = [("/api/design/stream", True)]
+    expected = [("/api/design/stream", False), ("/api/design/stream", True)]
     if fallback:
         expected.append(("/api/design", True))
     expected.append(("/api/modify/stream", True))
@@ -190,6 +210,22 @@ def check_stale_revision(browser, fixture_key):
     page.get_by_text("Preview passed", exact=True).wait_for()
     assert state["counts"] == [2, 2, 2, 3]
     assert requests[-1] == ("terraform", True, True)
+    page.close()
+
+
+def check_protected_tabs(browser, fixture_key):
+    page, _, _, state = open_panel(browser, fixture_key)
+    retry_stage(page, fixture_key, "Validate configuration", "Retry validation", "Preview skipped")
+    state["protect_panels"] = True
+    page.get_by_role("tab", name="validate", exact=True).click()
+    with page.expect_response("**/api/validate") as validation:
+        page.get_by_role("button", name="SOC 2", exact=True).click()
+    assert validation.value.ok
+    page.get_by_role("tab", name="spec", exact=True).click()
+    with page.expect_response("**/api/download") as download:
+        page.get_by_role("tab", name="YAML Source", exact=True).click()
+    assert download.value.ok
+    assert state["analysis_requests"] == [("/api/validate", True), ("/api/download", True)], state["analysis_requests"]
     page.close()
 
 
@@ -237,6 +273,7 @@ def main():
         assert requests == [("terraform", False, True), ("terraform", True, True)]
         check_protected_design(browser, fixture_key, fallback=False)
         check_protected_design(browser, fixture_key, fallback=True)
+        check_protected_tabs(browser, fixture_key)
         check_stale_revision(browser, fixture_key)
         browser.close()
     print(

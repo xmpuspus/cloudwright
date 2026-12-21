@@ -539,6 +539,7 @@ def plan_terraform(
 ) -> PlanResult:
     """Initialize and validate exported Terraform, then optionally request a plan."""
     from cloudwright.exporter import export_spec
+    from cloudwright.exporter.terraform import supports_all_components
 
     tf, tool = _terraform_binary()
     if not tf:
@@ -573,6 +574,7 @@ def plan_terraform(
     with workspace as tmp:
         try:
             export_spec(spec, "terraform", output_dir=tmp)
+            has_full_coverage = not run_plan or supports_all_components(spec)
         except OSError:
             return _workspace_failure(tool, run_plan=run_plan)
         except Exception as exc:
@@ -630,6 +632,15 @@ def plan_terraform(
                 run_plan=run_plan,
                 initialization=initialization,
                 output=output,
+            )
+
+        if not has_full_coverage:
+            return _result(
+                tool,
+                validation,
+                PlanStep("blocked", "Terraform preview cannot include all components.", "unsupported_components"),
+                run_plan=run_plan,
+                initialization=initialization,
             )
 
         preview, output = _run_step(

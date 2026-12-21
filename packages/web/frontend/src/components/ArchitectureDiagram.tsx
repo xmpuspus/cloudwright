@@ -20,6 +20,7 @@ import NodeSidePanel from "./NodeSidePanel";
 import CatalogDrawer, { type StandardsCheck, type StandardsResult } from "./CatalogDrawer";
 import ConfirmDialog from "./ConfirmDialog";
 import { parseApiError } from "../lib/apiError";
+import { fetchWithApiKey } from "../lib/sessionApiKey";
 import { useToast } from "../lib/toast";
 
 interface Component {
@@ -651,7 +652,7 @@ function ArchitectureDiagram({
 
   const handleExport = useCallback(async (format: "svg" | "png") => {
     try {
-      const res = await fetch(`${API_BASE}/export`, {
+      const res = await fetchWithApiKey(`${API_BASE}/export`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ spec, format }),
@@ -854,7 +855,7 @@ function ArchitectureDiagram({
     }
     moduleRequestRevision.current = revision;
     try {
-      const response = await fetch(`${API_BASE}/modules/${encodeURIComponent(moduleId)}`);
+      const response = await fetchWithApiKey(`${API_BASE}/modules/${encodeURIComponent(moduleId)}`);
       if (!response.ok) {
         const error = await parseApiError(response);
         if (isRevisionCurrent(revision)) notify(error);
@@ -933,7 +934,7 @@ function ArchitectureDiagram({
     setStandardsReport({ revision, check: { status: "pending" } });
     const isCurrent = () => !controller.signal.aborted && isRevisionCurrent(revision);
     try {
-      const response = await fetch(`${API_BASE}/canvas/validate`, {
+      const response = await fetchWithApiKey(`${API_BASE}/canvas/validate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ spec }),

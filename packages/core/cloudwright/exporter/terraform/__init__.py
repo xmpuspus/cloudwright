@@ -81,6 +81,16 @@ def has_module_blocks(spec: "ArchSpec") -> bool:
     return next(_terraform_module_instances(spec), None) is not None
 
 
+def supports_all_components(spec: "ArchSpec") -> bool:
+    """Check that each component emits a managed resource or belongs to an emitted module."""
+    module_ids = {component_id for _, _, ids in _terraform_module_instances(spec) for component_id in ids}
+    replicas = ReplicaNames(spec)
+    return all(
+        component.id in module_ids or _render_resource(component, spec, replicas).startswith('resource "')
+        for component in spec.components
+    )
+
+
 def _module_blocks(spec: "ArchSpec") -> tuple[list[str], set[str]]:
     rendered: list[str] = []
     module_component_ids: set[str] = set()

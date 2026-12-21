@@ -53,8 +53,13 @@ def _design(page, base: str) -> None:
 
 
 def capture_preview(page: Page) -> None:
-    page.get_by_role("button", name="Run preview", exact=True).click()
-    page.get_by_text(PREVIEW_OUTCOME).wait_for(timeout=PREVIEW_TIMEOUT_MS)
+    panel = page.locator("#panel-plan")
+    panel.get_by_role("button", name="Run preview", exact=True).click()
+    panel.locator("dl[aria-live='polite'], .callout.callout--danger").wait_for(timeout=PREVIEW_TIMEOUT_MS)
+    error = panel.locator(".callout.callout--danger")
+    if error.is_visible():
+        raise RuntimeError(f"Plan API error during preview: {error.inner_text()}")
+    panel.get_by_text(PREVIEW_OUTCOME).wait_for(timeout=5_000)
 
 
 def capture(base: str, out: Path, themes: list[str], viewports: list[str]) -> int:

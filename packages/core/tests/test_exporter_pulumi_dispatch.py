@@ -200,6 +200,27 @@ def test_aws_pulumi_only_requires_db_password_for_rds(target, secret_call):
     assert secret_call not in bucket_output
 
 
+@pytest.mark.parametrize(
+    ("target", "secret_call"),
+    [("pulumi-python", 'require_secret("dbPassword")'), ("pulumi-ts", 'requireSecret("dbPassword")')],
+)
+@pytest.mark.parametrize(
+    ("service", "uses_password"), [("blob_storage", False), ("virtual_machines", True), ("azure_sql", True)]
+)
+def test_azure_pulumi_needs_db_password_only_for_resources_that_use_it(target, secret_call, service, uses_password):
+    spec = ArchSpec(
+        name="Azure fixture",
+        provider="azure",
+        region="eastus",
+        components=[Component(id="fixture", provider="azure", service=service, label="Fixture")],
+    )
+
+    output = export_spec(spec, target)
+
+    assert output.count(secret_call) == int(uses_password)
+    assert "Unsupported Azure service" not in output
+
+
 def test_pulumi_ts_typescript_alias_works():
     spec = _demo_spec()
     out = export_spec(spec, "pulumi-typescript")

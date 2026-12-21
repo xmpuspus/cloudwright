@@ -20,6 +20,7 @@ test-trusted-comment:
 	$(PYTEST) .github/actions/cloudwright-pr-comment/tests/test_trusted_publisher.py .github/actions/cloudwright-pr-comment/tests/test_render_comment.py $(PYTEST_ARGS)
 
 test-preview:
+	@command -v terraform >/dev/null 2>&1 || { printf '%s\n' 'test-preview needs Terraform on PATH for the provider-free integration tests.' >&2; exit 1; }
 	$(PREVIEW_TEST) packages/core/tests/test_planner.py packages/core/tests/test_remediation.py packages/core/tests/test_exporter_pulumi_dispatch.py -k 'not test_real_validate_passes_on_exported_spec and not test_cold_and_mirrored_initialization'
 	$(PREVIEW_TEST) packages/cli/tests/test_plan_cmd.py packages/cli/tests/test_drift_cmd.py
 	$(PREVIEW_TEST) packages/web/tests/test_plan_api.py

@@ -241,6 +241,19 @@ class TestCostEfficiency:
         # base 60 - 20 budget penalty - 10 dominance penalty = 30
         assert dim.score < 60
 
+    def test_a_positive_cost_exceeds_an_explicit_zero_budget(self):
+        from cloudwright.scorer import Scorer
+
+        spec = _minimal_spec()
+        spec.constraints = Constraints(budget_monthly=0)
+        spec.cost_estimate = CostEstimate(
+            monthly_total=12, breakdown=[ComponentCost(component_id="web", service="ec2", monthly=12)]
+        )
+
+        dimension = Scorer()._score_cost_efficiency(spec)
+
+        assert "Over budget by $12.00" in dimension.recommendations
+
 
 class TestDimensionDetails:
     def test_reliability_multi_az_detected(self):

@@ -67,6 +67,16 @@ def test_design_uses_a_shipped_template_before_resolving_a_provider(client, monk
     provider.assert_not_called()
 
 
+def test_design_stream_reports_an_architect_setup_error_in_the_event_stream(client):
+    with patch("cloudwright_web.singletons.get_architect", side_effect=RuntimeError("No LLM provider configured")):
+        response = client.post("/api/design/stream", json={"description": "Design a standalone batch application"})
+
+    assert response.status_code == 200
+    events = _events(response)
+    assert list(events) == ["generating", "error"]
+    assert events["error"]["code"] == "missing_api_key"
+
+
 def test_design_stream_reports_a_missing_provider_for_nontemplate_requests(client, monkeypatch):
     from cloudwright_web import singletons
 

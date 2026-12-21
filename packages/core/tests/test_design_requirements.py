@@ -93,6 +93,7 @@ def test_shipped_aws_template_runs_offline_and_reports_its_own_budget_overrun():
         (f"Migrate this {TEMPLATE_DESCRIPTION} to GCP", MIGRATION_SYSTEM),
         (f"Plan a migration of this {TEMPLATE_DESCRIPTION} to GCP", MIGRATION_SYSTEM),
         ("Migrate our existing infrastructure to GCP", MIGRATION_SYSTEM),
+        ("We are migrating the payment service", MIGRATION_SYSTEM),
         ("Plan a migration from our current setup to Azure", MIGRATION_SYSTEM),
         ("I need to compare an RDS instance versus Aurora", COMPARISON_SYSTEM),
         ("I need to import our VPC definition", IMPORT_SYSTEM),

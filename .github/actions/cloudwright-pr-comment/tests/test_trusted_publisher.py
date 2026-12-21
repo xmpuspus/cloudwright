@@ -330,6 +330,19 @@ def test_a_first_architecture_can_show_a_head_estimate_without_a_base(base):
     assert "### Monthly estimates\n\nunknown → USD 120.00 (change unknown)" in body
 
 
+@pytest.mark.parametrize("status", ["missing", "failed"])
+def test_no_change_from_an_unavailable_price(status):
+    review = REPORT["review"]
+    cost = {**review["cost"], "base": {"status": status}, "delta_monthly": None, "delta_basis": None}
+    report = {**REPORT, "review": {**review, "cost": cost}}
+    body = publisher.render(report, REPO, RUN, PAIR)
+    assert "unknown → USD 715.75 (change unknown)" in body
+
+    cost["base"]["monthly_total"] = 575.59
+    with pytest.raises(publisher.PublishError, match="Unavailable pricing cannot include amounts"):
+        publisher.render(report, REPO, RUN, PAIR)
+
+
 def test_mixed_coverage_headline_uses_each_sides_explicit_subtotal():
     review = REPORT["review"]
     cost = {
@@ -357,19 +370,26 @@ def test_legacy_delta_with_unequal_coverage_still_checks_arithmetic():
         publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
 
 
-def test_explicit_monthly_total_change_uses_complete_estimates():
+@pytest.mark.parametrize("status", [None, "estimated", "saved"])
+def test_explicit_monthly_total_change_uses_complete_estimates(status):
     review = REPORT["review"]
     coverage = {"priced_rows": 4, "reported_rows": 4, "unpriced_count": 0, "omitted_transfers": 0}
     cost = {
         **review["cost"],
-        "base": {**review["cost"]["base"], **coverage},
-        "head": {**review["cost"]["head"], **coverage},
         "delta_basis": "monthly-total",
     }
+    for side in ("base", "head"):
+        amount = review["cost"][side]["monthly_total"]
+        cost[side] = dict(coverage, monthly_total=amount, priced_subtotal=amount)
+        if status is not None:
+            cost[side]["status"] = status
     body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
 
     assert "### Monthly estimates" in body
     assert "USD 575.59 → USD 715.75 (change USD +140.16)" in body
+    cost["delta_monthly"] = 140.15
+    with pytest.raises(publisher.PublishError, match="change does not match"):
+        publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
 
 
 def test_explicit_monthly_total_cannot_be_smaller_than_the_priced_subtotal():
@@ -412,6 +432,8 @@ def test_explicit_price_basis_with_missing_delta_is_rejected(basis):
         ((), {"unpriced_count": 1}),
         ((), {"omitted_transfers": 3}),
         ((), {"status": "partial"}),
+        ((), {"status": "failed"}),
+        ((), {"status": "missing"}),
     ],
 )
 def test_explicit_monthly_total_rejects_incomplete_or_unknown_coverage(side, missing_fields, extra_fields):
@@ -427,7 +449,12 @@ def test_explicit_monthly_total_rejects_incomplete_or_unknown_coverage(side, mis
         del cost[side][field]
     cost[side].update(extra_fields)
 
-    with pytest.raises(publisher.PublishError, match="Monthly total change requires complete pricing coverage"):
+    error = (
+        "Unavailable pricing cannot include amounts"
+        if extra_fields.get("status") in ("missing", "failed")
+        else "Monthly total change requires complete pricing coverage"
+    )
+    with pytest.raises(publisher.PublishError, match=error):
         publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
 
 
@@ -436,12 +463,14 @@ def test_explicit_monthly_total_rejects_incomplete_or_unknown_coverage(side, mis
     [
         (0, OMITTED_SCOPE, "requires comparable transfer coverage"),
         (3, None, "requires matching transfer scope"),
+        (1, OMITTED_SCOPE, None),
         (3, OMITTED_SCOPE, None),
     ],
 )
 def test_priced_subtotal_change_uses_the_subtotal_amounts(omitted, scope, error):
     review = REPORT["review"]
     coverage = {
+        "status": "partial",
         "priced_rows": 4,
         "reported_rows": 4,
         "unpriced_count": 0,
@@ -462,6 +491,8 @@ def test_priced_subtotal_change_uses_the_subtotal_amounts(omitted, scope, error)
     body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
     assert "### Priced monthly subtotals" in body
     assert "USD 575.59 → USD 715.75 (change USD +140.16)" in body
+    connections = "1 connection" if omitted == 1 else "3 connections"
+    assert f"- Head omitted transfer estimates for {connections}." in body
     assert OMITTED_SCOPE not in body
 
 
@@ -474,6 +505,8 @@ def test_priced_subtotal_change_uses_the_subtotal_amounts(omitted, scope, error)
         ("monthly-total", {}, "requires complete pricing coverage"),
         ("priced-subtotal", {"omitted_transfers": 2}, "requires comparable transfer coverage"),
         ("priced-subtotal", {"unpriced_count": 1}, "requires comparable transfer coverage"),
+        ("priced-subtotal", {"status": "failed"}, "Unavailable pricing cannot include amounts"),
+        ("priced-subtotal", {"status": "missing"}, "Unavailable pricing cannot include amounts"),
         ("priced-subtotal", {"priced_rows": None}, "requires comparable transfer coverage"),
         ("priced-subtotal", {"reported_rows": None}, "requires comparable transfer coverage"),
         ("priced-subtotal", {"monthly_total": 700}, "requires comparable transfer coverage"),
@@ -523,6 +556,7 @@ def test_legacy_priced_subtotal_change_is_unknown_with_partial_row_counts():
     ("coverage", "message"),
     [
         ({"priced_subtotal": 10**13}, "Unexpected published price"),
+        ({"status": "unknown"}, "Unexpected price status"),
         ({"unpriced_count": True}, "Unexpected published count"),
         ({"omitted_transfers": -1}, "Unexpected published count"),
         ({"priced_rows": 5, "reported_rows": 4}, "Priced rows exceed"),

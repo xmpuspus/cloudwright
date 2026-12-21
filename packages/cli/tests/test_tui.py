@@ -147,8 +147,8 @@ async def test_review_navigation_and_exact_row_return(designs, width):
     terminal = _app(current, base, no_color=width == 80)
     async with terminal.run_test(size=(width, 28)) as pilot:
         await _wait_for_report(pilot, terminal)
-        assert terminal.report.cost.base.monthly_total == 575.59
-        assert terminal.report.cost.head.monthly_total == 715.75
+        assert terminal.report.cost.base.priced_subtotal == pytest.approx(575.59)
+        assert terminal.report.cost.head.priced_subtotal == pytest.approx(715.75)
         assert terminal.report.cost.delta_monthly is None
         assert terminal.report.introduced_blockers == 0
         assert terminal.screen.has_class("-single" if width == 80 else "-dual")
@@ -192,6 +192,42 @@ async def test_review_navigation_and_exact_row_return(designs, width):
         _record(terminal, f"{resized}-columns-global-finding.svg")
         await pilot.press("escape")
         assert rows.get_option_at_index(rows.highlighted).id == global_finding
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("coverage", ["partial", "complete", "different"])
+async def test_cost_review_labels_priced_subtotals_and_their_change(designs, coverage):
+    base, current = designs
+    if coverage == "complete":
+        for connection in (*base.connections, *current.connections):
+            connection.estimated_monthly_gb = 0
+    elif coverage == "different":
+        base.connections[0].estimated_monthly_gb = 0
+
+    terminal = _app(current, base)
+    async with terminal.run_test(size=(80, 28)) as pilot:
+        await _wait_for_report(pilot, terminal)
+        await pilot.press("3")
+        rows = terminal.query_one("#review-rows", OptionList)
+        label = str(rows.get_option_at_index(0).prompt)
+        await pilot.press("enter")
+        detail = str(terminal.query_one("#review-detail", Static).render())
+        if coverage == "complete":
+            assert label == "Monthly total: $715.75"
+            assert "Base monthly total: $575.59" in detail
+            assert "Monthly total change: $140.16" in detail
+            assert "Priced subtotal" not in detail
+        else:
+            assert label == "Monthly total: Unknown · Priced subtotal: $715.75"
+            assert "Base monthly total: Unknown" in detail
+            assert "Current monthly total: Unknown" in detail
+            assert "Base priced subtotal: $575.59" in detail
+            assert "Current priced subtotal: $715.75" in detail
+            if coverage == "partial":
+                assert "Priced subtotal change: $140.16" in detail
+            else:
+                assert "Monthly total change: Unknown" in detail
+                assert "Priced subtotal change" not in detail
 
 
 @pytest.mark.asyncio

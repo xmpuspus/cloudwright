@@ -71,6 +71,9 @@ outputs:
   cost-delta-monthly:
     description: Paired monthly change, empty if unavailable
     value: ${{ steps.review.outputs.cost_delta_monthly }}
+  cost-delta-basis:
+    description: Monthly totals or priced subtotals
+    value: ${{ steps.review.outputs.cost_delta_basis }}
   exit-code:
     description: Exit status from the review and selected checks
     value: ${{ steps.review.outputs.exit_code }}

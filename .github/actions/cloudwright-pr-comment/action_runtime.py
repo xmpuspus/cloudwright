@@ -350,7 +350,7 @@ def _supplemental(report, checks, files, frameworks, workload, fail_on):
 
 
 def _terraform_path(path):
-    return path.lower().endswith((".tf", ".tf.json", ".tfstate", ".tfstate.backup"))
+    return path.lower().endswith((".tf", ".tf.json", ".tfvars", ".tfvars.json", ".tfstate", ".tfstate.backup"))
 
 
 def _candidate_architecture(path):
@@ -598,12 +598,14 @@ def collect():
     comment_mode = "enabled" if can_comment else "disabled for this run"
     _append(os.environ.get("GITHUB_STEP_SUMMARY"), body + f"PR comment delivery: {comment_mode}.\n")
     delta = report["cost_delta_monthly"]
+    cost = (report["review"] or {}).get("cost", {})
     outputs = {
         "artifact_id": results.name,
         "can_comment": str(can_comment).lower(),
         "comment_body_path": comment,
         "report_path": evidence,
         "cost_delta_monthly": "" if delta is None else delta,
+        "cost_delta_basis": cost.get("delta_basis") or "",
         "exit_code": decision,
     }
     _append(os.environ.get("GITHUB_OUTPUT"), "".join(f"{key}={value}\n" for key, value in outputs.items()))

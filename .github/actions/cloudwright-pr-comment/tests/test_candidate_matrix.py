@@ -44,8 +44,13 @@ def test_candidate_assesses_labeled_pairs(
     if proposal in ("head-saved", "head-fresh"):
         assert "web.config.count" in body and "(2 → 4)" in body
         assert review["change_count"] == 1
-        assert review["cost"]["base"]["monthly_total"] == pytest.approx(575.59)
-        assert review["cost"]["head"]["monthly_total"] == pytest.approx(715.75)
+        assert review["cost"]["delta_basis"] == "priced-subtotal"
+        assert outputs["cost_delta_basis"] == "priced-subtotal"
+        assert "### Priced monthly subtotals" in body
+        assert review["cost"]["base"]["monthly_total"] is None
+        assert review["cost"]["head"]["monthly_total"] is None
+        assert review["cost"]["base"]["priced_subtotal"] == pytest.approx(575.59)
+        assert review["cost"]["head"]["priced_subtotal"] == pytest.approx(715.75)
         assert review["cost"]["base"]["priced_rows"] == 4 and review["cost"]["head"]["priced_rows"] == 4
         assert "`SOC 2:access_controls`, high, existing" in body
         assert "`SOC 2:logging`, high, existing" in body

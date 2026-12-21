@@ -15,6 +15,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
+from typing import NamedTuple
 
 MARKER = "<!-- cloudwright-pr-comment -->"
 AUTHOR = "github-actions[bot]"
@@ -23,10 +24,11 @@ WORKFLOW = ".github/workflows/cloudwright-pr-preview.yml"
 MAX_ZIP = 128 * 1024
 MAX_JSON = 256 * 1024
 SHA = re.compile(r"[0-9a-f]{40}")
+SCOPE_SHA256 = re.compile(r"[0-9a-f]{64}")
 REPO = re.compile(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+")
 IDENTIFIER = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.:/ -]{0,100}")
-# Match SAFE_RULE in public_report.py without importing candidate report code.
-FINDING_CODE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9 :_./-]{0,105}")
+# Use the producer's length bound and retain the legacy leading underscore.
+FINDING_CODE = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9 :_./-]{0,105}")
 SPEC_PATH = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*")
 ASSOCIATIONS = {"MEMBER", "OWNER", "COLLABORATOR"}
 FIELDS = {"config.count", "config.multi_az", "config.backup", "config.encryption", "tier", "port"}
@@ -214,12 +216,14 @@ def count(value):
     return value
 
 
+def _bounded_price(value):
+    return type(value) in (int, float) and abs(value) <= 10**12 and math.isfinite(value)
+
+
 def price(value, currency, delta=False):
     if value is None:
         return "unknown"
-    require(
-        type(value) in (int, float) and abs(value) <= 10**12 and math.isfinite(value), "Unexpected published price."
-    )
+    require(_bounded_price(value), "Unexpected published price.")
     require(isinstance(currency, str) and re.fullmatch(r"[A-Z]{3}", currency), "Unexpected currency.")
     return f"{currency} {value:+,.2f}" if delta else f"{currency} {value:,.2f}"
 
@@ -252,19 +256,95 @@ def pricing_coverage(label, estimate, currency):
     return lines
 
 
-def _reported_price(estimate):
+class ReportedPrice(NamedTuple):
+    monthly_total: int | float | None
+    subtotal: int | float | None
+    partial: bool
+    complete: bool
+    comparable_omissions: int | None
+    omitted_transfer_scope_sha256: str | None
+
+
+def _reported_price(estimate, *, legacy):
     """Read the priced amount and coverage, including on pre-basis reports."""
     unpriced, omitted, priced, reported = (
         count(estimate[key]) if estimate.get(key) is not None else None
         for key in ("unpriced_count", "omitted_transfers", "priced_rows", "reported_rows")
     )
-    row_gap = priced is not None and reported is not None and priced < reported
-    partial = bool(unpriced or omitted or row_gap or estimate.get("status") == "partial")
-    comparable_omissions = omitted if omitted and unpriced == 0 and not row_gap else None
-    amount = estimate.get("priced_subtotal") if partial else None
-    if amount is None:
-        amount = estimate.get("monthly_total")
-    return amount, partial, comparable_omissions
+    has_row_counts = "priced_rows" in estimate or "reported_rows" in estimate
+    complete_rows = priced is not None and priced == reported
+    total, subtotal = estimate.get("monthly_total"), estimate.get("priced_subtotal")
+    has_estimate = any(value is not None for value in (priced, reported, total, subtotal))
+    unknown_coverage = any(
+        field in estimate and estimate[field] is None for field in ("unpriced_count", "omitted_transfers")
+    )
+    partial = bool(
+        unpriced
+        or omitted
+        or unknown_coverage
+        or (has_estimate and has_row_counts and not complete_rows)
+        or estimate.get("status") == "partial"
+    )
+    complete = complete_rows and unpriced == omitted == 0 and not partial
+    comparable_rows = complete_rows or (legacy and not has_row_counts)
+    comparable_omissions = omitted if omitted and unpriced == 0 and comparable_rows else None
+    scope = estimate.get("omitted_transfer_scope_sha256")
+    require(
+        scope is None or (isinstance(scope, str) and SCOPE_SHA256.fullmatch(scope)),
+        "Unexpected omitted transfer scope.",
+    )
+    require(all(value is None or _bounded_price(value) for value in (total, subtotal)), "Unexpected published price.")
+    if complete and total is not None and subtotal is not None:
+        require(subtotal <= total, "Priced subtotal exceeds the complete monthly total.")
+    if subtotal is None and legacy:
+        subtotal = total
+    return ReportedPrice(total, subtotal, partial, complete, comparable_omissions, scope)
+
+
+def _matches_delta(delta, base, head):
+    bounded = all(_bounded_price(value) for value in (delta, base, head))
+    return bounded and delta == round(head - base, 2)
+
+
+def _paired_prices(cost, base_expense, head_expense):
+    basis = cost.get("delta_basis")
+    delta = cost.get("delta_monthly")
+    legacy = "delta_basis" not in cost
+    require(basis in (None, "monthly-total", "priced-subtotal"), "Unexpected price change basis.")
+    if not legacy:
+        require((basis is None) == (delta is None), "Price change and basis must appear together.")
+    base = _reported_price(base_expense, legacy=legacy)
+    head = _reported_price(head_expense, legacy=legacy)
+    comparable = base.comparable_omissions is not None and base.comparable_omissions == head.comparable_omissions
+    same_scope = base.omitted_transfer_scope_sha256 == head.omitted_transfer_scope_sha256
+    if basis == "priced-subtotal":
+        require(
+            base.monthly_total is None and head.monthly_total is None and comparable,
+            "Priced subtotal change requires comparable transfer coverage.",
+        )
+        require(
+            base.omitted_transfer_scope_sha256 is not None and same_scope,
+            "Priced subtotal change requires matching transfer scope.",
+        )
+    elif basis == "monthly-total":
+        require(base.complete and head.complete, "Monthly total change requires complete pricing coverage.")
+
+    use_subtotals = basis == "priced-subtotal" or (basis is None and (base.partial or head.partial))
+    heading = "Priced monthly subtotals" if use_subtotals else "Monthly estimates"
+    base_amount = base.subtotal if use_subtotals else base.monthly_total
+    head_amount = head.subtotal if use_subtotals else head.monthly_total
+    if delta is not None:
+        matches = _matches_delta(delta, base_amount, head_amount)
+        if legacy and use_subtotals:
+            require(
+                matches or _matches_delta(delta, base.monthly_total, head.monthly_total),
+                "Published price change does not match the paired estimates.",
+            )
+            if not (matches and comparable and same_scope):
+                delta = None
+        else:
+            require(matches, "Published price change does not match the paired estimates.")
+    return heading, base_amount, head_amount, delta
 
 
 def render(report, repository, run_id, pair):
@@ -296,45 +376,12 @@ def render(report, repository, run_id, pair):
         result = dictionary(result)
         cost = dictionary(result.get("cost"))
         currency = cost.get("currency")
-        base_expense = dictionary(cost.get("base"))
-        head_expense = dictionary(cost.get("head"))
-        base_total = base_expense.get("monthly_total")
-        head_total = head_expense.get("monthly_total")
-        delta_total = cost.get("delta_monthly")
-        basis = cost.get("delta_basis")
-        require(basis in (None, "monthly-total", "priced-subtotal"), "Unexpected price change basis.")
-        if "delta_basis" in cost:
-            require((basis is None) == (delta_total is None), "Price change and basis must appear together.")
-        heading = "Monthly estimates"
-        base_amount, base_partial, base_omitted = _reported_price(base_expense)
-        head_amount, head_partial, head_omitted = _reported_price(head_expense)
-        if "delta_basis" not in cost:
-            base_total, head_total = base_amount, head_amount
-            if base_partial or head_partial:
-                heading = "Priced monthly subtotals"
-                if base_omitted is None or base_omitted != head_omitted:
-                    delta_total = None
-        elif basis == "priced-subtotal":
-            require(
-                base_total is None and head_total is None and base_omitted is not None and base_omitted == head_omitted,
-                "Priced subtotal change requires comparable transfer coverage.",
-            )
-            base_total = base_expense.get("priced_subtotal")
-            head_total = head_expense.get("priced_subtotal")
-            heading = "Priced monthly subtotals"
-        elif basis == "monthly-total":
-            require(
-                not (base_partial or head_partial),
-                "Monthly total change requires complete pricing coverage.",
-            )
+        base_expense = {} if cost.get("base") is None else dictionary(cost["base"])
+        head_expense = {} if cost.get("head") is None else dictionary(cost["head"])
+        heading, base_total, head_total, delta_total = _paired_prices(cost, base_expense, head_expense)
         baseline = price(base_total, currency)
         proposal = price(head_total, currency)
         delta = price(delta_total, currency, delta=True)
-        if delta_total is not None:
-            require(
-                base_total is not None and head_total is not None and delta_total == round(head_total - base_total, 2),
-                "Published price change does not match the paired estimates.",
-            )
         lines.extend(("", f"### {heading}", "", f"{baseline} → {proposal} (change {delta})"))
         coverage = pricing_coverage("Base", base_expense, currency) + pricing_coverage("Head", head_expense, currency)
         if coverage:
@@ -379,12 +426,17 @@ def render(report, repository, run_id, pair):
             lines.append(f"- `{identifier(check.get('name'))}`: `{check_status}`")
     label = ("completed", "required check failed", "execution failed")[outcome]
     attempt = report.get("source_run_attempt")
-    attempt_label = f" · attempt {positive_id(attempt)}" if attempt is not None else ""
+    run_url = f"https://github.com/{repository}/actions/runs/{run_id}"
+    attempt_label = ""
+    if attempt is not None:
+        attempt = positive_id(attempt)
+        run_url += f"/attempts/{attempt}"
+        attempt_label = f" · attempt {attempt}"
     lines.extend(
         (
             "",
             f"Review outcome: **{label}**.",
-            f"[Candidate assessment](https://github.com/{repository}/actions/runs/{run_id}){attempt_label}",
+            f"[Candidate assessment]({run_url}){attempt_label}",
             "",
         )
     )

@@ -242,17 +242,10 @@ def _evaluate_policy(report, head, policy, workload, fail_on):
         f"Baseline custom policy on current head pricing returned {evaluation.deny_count} denied and "
         f"{evaluation.warn_count} warning rules."
     )
-    if estimate.unpriced_components or estimate.omitted_transfer_connections:
-        pending = {
-            rule.severity
-            for rule, result in zip(rules, evaluation.results, strict=True)
-            if rule.check == "budget_monthly" and result.passed
-        }
-        if pending:
-            report["diagnostics"].append("Custom budget checks have incomplete pricing evidence.")
-            enforced = {"none": set(), "error": {"deny"}, "warning": {"deny", "warn"}}[fail_on]
-            if enforced & pending:
-                return 1
+    if (estimate.unpriced_components or estimate.omitted_transfer_connections) and any(
+        rule.check == "budget_monthly" for rule in rules
+    ):
+        report["diagnostics"].append("Custom budget checks have incomplete pricing evidence.")
     return int(
         (evaluation.deny_count > 0 and fail_on != "none") or (evaluation.warn_count > 0 and fail_on == "warning")
     )
@@ -431,11 +424,7 @@ def _discover_path(report, base, head, path, renames, paths):
     if len(invalid) == 1:
         # Let the CLI give its normal input error for a lone malformed candidate.
         return invalid[0]
-    for default in DEFAULT_ARCHITECTURES:
-        if any(_blob(revision, default) is not None for revision in (head, base)):
-            path = default
-            break
-    report["diagnostics"].append("Used the default architecture because no changed path matched discovery.")
+    report["diagnostics"].append("Used the configured architecture path because no changed path matched discovery.")
     return path
 
 

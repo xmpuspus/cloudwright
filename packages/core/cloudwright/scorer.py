@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+from cloudwright.providers.gcp import cloud_sql_multi_az
 from cloudwright.spec import ArchSpec
 
 log = logging.getLogger(__name__)
@@ -108,7 +109,11 @@ class Scorer:
         db_services = {"rds", "aurora", "cloud_sql", "azure_sql"}
         db_components = [c for c in components if c.service in db_services]
         if db_components:
-            multi_az = any(c.config.get("multi_az", False) for c in db_components if c.config)
+            multi_az = any(
+                cloud_sql_multi_az(c.config) if c.service == "cloud_sql" else c.config.get("multi_az", False)
+                for c in db_components
+                if c.config
+            )
             if multi_az:
                 passed += 1
                 details.append("Database Multi-AZ enabled")

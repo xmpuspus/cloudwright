@@ -11,6 +11,7 @@ Covers four defects verified in the audit:
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
 from shutil import copyfile
 
 import pytest
@@ -439,6 +440,77 @@ def bundled_engine(tmp_path):
     db_path = tmp_path / "catalog.db"
     copyfile(_BUNDLED_DB, db_path)
     return CostEngine(Catalog(db_path))
+
+
+def test_gcp_provider_override_does_not_change_mixed_aws_instance_pricing(bundled_engine):
+    from cloudwright.exporter.terraform import render
+
+    source = _ec2_spec(instance_type="m5.large")
+    source.provider = "gcp"
+    source.components.append(
+        Component(id="sql", provider="gcp", service="cloud_sql", label="Database", config={"tier": "db-n1-standard-2"})
+    )
+    source.metadata["gcp_region"] = "us-central1"
+    baseline = bundled_engine.estimate(source, require_known=True)
+    source.metadata["gcp_region"] = "europe-west1"
+    european = bundled_engine.estimate(source, require_known=True)
+
+    assert baseline.breakdown[0].monthly == pytest.approx(70.08)
+    assert european.breakdown[0] == baseline.breakdown[0]
+    assert european.breakdown[1].monthly != baseline.breakdown[1].monthly
+    assert 'provider "aws" {\n  region = "us-east-1"' in render(source)
+    assert 'region  = "europe-west1"' in render(source)
+
+
+@pytest.mark.parametrize("require_known", [False, True])
+def test_zero_vm_replicas_have_no_compute_charge_for_an_unlisted_sku(bundled_engine, require_known):
+    from cloudwright.exporter.terraform import render
+
+    spec = _ec2_spec(instance_type="m5.unlisted")
+    spec.components[0].config.update(count=0, storage_gb=50)
+    estimate = bundled_engine.estimate(spec, require_known=require_known)
+    assert estimate.monthly_total == 0
+    assert estimate.unpriced_components == []
+    assert estimate.breakdown[0].monthly == 0
+    assert "count=0" in render(spec).replace(" ", "")
+
+
+def test_strict_review_cannot_price_s3_under_an_unsupported_provider(bundled_engine):
+    from cloudwright.change_review import review_change
+    from cloudwright.exporter.terraform import render
+
+    base = ArchSpec(
+        name="Object storage",
+        provider="aws",
+        region="us-east-1",
+        components=[Component(id="bucket", provider="aws", service="s3", label="S3")],
+    )
+    head = base.model_copy(deep=True)
+    head.components[0].provider = "databricks"
+    result = review_change(base, head, engine=bundled_engine)
+    assert result.cost.base.monthly_total == pytest.approx(1.15)
+    assert result.cost.head.monthly_total is None
+    assert result.cost.head.unpriced_components == ["bucket"]
+    assert result.cost.delta_monthly is None
+    assert 'resource "aws_s3_bucket"' not in render(head)
+
+
+@pytest.mark.parametrize("require_known", [False, True])
+def test_cloud_sql_comparison_leaves_an_unmapped_rds_class_unpriced(bundled_engine, require_known):
+    from cloudwright.exporter.pulumi import render_pulumi_python, render_pulumi_ts
+    from cloudwright.exporter.terraform import render
+
+    source = ArchSpec.from_file(Path(__file__).resolve().parents[3] / "examples/change-review/base.yaml")
+    [alternative] = bundled_engine.compare_providers(source, ["gcp"], require_known=require_known)
+    database = next(component for component in alternative.spec.components if component.id == "db")
+    assert database.config["instance_class"] == "db.r5.large"
+    assert not alternative.total_complete
+    assert any("Cloud SQL tier equivalent for db (db.r5.large)" in item for item in alternative.key_differences)
+    restored = ArchSpec.model_validate_json(alternative.spec.model_dump_json())
+    assert "db" in bundled_engine.estimate(restored, require_known=require_known).unpriced_components
+    for export in (render(restored), render_pulumi_python(restored), render_pulumi_ts(restored)):
+        assert "db.r5.large" not in export
+        assert "Unsupported" in export
 
 
 def test_saved_profile_defaults_can_be_replaced_without_a_false_review_delta(bundled_engine):

@@ -7,6 +7,7 @@ import yaml
 from action_harness import ACTIONS, CANARY, MARKER, ActionHarness
 
 ADAPTERS = ("cloudwright", "cloudwright-pr-comment")
+WORKFLOW_FALLBACK = "packages/core/cloudwright/data/templates/three_tier_web.yaml"
 
 
 def _put_architecture(flow, path, fixture):
@@ -331,24 +332,29 @@ def test_candidate_workflows_assess_json_with_read_only_tokens():
     assert inputs["install-source"] == "candidate" and inputs["comment"] == "false"
     assert inputs["artifact-name"] == "cloudwright-pr-review-v1-${{ github.run_attempt }}"
     assert inputs["discover-spec"] == "${{ vars.CLOUDWRIGHT_SPEC_PATH == '' }}"
+    assert inputs["spec-path"] == f"${{{{ vars.CLOUDWRIGHT_SPEC_PATH || '{WORKFLOW_FALLBACK}' }}}}"
 
 
 @pytest.mark.parametrize("action", ADAPTERS)
-def test_discovery_prefers_a_changed_architecture_over_the_fallback(tmp_path, action):
+@pytest.mark.parametrize(
+    ("fallback", "changed"),
+    [("default.yaml", "service-spec.yaml"), (WORKFLOW_FALLBACK, "examples/change-review/architecture-pr-preview.yaml")],
+)
+def test_discovery_prefers_a_changed_architecture_over_the_fallback(tmp_path, action, fallback, changed):
     flow = ActionHarness(tmp_path)
-    _put_architecture(flow, "default.yaml", "with-controls")
-    _put_architecture(flow, "service-spec.yaml", "base")
+    _put_architecture(flow, fallback, "with-controls")
+    _put_architecture(flow, changed, "base")
     flow.put("api-spec.yaml", "openapi: 3.0.0\ninfo: {title: API, version: 1}\npaths: {}\n")
     base = flow.commit("Create default and service architecture")
-    _put_architecture(flow, "service-spec.yaml", "head-saved")
+    _put_architecture(flow, changed, "head-saved")
     flow.put("api-spec.yaml", "openapi: 3.0.0\ninfo: {title: Updated API, version: 2}\npaths: {}\n")
     flow.put("other-spec.json", '{"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"}')
     flow.put(".github/config-spec.yaml", "unrelated: true\n")
     head = flow.commit("Resize the service architecture")
     outputs, report, body = flow.collect(
-        action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_SPEC="default.yaml", CW_DISCOVER_SPEC="true"
+        action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_SPEC=fallback, CW_DISCOVER_SPEC="true"
     )
-    assert report["head_spec"] == "service-spec.yaml"
+    assert report["head_spec"] == changed
     assert report["cost_delta_monthly"] == pytest.approx(140.16)
     assert "Selected one of 1 changed architecture paths" in body
     assert flow.gate(action, outputs).returncode == 0
@@ -380,20 +386,20 @@ def test_discovery_prefers_changed_cloudwright_files(tmp_path, action, path):
 
 
 @pytest.mark.parametrize("action", ADAPTERS)
-@pytest.mark.parametrize("legacy_default", [True, False])
-def test_discovery_distinguishes_terraform_json_from_architecture_json(tmp_path, action, legacy_default):
+@pytest.mark.parametrize("fallback", ["deploy/custom.yaml", WORKFLOW_FALLBACK])
+def test_terraform_only_discovery_uses_the_supplied_fallback(tmp_path, action, fallback):
     flow = ActionHarness(tmp_path)
-    flow.put("default.yaml", "fixture: base\n")
-    if legacy_default:
-        flow.put("cloudwright.yaml", "fixture: with-controls\n")
+    _put_architecture(flow, fallback, "head-saved")
+    _put_architecture(flow, "cloudwright.yaml", "with-controls")
     flow.put("infra/architecture.tf.json", '{"resource": {}}\n')
     base = flow.commit("Add the default architecture and Terraform JSON")
     flow.put("infra/architecture.tf.json", '{"resource": {"aws_s3_bucket": {"store": {}}}}\n')
     head = flow.commit("Update Terraform without editing an architecture")
     outputs, report, body = flow.collect(
-        action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_SPEC="default.yaml", CW_DISCOVER_SPEC="true"
+        action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_SPEC=fallback, CW_DISCOVER_SPEC="true"
     )
-    assert report["head_spec"] == ("cloudwright.yaml" if legacy_default else "default.yaml")
+    assert report["head_spec"] == fallback
+    assert report["review"]["cost"]["head"]["monthly_total"] == pytest.approx(715.75)
     assert report["terraform_changes"] == 1
     assert "Terraform coverage is unavailable" in body
     assert flow.gate(action, outputs).returncode == 0

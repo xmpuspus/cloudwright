@@ -286,6 +286,37 @@ def test_explicit_monthly_total_change_uses_complete_estimates():
     assert "USD 575.59 → USD 715.75 (change USD +140.16)" in body
 
 
+@pytest.mark.parametrize("side", ["base", "head"])
+@pytest.mark.parametrize(
+    ("missing_fields", "extra_fields"),
+    [
+        (("priced_rows", "reported_rows"), {}),
+        (("priced_rows",), {}),
+        (("unpriced_count",), {}),
+        (("omitted_transfers",), {}),
+        ((), {"priced_rows": 3}),
+        ((), {"unpriced_count": 1}),
+        ((), {"omitted_transfers": 3}),
+        ((), {"status": "partial"}),
+    ],
+)
+def test_explicit_monthly_total_rejects_incomplete_or_unknown_coverage(side, missing_fields, extra_fields):
+    review = REPORT["review"]
+    coverage = {"priced_rows": 4, "reported_rows": 4, "unpriced_count": 0, "omitted_transfers": 0}
+    cost = {
+        **review["cost"],
+        "base": {**review["cost"]["base"], **coverage},
+        "head": {**review["cost"]["head"], **coverage},
+        "delta_basis": "monthly-total",
+    }
+    for field in missing_fields:
+        del cost[side][field]
+    cost[side].update(extra_fields)
+
+    with pytest.raises(publisher.PublishError, match="Monthly total change requires complete pricing coverage"):
+        publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
+
+
 def test_priced_subtotal_change_uses_the_subtotal_amounts():
     review = REPORT["review"]
     coverage = {"priced_rows": 4, "reported_rows": 4, "unpriced_count": 0, "omitted_transfers": 3}

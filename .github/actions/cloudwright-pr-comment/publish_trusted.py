@@ -261,6 +261,7 @@ def _reported_price(estimate, *, legacy):
     has_row_counts = "priced_rows" in estimate or "reported_rows" in estimate
     complete_rows = priced is not None and priced == reported
     partial = bool(unpriced or omitted or (has_row_counts and not complete_rows) or estimate.get("status") == "partial")
+    complete = complete_rows and unpriced == omitted == 0 and not partial
     comparable_rows = complete_rows or (legacy and not has_row_counts)
     comparable_omissions = omitted if omitted and unpriced == 0 and comparable_rows else None
     amount = estimate.get("monthly_total")
@@ -268,7 +269,7 @@ def _reported_price(estimate, *, legacy):
         subtotal = estimate.get("priced_subtotal")
         if subtotal is not None or not legacy:
             amount = subtotal
-    return amount, partial, comparable_omissions
+    return amount, partial, comparable_omissions, complete
 
 
 def render(report, repository, run_id, pair):
@@ -311,8 +312,8 @@ def render(report, repository, run_id, pair):
         if not legacy:
             require((basis is None) == (delta_total is None), "Price change and basis must appear together.")
         heading = "Monthly estimates"
-        base_amount, base_partial, base_omitted = _reported_price(base_expense, legacy=legacy)
-        head_amount, head_partial, head_omitted = _reported_price(head_expense, legacy=legacy)
+        base_amount, base_partial, base_omitted, base_complete = _reported_price(base_expense, legacy=legacy)
+        head_amount, head_partial, head_omitted, head_complete = _reported_price(head_expense, legacy=legacy)
         if basis is None and (base_partial or head_partial):
             base_total, head_total = base_amount, head_amount
             heading = "Priced monthly subtotals"
@@ -328,7 +329,7 @@ def render(report, repository, run_id, pair):
             heading = "Priced monthly subtotals"
         elif basis == "monthly-total":
             require(
-                not (base_partial or head_partial),
+                base_complete and head_complete,
                 "Monthly total change requires complete pricing coverage.",
             )
         baseline = price(base_total, currency)

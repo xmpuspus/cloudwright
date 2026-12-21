@@ -42,6 +42,7 @@ TESTS = {
     "core-policy": (
         "test_change_review",
         "test_critique",
+        "test_policy",
         "test_scorer",
         "test_validator",
         "test_review_validator_identity",
@@ -98,6 +99,7 @@ ROUTES = {
     "packages/core/cloudwright/llm/__init__.py": (*DESIGN, "web-health"),
     "packages/core/cloudwright/parsing.py": (*DESIGN, "core-price"),
     "packages/core/cloudwright/planner.py": PLAN,
+    "packages/core/cloudwright/policy.py": (*REVIEW, "core-plan"),
     "packages/core/cloudwright/providers/__init__.py": (*PLAN, *PRICING, "core-design"),
     "packages/core/cloudwright/providers/aws.py": (*PLAN, *PRICING, "core-design"),
     "packages/core/cloudwright/providers/gcp.py": (*PLAN, *PRICING, "core-design"),

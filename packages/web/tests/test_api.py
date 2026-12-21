@@ -150,6 +150,36 @@ class TestCostAPI:
         assert first.json()["estimate"]["region"] == "europe-west1"
         assert second.json()["estimate"]["region"] == "europe-west2"
 
+    def test_gcp_cost_cache_distinguishes_profile_defaults_from_authored_quantities(self, client, sample_spec):
+        from cloudwright.cost import CostEngine
+        from cloudwright.spec import ArchSpec
+
+        sample_spec.update(
+            provider="gcp", region="us-central1", connections=[], metadata={"gcp_region": "europe-west1"}
+        )
+        sample_spec["components"] = [
+            {
+                "id": "vm",
+                "provider": "gcp",
+                "service": "compute_engine",
+                "label": "VM",
+                "tier": 2,
+                "config": {"machine_type": "e2-medium"},
+            }
+        ]
+        saved = (
+            CostEngine().price(ArchSpec.model_validate(sample_spec), workload_profile="medium").model_dump(mode="json")
+        )
+        from_profile = client.post("/api/cost", json={"spec": saved, "workload_profile": "large"})
+        saved["metadata"] = sample_spec["metadata"]
+        authored = client.post("/api/cost", json={"spec": saved, "workload_profile": "large"})
+
+        assert from_profile.status_code == authored.status_code == 200
+        large_total = from_profile.json()["estimate"]["monthly_total"]
+        medium_total = authored.json()["estimate"]["monthly_total"]
+        assert medium_total > 0
+        assert large_total == pytest.approx(2 * medium_total, abs=0.02)
+
     def test_cost_serverless(self, client, serverless_spec):
         resp = client.post("/api/cost", json={"spec": serverless_spec})
         assert resp.status_code == 200

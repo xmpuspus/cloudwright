@@ -38,7 +38,9 @@ _PROVIDER_SCHEMA_TITLES = (
     "Failed to instantiate provider",
     "Failed to load provider",
 )
-_TERRAFORM_TEXT_ERROR_RE = re.compile(r"^[ \t│]*Error:[ \t]*(.+?)[ \t]*\r?$", re.MULTILINE)
+_TERRAFORM_TEXT_DIAGNOSTIC_RE = re.compile(
+    r"^[ \t│]*(?P<severity>Error|Warning):[ \t]*(?P<title>[^\r\n]+?)[ \t]*\r?$", re.MULTILINE
+)
 _INVALID_CONFIG_RE = re.compile(
     r"Argument definition required|Unsupported argument|Invalid block definition|"
     r"Missing required argument|Unsupported block type|configuration is invalid|"
@@ -294,6 +296,21 @@ def _terraform_machine_event(event: dict[str, Any]) -> bool:
     )
 
 
+def _terraform_text_failure_evidence(output: str) -> tuple[str, set[str]]:
+    diagnostics = list(_TERRAFORM_TEXT_DIAGNOSTIC_RE.finditer(output))
+    if not diagnostics:
+        return output, set()
+    errors = []
+    titles = set()
+    for index, diagnostic in enumerate(diagnostics):
+        if diagnostic["severity"] != "Error":
+            continue
+        end = diagnostics[index + 1].start() if index + 1 < len(diagnostics) else len(output)
+        errors.append(output[diagnostic.start() : end])
+        titles.add(diagnostic["title"])
+    return "\n".join(errors), titles
+
+
 def _terraform_failure_evidence(output: str) -> tuple[str, set[str]]:
     machine_output = False
     fields: list[str] = []
@@ -314,7 +331,7 @@ def _terraform_failure_evidence(output: str) -> tuple[str, set[str]]:
             fields.append(detail)
     if machine_output:
         return "\n".join(fields), titles
-    return output, set(_TERRAFORM_TEXT_ERROR_RE.findall(output))
+    return _terraform_text_failure_evidence(output)
 
 
 def _diagnostic(name: str, output: str, seconds: float, *, provider_mirror: bool, setup: bool) -> PlanStep:

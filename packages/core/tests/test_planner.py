@@ -297,6 +297,26 @@ class TestTerraformPlanParsing:
         assert result.output_tail == "Terraform reported: Invalid index"
 
     @pytest.mark.parametrize(
+        "output",
+        [
+            "Warning: Fixture warning\n\nCheck optional credentials.\n\nError: Invalid index\n\nOnly one item exists.",
+            (
+                "╷\n│ Error: Invalid index\n│\n│ Only one item exists.\n╵\n"
+                "╷\n│ Warning: Fixture warning\n│\n│ Invalid value for an old setting.\n╵"
+            ),
+        ],
+    )
+    def test_text_warning_detail_does_not_classify_a_preview_failure(self, output):
+        with (
+            mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),
+            mock.patch("cloudwright.planner._run", side_effect=self._fake_run(plan_rc=1, plan_out=output)),
+        ):
+            result = plan_terraform(_spec())
+        assert result.validated and not result.plan_ran
+        assert result.preview.status == "failed" and result.preview.reason == "tool_failure"
+        assert result.output_tail == output
+
+    @pytest.mark.parametrize(
         ("title", "reason", "safe_output"),
         [
             ("Unsupported argument", "invalid_configuration", "Terraform reported: Unsupported argument"),
@@ -853,6 +873,25 @@ class TestTerraformIntegration:
         assert result.validated and not result.plan_ran and not result.ok
         assert result.preview.reason == "missing_variables"
         assert result.output_tail == "Required variable has no value: regions"
+
+    def test_real_builtin_warning_does_not_classify_text_plan_failure(self, monkeypatch, tmp_path):
+        _inject_terraform_fixture(monkeypatch, tmp_path, "built-in")
+
+        def export_warning_fixture(spec, fmt, *, output_dir):
+            assert fmt == "terraform"
+            (Path(output_dir) / "main.tf").write_text(
+                'variable "offset" {\n  default = 1\n}\n'
+                'check "optional_inputs" {\n  assert {\n    condition = var.offset == 0\n'
+                '    error_message = "Check optional credentials."\n  }\n}\n'
+                'output "result" {\n  value = ["available"][var.offset]\n}\n'
+            )
+
+        monkeypatch.setattr("cloudwright.exporter.export_spec", export_warning_fixture)
+        result = plan(_spec(), timeout=30)
+        assert result.initialization.status == "passed" and result.validated
+        assert result.preview.status == "failed" and result.preview.reason == "tool_failure"
+        assert "Check optional credentials." in result.output_tail
+        assert "Invalid index" in result.output_tail
 
     @pytest.mark.skipif(not os.environ.get("CLOUDWRIGHT_TEST_TF_MIRROR"), reason="set up the pinned provider mirror")
     def test_cold_and_mirrored_initialization(self, monkeypatch, tmp_path):

@@ -56,9 +56,16 @@ def linger(page: Page, ms: int) -> None:
 
 
 def capture_validation(page: Page) -> None:
-    page.get_by_role("button", name="Validate configuration", exact=True).click(timeout=5_000)
-    page.get_by_text("Validation passed", exact=True).wait_for(timeout=VALIDATION_TIMEOUT_MS)
-    page.get_by_text("Preview skipped", exact=True).wait_for(timeout=5_000)
+    panel = page.locator("#panel-plan")
+    panel.get_by_role("button", name="Validate configuration", exact=True).click(timeout=5_000)
+    panel.locator("dl[aria-live='polite'], .callout.callout--danger").wait_for(timeout=VALIDATION_TIMEOUT_MS)
+    error = panel.locator(".callout.callout--danger")
+    if error.is_visible():
+        raise RuntimeError(f"Plan API error during validation: {error.inner_text()}")
+    validation = panel.locator("dt", has_text="Validation").inner_text()
+    if validation != "Validation passed":
+        raise RuntimeError(f"Terraform configuration capture failed: {validation}")
+    panel.get_by_text("Preview skipped", exact=True).wait_for(timeout=5_000)
 
 
 def drive_demo(page: Page) -> None:

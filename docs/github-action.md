@@ -63,7 +63,7 @@ Add `require: no-introduced-blockers` to reject introduced blockers. Separate mu
 | `policy-file` (Architecture Check) | Empty | Custom policy to use from the base, with `checks: policy` |
 | `fail-on` (Architecture Check) | `error` | Threshold for optional single-spec checks, `error`, `warning` or `none` |
 
-Both actions expose `comment-body` and `review-artifact` as runner file paths, `cost-delta-monthly` as an empty string for an unknown comparison or a number for a known difference, and `exit-code` as the recorded result.
+Both actions expose runner file paths in `comment-body` and `review-artifact`. A comparable estimate returns a number in `cost-delta-monthly` and a scope in `cost-delta-basis` of `monthly-total` or `priced-subtotal`. The outputs are empty when the change is unknown. Use `exit-code` for the recorded review result.
 
 
 ## Verify the public billing fixtures

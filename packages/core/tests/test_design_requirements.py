@@ -88,12 +88,23 @@ def test_shipped_aws_template_runs_offline_and_reports_its_own_budget_overrun():
     [
         (f"Compare this {TEMPLATE_DESCRIPTION} against GCP", COMPARISON_SYSTEM),
         (f"Please compare this {TEMPLATE_DESCRIPTION} to a second design", COMPARISON_SYSTEM),
+        ("How can we compare RDS and Aurora?", COMPARISON_SYSTEM),
+        ("How should I compare Cloud Run and App Engine?", COMPARISON_SYSTEM),
+        ("How do you compare ECS and Fargate?", COMPARISON_SYSTEM),
         (f"Estimate the TCO of this {TEMPLATE_DESCRIPTION}", COMPARISON_SYSTEM),
         (f"I need a cost comparison for this {TEMPLATE_DESCRIPTION}", COMPARISON_SYSTEM),
         (f"Migrate this {TEMPLATE_DESCRIPTION} to GCP", MIGRATION_SYSTEM),
+        ("Move to Google Cloud", MIGRATION_SYSTEM),
+        ("We need to transition to Azure", MIGRATION_SYSTEM),
+        ("Please transition to serverless", MIGRATION_SYSTEM),
+        ("We plan to move to Azure next year", MIGRATION_SYSTEM),
+        ("Please move our production workloads to GCP", MIGRATION_SYSTEM),
         (f"Plan a migration of this {TEMPLATE_DESCRIPTION} to GCP", MIGRATION_SYSTEM),
         ("Migrate our existing infrastructure to GCP", MIGRATION_SYSTEM),
+        ("We are migrating the payment service", MIGRATION_SYSTEM),
         ("Plan a migration from our current setup to Azure", MIGRATION_SYSTEM),
+        ("Can you help me plan a migration from AWS to Azure?", MIGRATION_SYSTEM),
+        ("Please explain how to migrate our legacy workloads from Azure to GCP", MIGRATION_SYSTEM),
         ("I need to compare an RDS instance versus Aurora", COMPARISON_SYSTEM),
         ("I need to import our VPC definition", IMPORT_SYSTEM),
         ("How do I import an existing AWS VPC definition?", IMPORT_SYSTEM),
@@ -117,11 +128,71 @@ def test_a_word_that_contains_import_does_not_override_design_intent():
     assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
 
 
+@pytest.mark.parametrize(
+    "product_feature",
+    [
+        "migrate saved layouts between accounts",
+        "migrate their saved layouts from Azure",
+        "start a migration of saved layouts from Azure",
+        "move to Azure billing settings",
+    ],
+)
+def test_migration_as_a_product_feature_keeps_the_offline_template(product_feature):
+    llm = ModelDouble()
+    request = f"{TEMPLATE_DESCRIPTION} where customers {product_feature}"
+    spec = Architect(llm=llm, repair=False).design(request)
+    assert llm.calls == []
+    assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
+
+
 def test_csv_import_feature_keeps_the_offline_template():
     llm = ModelDouble()
     spec = Architect(llm=llm, repair=False).design(f"{TEMPLATE_DESCRIPTION} where users can import a CSV file")
     assert llm.calls == []
     assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
+
+
+@pytest.mark.parametrize("action", ["move to checkout", "transition to checkout"])
+def test_checkout_feature_keeps_the_offline_template(action):
+    llm = ModelDouble()
+    spec = Architect(llm=llm).design(f"{TEMPLATE_DESCRIPTION} where customers {action}")
+    assert llm.calls == []
+    assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
+
+
+def test_architect_infers_the_named_cloud_before_template_selection():
+    llm = ModelDouble()
+    spec = Architect(llm=llm).design("Google Cloud three-tier 3-tier web app with RDS and ALB and Cloud Run")
+    assert llm.calls == []
+    assert spec.provider == "gcp"
+    assert spec.metadata["template_name"] == "3-Tier Web Application (GCP)"
+    assert spec.metadata["design_pricing"]["provider"] == "gcp"
+
+
+@pytest.mark.parametrize("selector", ["size", "machine_type", "vm_size"])
+def test_generated_azure_vm_uses_its_explicit_size_in_pricing_and_export(selector):
+    from cloudwright.exporter.terraform import render
+
+    size = "Standard_D2s_v5"
+    spec = _parse_arch_spec(
+        {
+            "name": "Azure VM",
+            "provider": "azure",
+            "region": "eastus",
+            "components": [
+                {
+                    "id": "web",
+                    "service": "virtual_machines",
+                    "provider": "azure",
+                    "config": {selector: size, "count": 1},
+                }
+            ],
+        },
+        None,
+    )
+    assert "instance_type" not in spec.components[0].config
+    assert f'size="{size}"' in render(spec).replace(" ", "")
+    assert CostEngine().estimate(spec, require_known=True).monthly_total == pytest.approx(70.08)
 
 
 def test_modify_reprices_with_the_original_design_settings():
@@ -460,10 +531,21 @@ def test_explicit_service_comparison_uses_the_single_comparison_model_call(instr
 
 
 @pytest.mark.parametrize(
-    ("availability_type", "status"),
-    [("ZONAL", "violated"), ("zonal", "violated"), ("REGIONAL", "unknown"), (None, "unknown")],
+    ("availability_type", "legacy_multi_az", "status"),
+    [
+        ("ZONAL", None, "violated"),
+        ("zonal", True, "violated"),
+        ("REGIONAL", None, "unknown"),
+        ("regional", False, "unknown"),
+        (None, False, "violated"),
+        (None, True, "unknown"),
+        (None, None, "unknown"),
+    ],
 )
-def test_cloud_sql_availability_uses_explicit_zonal_configuration(availability_type, status):
+def test_cloud_sql_availability_prefers_the_explicit_mode(availability_type, legacy_multi_az, status):
+    config = {"availability_type": availability_type, "tier": "db-f1-micro"}
+    if legacy_multi_az is not None:
+        config["multi_az"] = legacy_multi_az
     spec = ArchSpec(
         name="Google database",
         provider="gcp",
@@ -475,7 +557,7 @@ def test_cloud_sql_availability_uses_explicit_zonal_configuration(availability_t
                 provider="gcp",
                 service="cloud_sql",
                 label="DB",
-                config={"availability_type": availability_type, "tier": "db-f1-micro"},
+                config=config,
             ),
         ],
     )

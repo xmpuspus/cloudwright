@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from cloudwright.catalog.store import REGION_MAP
 from cloudwright.deployment_regions import azure_resource_group_region, gcp_provider_region
 from cloudwright.exporter.comments import line_comment
+from cloudwright.exporter.replicas import ReplicaNames
 from cloudwright.exporter.terraform import aws, azure, databricks, gcp
 from cloudwright.exporter.terraform.common import _REQUIRED_PROVIDERS, _hcl_quote
 
@@ -15,14 +16,14 @@ if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
 
 
-def _render_resource(c: "Component", spec: "ArchSpec") -> str:
+def _render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames) -> str:
     provider = c.provider.lower()
     if provider == "aws":
         return aws.render_resource(c, spec)
     if provider == "gcp":
-        return gcp.render_resource(c, spec)
+        return gcp.render_resource(c, spec, replicas)
     if provider == "azure":
-        return azure.render_resource(c, spec)
+        return azure.render_resource(c, spec, replicas)
     if provider == "databricks":
         return databricks.render_resource(c, spec)
     return "# " + line_comment(f"Unsupported provider: {provider} (component: {c.id})")
@@ -242,10 +243,11 @@ def render(spec: "ArchSpec") -> str:
         parts.append("")
 
     parts.append("# Resources")
+    replicas = ReplicaNames(spec)
     for c in spec.components:
         if c.id in module_component_ids:
             continue
-        parts.append(_render_resource(c, spec))
+        parts.append(_render_resource(c, spec, replicas))
         parts.append("")
 
     parts.append('output "architecture_name" {')

@@ -211,6 +211,7 @@ test("compare files using the real review API and return from global findings", 
   await expect(page.getByText("web.config.count", { exact: true })).toBeVisible();
   await expect(page.getByText("$575.59", { exact: true })).toBeVisible();
   await expect(page.getByText("$715.75", { exact: true })).toBeVisible();
+  await expect(page.getByText("Priced subtotal change / month", { exact: true })).toBeVisible();
   await expect(page.getByText("$140.16", { exact: true }).first()).toBeVisible();
   const diagram = page.getByRole("region", { name: "Architecture under review" });
   await expect.poll(async () => {

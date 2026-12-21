@@ -10,6 +10,20 @@ import pytest
 from cloudwright import ArchSpec
 
 
+def test_plan_help_explains_validation_and_preview_limits():
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    result = CliRunner().invoke(app, ["plan", "--help"], env={"COLUMNS": "160", "NO_COLOR": "1"})
+    assert result.exit_code == 0, result.output
+    help_text = " ".join(result.output.split())
+    assert "Validate or preview exported infrastructure" in help_text
+    assert "Initialization can download dependencies" in help_text
+    assert "provider APIs and require credentials" in help_text
+    assert "Nothing is applied" in help_text
+    assert "without requesting a plan" in help_text
+
+
 @pytest.mark.parametrize("json_output", [False, True])
 @pytest.mark.parametrize("validate_only", [False, True])
 def test_plan_reports_requested_outcome_and_exit_code(tmp_path, validate_only, json_output):

@@ -339,6 +339,31 @@ def test_paired_review_returns_a_client_error_for_malformed_current_price_inputs
     assert "review" not in response.json()
 
 
+def test_paired_review_validates_azure_vm_size_before_pricing(client):
+    spec = {
+        "name": "Azure web",
+        "provider": "azure",
+        "region": "eastus",
+        "components": [
+            {
+                "id": "web",
+                "service": "virtual_machines",
+                "provider": "azure",
+                "label": "Web",
+                "config": {"size": "Standard_B2s"},
+            },
+        ],
+    }
+    valid = client.post("/api/review/change", json={"base": spec, "head": spec})
+    assert valid.status_code == 200
+    assert valid.json()["review"]["cost"]["head"]["monthly_total"] > 0
+
+    spec["components"][0]["config"]["size"] = ["Standard_B2s"]
+    invalid = client.post("/api/review/change", json={"head": spec})
+    assert invalid.status_code == 422
+    assert invalid.json() == {"detail": "Pricing SKU values must be text."}
+
+
 def test_paired_review_reads_saved_quotes_without_current_pricing_validation(client):
     spec = _sample_spec()
     spec["components"] = [

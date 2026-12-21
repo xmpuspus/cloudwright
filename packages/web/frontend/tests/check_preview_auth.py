@@ -18,13 +18,13 @@ SPEC = {
     "components": [{"id": "web", "provider": "aws", "service": "ec2", "tier": 2, "label": "Web", "config": {}}],
     "connections": [],
 }
+DESCRIPTION = "Show a local plan fixture"
+MODIFICATION = "Add a local backup"
 
 
 def open_panel(browser, key, *, storage_fails=False, protected_design=False, design_fallback=False):
     page = browser.new_page(viewport={"width": 1280, "height": 900})
     page.set_default_timeout(8_000)
-    if protected_design:
-        page.add_init_script(f'sessionStorage.setItem("cloudwright-api-key", {json.dumps(key)});')
     if storage_fails:
         page.add_init_script("""
             sessionStorage.setItem("cloudwright-api-key", "");
@@ -38,7 +38,7 @@ def open_panel(browser, key, *, storage_fails=False, protected_design=False, des
         """)
     requests = []
     other_requests = []
-    state = {"redirect": False, "design_requests": [], "analysis_requests": []}
+    state = {"redirect": False, "key": key, "design_requests": [], "analysis_requests": []}
 
     def reply(route):
         request = route.request
@@ -50,8 +50,8 @@ def open_panel(browser, key, *, storage_fails=False, protected_design=False, des
         path = request.url[len(ORIGIN) :]
         if path in ("/api/design/stream", "/api/design", "/api/modify/stream", "/api/modify"):
             if protected_design:
-                accepted = request.header_value("x-api-key") == key
-                state["design_requests"].append((path, accepted))
+                accepted = request.header_value("x-api-key") == state["key"]
+                state["design_requests"].append((path, request.post_data_json, accepted))
                 if not accepted:
                     return route.fulfill(status=401, json={"detail": "Invalid or missing API key"})
                 if design_fallback and path.endswith("/stream"):
@@ -62,14 +62,14 @@ def open_panel(browser, key, *, storage_fails=False, protected_design=False, des
             return route.fulfill(json=event)
         if path in ("/api/cost", "/api/validate"):
             if protected_design:
-                accepted = request.header_value("x-api-key") == key
+                accepted = request.header_value("x-api-key") == state["key"]
                 state["analysis_requests"].append((path, accepted))
                 if not accepted:
                     return route.fulfill(status=401, json={"detail": "Invalid or missing API key"})
             return route.fulfill(json={"estimate": None} if path == "/api/cost" else {"results": []})
         if path == "/api/plan":
             data = request.post_data_json
-            accepted = request.header_value("x-api-key") == key
+            accepted = request.header_value("x-api-key") == state["key"]
             requests.append((data["target"], data["run_plan"], accepted))
             if not accepted:
                 return route.fulfill(status=401, json={"detail": "Invalid or missing API key"})
@@ -87,10 +87,11 @@ def open_panel(browser, key, *, storage_fails=False, protected_design=False, des
 
     page.route("**/*", reply)
     page.goto(ORIGIN)
-    prompt = page.get_by_label("Describe your architecture")
-    prompt.fill("Show a local plan fixture")
-    prompt.press("Enter")
-    page.locator("#tab-plan").click()
+    if not protected_design:
+        prompt = page.get_by_label("Describe your architecture")
+        prompt.fill(DESCRIPTION)
+        prompt.press("Enter")
+        page.locator("#tab-plan").click()
     return page, requests, other_requests, state
 
 
@@ -108,29 +109,75 @@ def retry_stage(page, key, action, retry, outcome, screenshot=None):
     assert page.get_by_label("Server API key").count() == 0
 
 
+def enter_design_key(page, key, action):
+    page.get_by_role("alert").get_by_text("This server requires its API key.").wait_for()
+    field = page.get_by_label("Server API key")
+    assert field.get_attribute("type") == "password"
+    assert field.evaluate("(element) => element === document.activeElement")
+    field.fill(key)
+    page.get_by_role("button", name=action, exact=True).click()
+    field.wait_for(state="hidden")
+
+
 def check_protected_design(browser, key, *, fallback):
     page, requests, _, state = open_panel(browser, key, protected_design=True, design_fallback=fallback)
+    assert page.evaluate("() => sessionStorage.getItem('cloudwright-api-key') === null")
+    prompt = page.get_by_label("Describe your architecture")
+    prompt.fill(DESCRIPTION)
+    prompt.press("Enter")
+    page.get_by_label("Server API key").wait_for()
+    design_body = {"description": DESCRIPTION}
+    assert state["design_requests"] == [("/api/design/stream", design_body, False)]
+    enter_design_key(page, key, "Retry design")
+    page.get_by_text("Designed", exact=False).wait_for()
+    assert page.get_by_test_id("msg-user").all_text_contents() == [DESCRIPTION]
+    expected = [("/api/design/stream", design_body, False), ("/api/design/stream", design_body, True)]
+    if fallback:
+        expected.append(("/api/design", design_body, True))
+    assert state["design_requests"] == expected
+
+    page.locator("#tab-plan").click()
     page.get_by_role("button", name="Validate configuration", exact=True).click()
     page.get_by_text("Preview skipped", exact=True).wait_for()
     assert requests == [("terraform", False, True)]
     expected_analysis = [("/api/cost", True), ("/api/validate", True)] if fallback else []
     assert sorted(state["analysis_requests"]) == expected_analysis
 
-    instruction = page.get_by_label("Describe your architecture")
-    instruction.fill("Add a local backup")
-    response_path = "**/api/modify" if fallback else "**/api/modify/stream"
-    with page.expect_response(response_path) as response:
-        instruction.press("Enter")
-    assert response.value.ok
+    replacement_key = key + "-rotated"
+    state["key"] = replacement_key
+    prompt.fill(MODIFICATION)
+    prompt.press("Enter")
+    page.get_by_label("Server API key").wait_for()
+    modify_body = {"spec": SPEC, "instruction": MODIFICATION}
+    expected.append(("/api/modify/stream", modify_body, False))
+    assert state["design_requests"] == expected
+    enter_design_key(page, replacement_key, "Retry modification")
     page.get_by_text("Modified", exact=False).wait_for()
-    expected = [("/api/design/stream", True)]
+    expected.append(("/api/modify/stream", modify_body, True))
     if fallback:
-        expected.append(("/api/design", True))
-    expected.append(("/api/modify/stream", True))
-    if fallback:
-        expected.append(("/api/modify", True))
+        expected.append(("/api/modify", modify_body, True))
     assert state["design_requests"] == expected
     assert sorted(state["analysis_requests"]) == sorted(expected_analysis * 2)
+    assert page.get_by_test_id("msg-user").all_text_contents() == [DESCRIPTION, MODIFICATION]
+    assert page.evaluate("key => sessionStorage.getItem('cloudwright-api-key') === key", replacement_key)
+    if not fallback:
+        state["key"] = replacement_key + "-again"
+        prompt.fill("Resize the local service")
+        prompt.press("Enter")
+        field = page.get_by_label("Server API key")
+        field.wait_for()
+        assert state["design_requests"] == [
+            *expected,
+            ("/api/modify/stream", {"spec": SPEC, "instruction": "Resize the local service"}, False),
+        ]
+
+        page.locator('.react-flow__node[data-id="web"]').click()
+        drawer = page.get_by_role("complementary", name="Edit Web")
+        drawer.get_by_label("Label", exact=True).fill("New local label")
+        drawer.get_by_role("button", name="Apply", exact=True).click()
+        field.wait_for(state="hidden")
+        assert page.get_by_text("New local label", exact=True).count() > 0
+        assert len(state["design_requests"]) == len(expected) + 1
     page.close()
 
 

@@ -12,8 +12,8 @@ import SpecPanel from "./components/SpecPanel";
 import ConfirmDialog from "./components/ConfirmDialog";
 import EmptyState from "./components/EmptyState";
 import Icon, { type IconName } from "./components/Icon";
-import { parseApiError, formatApiError } from "./lib/apiError";
-import { apiKeyRequest, savedApiKey } from "./lib/sessionApiKey";
+import { parseApiError } from "./lib/apiError";
+import { fetchWithApiKey, saveApiKey } from "./lib/sessionApiKey";
 import { useTheme } from "./lib/theme";
 import { useToast } from "./lib/toast";
 
@@ -153,12 +153,25 @@ function renderMarkdown(text: string): React.ReactNode[] {
   });
 }
 
-function postArchitecture(path: string, payload: object, signal?: AbortSignal): Promise<Response> {
-  const endpoint = `${API_BASE}/${path}`;
-  const authentication = apiKeyRequest(endpoint, savedApiKey());
-  const headers = new Headers(authentication.headers);
-  headers.set("Content-Type", "application/json");
-  return fetch(endpoint, { ...authentication, method: "POST", headers, body: JSON.stringify(payload), signal });
+function postArchitecture(path: string, payload: object | string, signal?: AbortSignal): Promise<Response> {
+  const body = typeof payload === "string" ? payload : JSON.stringify(payload);
+  return fetchWithApiKey(`${API_BASE}/${path}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body, signal,
+  });
+}
+
+interface ArchitectureTurn {
+  instruction: string;
+  path: "design" | "modify";
+  body: string;
+  streaming: boolean;
+}
+
+class ArchitectureKeyRequired extends Error {}
+
+async function checkArchitectureResponse(response: Response) {
+  if (response.status === 401) throw new ArchitectureKeyRequired();
+  if (!response.ok) throw new Error(await parseApiError(response));
 }
 
 async function enrichSpec(
@@ -196,14 +209,12 @@ interface StreamCallbacks {
 /** Reads the SSE stream. Throws on a transport failure or a server `error` event,
  *  so the caller can decide whether a retry is safe. */
 async function streamDesignOrModify(
-  isModify: boolean,
-  payload: object,
+  turn: ArchitectureTurn,
   callbacks: StreamCallbacks,
   signal?: AbortSignal,
 ) {
-  const response = await postArchitecture(isModify ? "modify/stream" : "design/stream", payload, signal);
-
-  if (!response.ok) throw new Error(await parseApiError(response));
+  const response = await postArchitecture(`${turn.path}/stream`, turn.body, signal);
+  await checkArchitectureResponse(response);
 
   const reader = response.body?.getReader();
   if (!reader) throw new Error("Streaming is not available in this browser.");
@@ -263,12 +274,15 @@ function App() {
   const [visited, setVisited] = useState<Set<TabKey>>(() => new Set<TabKey>(["diagram"]));
   const [mobilePane, setMobilePane] = useState<"chat" | "workspace">("chat");
   const [confirmReset, setConfirmReset] = useState(false);
+  const [pendingTurn, setPendingTurn] = useState<ArchitectureTurn | null>(null);
+  const [keyDraft, setKeyDraft] = useState("");
 
   const [modifyInput, setModifyInput] = useState("");
   const [validationSummary, setValidationSummary] = useState<{ passed: number; total: number } | null>(null);
   const [lastUsage, setLastUsage] = useState<UsageInfo | null>(null);
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const keyInputRef = useRef<HTMLInputElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const abortRef = useRef<AbortController | null>(null);
@@ -281,6 +295,10 @@ function App() {
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages, loadingStage]);
+
+  useEffect(() => {
+    if (pendingTurn) keyInputRef.current?.focus();
+  }, [pendingTurn]);
 
   const selectTab = useCallback((key: TabKey) => {
     setActiveTab(key);
@@ -296,21 +314,18 @@ function App() {
     node.style.height = `${Math.min(node.scrollHeight, 168)}px`;
   }, [input]);
 
-  const runTurn = useCallback(
-    async (instruction: string, options: { echoUser: boolean }) => {
-      const isModify = currentSpec !== null;
+  const runArchitecture = useCallback(
+    async (turn: ArchitectureTurn) => {
+      if (abortRef.current) return;
+      const isModify = turn.path === "modify";
       const controller = new AbortController();
       abortRef.current = controller;
+      setPendingTurn(null);
       setLoadingStage(isModify ? "modifying" : "generating");
 
       let finalSpec: ArchSpec | null = null;
       let finalYaml = "";
-      let streamFailed = false;
-      let streamError: unknown = null;
-
-      if (options.echoUser) {
-        setMessages((prev) => [...prev, { role: "user", content: instruction }]);
-      }
+      let streaming = turn.streaming;
 
       const callbacks: StreamCallbacks = {
         onStage: (stage) => {
@@ -342,25 +357,20 @@ function App() {
       };
 
       try {
-        const payload = isModify ? { spec: currentSpec, instruction } : { description: instruction };
-
-        try {
-          await streamDesignOrModify(isModify, payload, callbacks, controller.signal);
-        } catch (err) {
-          if (controller.signal.aborted) throw err;
-          streamFailed = true;
-          streamError = err;
+        if (streaming) {
+          try {
+            await streamDesignOrModify(turn, callbacks, controller.signal);
+          } catch (err) {
+            if (controller.signal.aborted || err instanceof ArchitectureKeyRequired || finalSpec !== null) throw err;
+            streaming = false;
+          }
         }
 
-        // Retry without streaming only when the stream produced nothing. Retrying
-        // after a spec arrived would bill a second generation and overwrite the first.
-        if (streamFailed && finalSpec !== null) throw streamError;
-
-        if (streamFailed) {
+        if (!streaming) {
           setLoadingStage(isModify ? "modifying" : "generating");
-          const res = await postArchitecture(isModify ? "modify" : "design", payload, controller.signal);
+          const res = await postArchitecture(turn.path, turn.body, controller.signal);
+          await checkArchitectureResponse(res);
           const data = await res.json();
-          if (!res.ok) throw new Error(formatApiError(data));
           finalYaml = data.yaml;
           if (data.usage) setLastUsage(data.usage as UsageInfo);
 
@@ -391,6 +401,10 @@ function App() {
       } catch (err) {
         if (controller.signal.aborted) {
           setMessages((prev) => [...prev, { role: "assistant", content: "Stopped.", isError: true }]);
+        } else if (err instanceof ArchitectureKeyRequired) {
+          setMobilePane("chat");
+          setKeyDraft("");
+          setPendingTurn({ ...turn, streaming });
         } else {
           const text = err instanceof Error ? err.message : "Unknown error";
           setMessages((prev) => [...prev, { role: "assistant", content: `Error: ${text}`, isError: true }]);
@@ -402,15 +416,32 @@ function App() {
         inputRef.current?.focus();
       }
     },
-    [currentSpec, notify, selectTab],
+    [notify, selectTab],
   );
+
+  const runTurn = useCallback((instruction: string) => {
+    if (abortRef.current || pendingTurn) return;
+    const path = currentSpec ? "modify" : "design";
+    const payload = currentSpec ? { spec: currentSpec, instruction } : { description: instruction };
+    setMessages((prev) => [...prev, { role: "user", content: instruction }]);
+    void runArchitecture({ path, instruction, body: JSON.stringify(payload), streaming: true });
+  }, [currentSpec, pendingTurn, runArchitecture]);
+
+  function submitArchitectureKey(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const key = keyDraft.trim();
+    if (!key || !pendingTurn || abortRef.current) return;
+    saveApiKey(key);
+    setKeyDraft("");
+    void runArchitecture(pendingTurn);
+  }
 
   const sendMessage = useCallback(() => {
     const text = input.trim();
-    if (!text || busy) return;
+    if (!text || busy || pendingTurn) return;
     setInput("");
-    void runTurn(text, { echoUser: true });
-  }, [busy, input, runTurn]);
+    runTurn(text);
+  }, [busy, input, pendingTurn, runTurn]);
 
   const stopGeneration = useCallback(() => {
     abortRef.current?.abort();
@@ -418,6 +449,8 @@ function App() {
 
   const resetSession = useCallback(() => {
     setConfirmReset(false);
+    setPendingTurn(null);
+    setKeyDraft("");
     setCurrentSpec(null);
     setMessages([]);
     setValidationSummary(null);
@@ -455,6 +488,8 @@ function App() {
 
   const handleSpecChange = useCallback(
     async (updatedSpec: ArchSpec) => {
+      setPendingTurn(null);
+      setKeyDraft("");
       setCurrentSpec(updatedSpec);
       setValidationSummary(null);
       try {
@@ -615,12 +650,45 @@ function App() {
         </div>
 
         <div className="composer">
+          {pendingTurn && (
+            <form onSubmit={submitArchitectureKey}>
+              <p id="design-key-error" className="callout callout--danger" role="alert">
+                This server requires its API key.
+              </p>
+              <label className="field-label" htmlFor="design-api-key">Server API key</label>
+              <input
+                ref={keyInputRef}
+                id="design-api-key"
+                className="field"
+                type="password"
+                autoComplete="off"
+                aria-describedby="design-key-error"
+                value={keyDraft}
+                onChange={(event) => setKeyDraft(event.target.value)}
+                required
+              />
+              <div className="composer__hint">
+                <button className="btn btn--primary btn--sm" type="submit" disabled={!keyDraft.trim()}>
+                  {pendingTurn.path === "design" ? "Retry design" : "Retry modification"}
+                </button>
+                <button className="btn btn--sm" type="button" onClick={() => {
+                  setInput(pendingTurn.instruction);
+                  setPendingTurn(null);
+                  setKeyDraft("");
+                  requestAnimationFrame(() => inputRef.current?.focus());
+                }}>
+                  Edit request
+                </button>
+              </div>
+            </form>
+          )}
           <div className="composer__box">
             <textarea
               ref={inputRef}
               className="composer__input"
               rows={1}
               value={input}
+              disabled={pendingTurn !== null}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
                 // isComposing guard: an input method confirming a candidate also fires Enter.
@@ -638,7 +706,7 @@ function App() {
                 Stop
               </button>
             ) : (
-              <button className="btn btn--primary btn--sm" onClick={sendMessage} disabled={!input.trim()}>
+              <button className="btn btn--primary btn--sm" onClick={sendMessage} disabled={!input.trim() || pendingTurn !== null}>
                 <Icon name="send" size={13} />
                 Send
               </button>
@@ -800,25 +868,25 @@ function App() {
                       className="field"
                       value={modifyInput}
                       aria-label="Modification instruction"
-                      disabled={busy}
+                      disabled={busy || pendingTurn !== null}
                       onChange={(e) => setModifyInput(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
                         const instruction = modifyInput.trim();
                         if (!instruction || busy) return;
                         setModifyInput("");
-                        void runTurn(instruction, { echoUser: true });
+                        runTurn(instruction);
                       }}
                       placeholder="e.g. Add a Redis cache between web and database"
                     />
                     <button
                       className="btn btn--primary"
-                      disabled={busy || !modifyInput.trim()}
+                      disabled={busy || pendingTurn !== null || !modifyInput.trim()}
                       onClick={() => {
                         const instruction = modifyInput.trim();
                         if (!instruction) return;
                         setModifyInput("");
-                        void runTurn(instruction, { echoUser: true });
+                        runTurn(instruction);
                       }}
                     >
                       Apply

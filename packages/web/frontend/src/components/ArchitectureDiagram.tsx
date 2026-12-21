@@ -20,6 +20,7 @@ import NodeSidePanel from "./NodeSidePanel";
 import CatalogDrawer from "./CatalogDrawer";
 import ConfirmDialog from "./ConfirmDialog";
 import { parseApiError } from "../lib/apiError";
+import { fetchWithApiKey } from "../lib/sessionApiKey";
 import { useToast } from "../lib/toast";
 
 interface Component {
@@ -623,7 +624,7 @@ function ArchitectureDiagram({
 
   const handleExport = useCallback(async (format: "svg" | "png") => {
     try {
-      const res = await fetch(`${API_BASE}/export`, {
+      const res = await fetchWithApiKey(`${API_BASE}/export`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ spec, format }),
@@ -818,7 +819,7 @@ function ArchitectureDiagram({
 
   const handleAddModule = useCallback(async (moduleId: string) => {
     try {
-      const response = await fetch(`${API_BASE}/modules/${encodeURIComponent(moduleId)}`);
+      const response = await fetchWithApiKey(`${API_BASE}/modules/${encodeURIComponent(moduleId)}`);
       if (!response.ok) {
         notify(await parseApiError(response));
         return;
@@ -887,7 +888,7 @@ function ArchitectureDiagram({
 
   const handleCheckStandards = useCallback(async () => {
     try {
-      const response = await fetch(`${API_BASE}/canvas/validate`, {
+      const response = await fetchWithApiKey(`${API_BASE}/canvas/validate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ spec }),

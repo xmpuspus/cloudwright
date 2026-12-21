@@ -24,6 +24,7 @@ WORKFLOW = ".github/workflows/cloudwright-pr-preview.yml"
 MAX_ZIP = 128 * 1024
 MAX_JSON = 256 * 1024
 SHA = re.compile(r"[0-9a-f]{40}")
+SCOPE_SHA256 = re.compile(r"[0-9a-f]{64}")
 REPO = re.compile(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+")
 IDENTIFIER = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.:/ -]{0,100}")
 # Use the producer's length bound and retain the legacy leading underscore.
@@ -261,6 +262,7 @@ class ReportedPrice(NamedTuple):
     partial: bool
     complete: bool
     comparable_omissions: int | None
+    omitted_transfer_scope_sha256: str | None
 
 
 def _reported_price(estimate, *, legacy):
@@ -284,13 +286,18 @@ def _reported_price(estimate, *, legacy):
     complete = complete_rows and unpriced == omitted == 0 and not partial
     comparable_rows = complete_rows or (legacy and not has_row_counts)
     comparable_omissions = omitted if omitted and unpriced == 0 and comparable_rows else None
+    scope = estimate.get("omitted_transfer_scope_sha256")
+    require(
+        scope is None or (isinstance(scope, str) and SCOPE_SHA256.fullmatch(scope)),
+        "Unexpected omitted transfer scope.",
+    )
     total, subtotal = estimate.get("monthly_total"), estimate.get("priced_subtotal")
     require(all(value is None or _bounded_price(value) for value in (total, subtotal)), "Unexpected published price.")
     if complete and total is not None and subtotal is not None:
         require(subtotal <= total, "Priced subtotal exceeds the complete monthly total.")
-    if subtotal is None and (legacy or not partial):
+    if subtotal is None and legacy:
         subtotal = total
-    return ReportedPrice(total, subtotal, partial, complete, comparable_omissions)
+    return ReportedPrice(total, subtotal, partial, complete, comparable_omissions, scope)
 
 
 def _matches_delta(delta, base, head):
@@ -312,6 +319,11 @@ def _paired_prices(cost, base_expense, head_expense):
         require(
             base.monthly_total is None and head.monthly_total is None and comparable,
             "Priced subtotal change requires comparable transfer coverage.",
+        )
+        require(
+            base.omitted_transfer_scope_sha256 is not None
+            and base.omitted_transfer_scope_sha256 == head.omitted_transfer_scope_sha256,
+            "Priced subtotal change requires matching transfer scope.",
         )
     elif basis == "monthly-total":
         require(base.complete and head.complete, "Monthly total change requires complete pricing coverage.")

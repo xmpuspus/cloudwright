@@ -20,6 +20,7 @@ REPO = "owner/repository"
 PAIR = ("a" * 40, "b" * 40)
 RUN = 987
 REPO_ID = 123
+OMITTED_SCOPE = "d" * 64
 REPORT = {
     "base_sha": PAIR[0],
     "head_sha": PAIR[1],
@@ -258,7 +259,8 @@ def test_incomplete_pricing_displays_the_subtotal_when_it_differs_from_the_month
     body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
 
     assert "### Priced monthly subtotals" in body
-    assert "USD 575.59 → USD 650.00 (change unknown)" in body
+    base = "USD 575.59" if legacy else "unknown"
+    assert f"{base} → USD 650.00 (change unknown)" in body
     assert "USD 715.75" not in body
 
 
@@ -274,7 +276,8 @@ def test_explicit_null_basis_does_not_relabel_an_incomplete_monthly_amount_as_a_
     body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
 
     assert "### Priced monthly subtotals" in body
-    assert "USD 575.59 → unknown (change unknown)" in body
+    assert "unknown → unknown (change unknown)" in body
+    assert "USD 575.59" not in body
     assert "USD 715.75" not in body
 
 
@@ -405,7 +408,13 @@ def test_explicit_monthly_total_rejects_incomplete_or_unknown_coverage(side, mis
 
 def test_priced_subtotal_change_uses_the_subtotal_amounts():
     review = REPORT["review"]
-    coverage = {"priced_rows": 4, "reported_rows": 4, "unpriced_count": 0, "omitted_transfers": 3}
+    coverage = {
+        "priced_rows": 4,
+        "reported_rows": 4,
+        "unpriced_count": 0,
+        "omitted_transfers": 3,
+        "omitted_transfer_scope_sha256": OMITTED_SCOPE,
+    }
     cost = {
         **review["cost"],
         "base": {"monthly_total": None, "priced_subtotal": 575.59, **coverage},
@@ -415,10 +424,12 @@ def test_priced_subtotal_change_uses_the_subtotal_amounts():
     body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
     assert "### Priced monthly subtotals" in body
     assert "USD 575.59 → USD 715.75 (change USD +140.16)" in body
+    assert OMITTED_SCOPE not in body
 
 
+@pytest.mark.parametrize("side", ["base", "head"])
 @pytest.mark.parametrize(
-    ("basis", "head_changes", "message"),
+    ("basis", "changes", "message"),
     [
         (None, {}, "basis must appear together"),
         ("other", {}, "Unexpected price change basis"),
@@ -427,19 +438,31 @@ def test_priced_subtotal_change_uses_the_subtotal_amounts():
         ("priced-subtotal", {"unpriced_count": 1}, "requires comparable transfer coverage"),
         ("priced-subtotal", {"priced_rows": None}, "requires comparable transfer coverage"),
         ("priced-subtotal", {"reported_rows": None}, "requires comparable transfer coverage"),
-        ("priced-subtotal", {"monthly_total": 715.75}, "requires comparable transfer coverage"),
-        ("priced-subtotal", {"priced_subtotal": 715.74}, "change does not match"),
+        ("priced-subtotal", {"monthly_total": 700}, "requires comparable transfer coverage"),
+        ("priced-subtotal", {"priced_subtotal": 700}, "change does not match"),
+        ("priced-subtotal", {"priced_subtotal": None}, "change does not match"),
+        ("priced-subtotal", {"omitted_transfer_scope_sha256": None}, "requires matching transfer scope"),
+        ("priced-subtotal", {"omitted_transfer_scope_sha256": "e" * 64}, "requires matching transfer scope"),
+        ("priced-subtotal", {"omitted_transfer_scope_sha256": "D" * 64}, "Unexpected omitted transfer scope"),
+        ("priced-subtotal", {"omitted_transfer_scope_sha256": "d" * 63}, "Unexpected omitted transfer scope"),
     ],
 )
-def test_priced_subtotal_change_checks_coverage_and_amounts(basis, head_changes, message):
+def test_priced_subtotal_change_checks_coverage_and_amounts(side, basis, changes, message):
     review = REPORT["review"]
-    coverage = {"priced_rows": 4, "reported_rows": 4, "unpriced_count": 0, "omitted_transfers": 3}
+    coverage = {
+        "priced_rows": 4,
+        "reported_rows": 4,
+        "unpriced_count": 0,
+        "omitted_transfers": 3,
+        "omitted_transfer_scope_sha256": OMITTED_SCOPE,
+    }
     cost = {
         **review["cost"],
         "base": {"monthly_total": None, "priced_subtotal": 575.59, **coverage},
-        "head": {"monthly_total": None, "priced_subtotal": 715.75, **coverage, **head_changes},
+        "head": {"monthly_total": None, "priced_subtotal": 715.75, **coverage},
         "delta_basis": basis,
     }
+    cost[side].update(changes)
     with pytest.raises(publisher.PublishError, match=message):
         publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
 
@@ -564,13 +587,15 @@ def test_uses_authoritative_pull_lookup_when_the_run_lacks_associations(monkeypa
     assert publisher.resolve_pull(REPO, REPO_ID, run) == (42, PAIR)
 
 
-@pytest.mark.parametrize(("report_run", "report_attempt"), [(RUN, 1), (RUN + 1, 2)])
-def test_writer_rejects_an_artifact_from_a_different_run_or_attempt(tmp_path, monkeypatch, report_run, report_attempt):
+@pytest.fixture
+def completed_run(tmp_path, monkeypatch):
     repository = {"id": REPO_ID, "full_name": REPO}
     run = {
         "id": RUN,
         "run_attempt": 2,
         "head_sha": PAIR[1],
+        "head_branch": "candidate",
+        "pull_requests": [pull()],
         "path": ".github/workflows/cloudwright-pr-preview.yml@refs/heads/main",
         "event": "pull_request",
         "status": "completed",
@@ -583,7 +608,14 @@ def test_writer_rejects_an_artifact_from_a_different_run_or_attempt(tmp_path, mo
     monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
     monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_run")
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
-    monkeypatch.setattr(publisher, "api", lambda endpoint: run)
+    return run
+
+
+@pytest.mark.parametrize(("report_run", "report_attempt"), [(RUN, 1), (RUN + 1, 2)])
+def test_writer_rejects_an_artifact_from_a_different_run_or_attempt(
+    completed_run, monkeypatch, report_run, report_attempt
+):
+    monkeypatch.setattr(publisher, "api", lambda endpoint: completed_run)
     monkeypatch.setattr(publisher, "resolve_pull", lambda *args: (42, PAIR))
     monkeypatch.setattr(
         publisher,
@@ -592,6 +624,55 @@ def test_writer_rejects_an_artifact_from_a_different_run_or_attempt(tmp_path, mo
     )
     with pytest.raises(publisher.PublishError, match="different run or attempt"):
         publisher.main()
+
+
+def test_writer_publishes_the_attempt_two_archive(completed_run, monkeypatch, capsys):
+    report = {**REPORT, "source_run_id": RUN, "source_run_attempt": 2}
+    blob, digest = archive(json.dumps(report))
+    artifact = {
+        "id": 19,
+        "name": f"{publisher.ARTIFACT}-2",
+        "expired": False,
+        "size_in_bytes": len(blob),
+        "digest": digest,
+        "workflow_run": {"id": RUN, "repository_id": REPO_ID, "head_repository_id": REPO_ID, "head_sha": PAIR[1]},
+    }
+    repo = f"repos/{REPO}"
+    run = f"{repo}/actions/runs/{RUN}"
+    live_pull = f"{repo}/pulls/42"
+    listing = f"{run}/artifacts?name={publisher.ARTIFACT}-2&per_page=2"
+    download = f"{repo}/actions/artifacts/19/zip"
+    comments = f"{repo}/issues/42/comments"
+    existing = f"{comments}?per_page=50&page=1&sort=created&direction=asc"
+    responses = {
+        run: completed_run,
+        live_pull: pull(),
+        listing: {"total_count": 1, "artifacts": [artifact]},
+        existing: {"count": 0, "ids": []},
+    }
+    requests = []
+    posted = []
+
+    def fake_github(endpoint, *options, payload=None, limit=None):
+        requests.append(endpoint)
+        if endpoint == download:
+            assert limit == publisher.MAX_ZIP
+            return blob
+        if endpoint == comments:
+            assert options == ("--method", "POST")
+            posted.append(payload["body"])
+            return json.dumps({"id": 11, "body": posted[-1], "user": {"login": publisher.AUTHOR}}).encode()
+        return json.dumps(responses[endpoint]).encode()
+
+    monkeypatch.setattr(publisher, "gh", fake_github)
+    publisher.main()
+
+    assert requests == [run, live_pull, listing, download, existing, live_pull, comments, live_pull]
+    assert len(posted) == 1
+    assert f"/actions/runs/{RUN}/attempts/2) · attempt 2" in posted[0]
+    assert "USD 575.59 → USD 715.75 (change USD +140.16)" in posted[0]
+    assert "PRIVATE_EVIDENCE" not in posted[0]
+    assert "Published the current Cloudwright review." in capsys.readouterr().out
 
 
 def test_matching_comments_paginates_with_the_expected_author_and_marker(monkeypatch):

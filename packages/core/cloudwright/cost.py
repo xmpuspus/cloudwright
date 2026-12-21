@@ -444,9 +444,16 @@ class CostEngine:
         default_region = gcp_provider_region(spec) if spec.provider == "gcp" else spec.region
         region = default_region if isinstance(default_region, str) and default_region else spec.region or "us-east-1"
         rmult = _region_multiplier(region)
+        unsupported_vms = {
+            comp.id
+            for comp in spec.components
+            if comp.service in _VM_SERVICES.values()
+            and _VM_SERVICES.get(comp.provider or spec.provider) != comp.service
+        }
+        unmapped = _unmapped | unsupported_vms
 
         for comp in spec.components:
-            if comp.id in _unmapped:
+            if comp.id in unmapped:
                 unpriced_components.append(comp.id)
                 continue
             effective = _apply_profile(comp, workload_profile) if workload_profile else comp
@@ -480,7 +487,7 @@ class CostEngine:
 
         component_total = round(sum(c.monthly for c in breakdown), 2)
         data_transfer, omitted, defaulted = self._estimate_data_transfer(
-            spec, workload_profile=workload_profile, _unmapped=_unmapped
+            spec, workload_profile=workload_profile, _unmapped=frozenset(unmapped)
         )
         total = round(component_total + data_transfer, 2)
 
@@ -497,6 +504,8 @@ class CostEngine:
             pricing_confidence = "low"
         if unpriced_components:
             pricing_confidence_detail += f", {len(unpriced_components)} unpriced components"
+        if unsupported_vms:
+            pricing_confidence_detail += ", VM services are unsupported for their assigned provider"
         if omitted:
             pricing_confidence_detail += f", {len(omitted)} connections with unknown transfer excluded"
         if defaulted:
@@ -718,6 +727,7 @@ class CostEngine:
         config = comp.config or {}
         if provider == "gcp" and comp.service == "compute_engine":
             config = {**config, "instance_type": compute_machine_type(config)}
+        cloud_sql = provider == "gcp" and comp.service == "cloud_sql"
         base: float | None = None
         from_catalog = False
         confidence = "low"
@@ -729,11 +739,24 @@ class CostEngine:
         # services) — otherwise we fall back to the us-east-1 baseline rescaled by
         # a static multiplier, which is an estimate, not verified catalog data.
         base, region_matched = self.catalog.get_service_pricing_with_match(
-            comp.service, provider, config, pricing_tier=pricing_tier, region=region, require_known_sku=require_known
+            comp.service,
+            provider,
+            config,
+            pricing_tier=pricing_tier,
+            region=region,
+            require_known_sku=require_known or cloud_sql,
         )
+        modeled_cloud_sql = cloud_sql and base is None and not require_known
+        if modeled_cloud_sql:
+            base, region_matched = self.catalog.get_service_pricing_with_match(
+                comp.service, provider, config, pricing_tier=pricing_tier, region=region
+            )
         if base is not None:
             from_catalog = True
-            if region_matched:
+            if modeled_cloud_sql:
+                base *= region_mult
+                is_estimated = True
+            elif region_matched:
                 confidence = "high"
             elif region_mult != 1.0:
                 confidence = "medium"
@@ -755,7 +778,7 @@ class CostEngine:
                 and any(config.get(key) for key in ("instance_class", "node_type", "tier"))
             )
             # Cloud SQL exports a concrete tier even when the design omits it.
-            if has_named_sku or (provider == "gcp" and comp.service == "cloud_sql"):
+            if has_named_sku or cloud_sql:
                 return None, "unknown", False
 
         if base is None:

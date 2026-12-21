@@ -489,6 +489,7 @@ def test_azure_vm_pricing_and_export_share_the_legacy_size_selectors(bundled_eng
 def test_vm_comparison_keeps_unmapped_sizing_out_of_the_target_quote_and_export(bundled_engine, require_known, monthly):
     from cloudwright.exporter.pulumi import render_pulumi_python, render_pulumi_ts
     from cloudwright.exporter.terraform import render
+    from cloudwright.spec import Connection
 
     spec = ArchSpec(
         name="Azure migration",
@@ -510,6 +511,7 @@ def test_vm_comparison_keeps_unmapped_sizing_out_of_the_target_quote_and_export(
                 config={"size": "Standard_D2s_v5"},
             ),
         ],
+        connections=[Connection(source="web", target="worker", estimated_monthly_gb=100)],
     )
     [alternative] = bundled_engine.compare_providers(spec, ["gcp"], require_known=require_known)
     projected = alternative.spec
@@ -521,8 +523,16 @@ def test_vm_comparison_keeps_unmapped_sizing_out_of_the_target_quote_and_export(
         assert alternative.monthly_total == pytest.approx(monthly)
     assert alternative.priced_subtotal == pytest.approx(48.92)
     assert projected.cost_estimate.unpriced_components == ["web"]
+    assert projected.cost_estimate.omitted_transfer_connections == [0]
     assert "No gcp VM SKU equivalent for web (Standard_D4as_v5)" in alternative.key_differences
     assert projected.components[0].config == {"size": "Standard_D4as_v5", "region": "eastus"}
+
+    restored = ArchSpec.model_validate_json(projected.model_dump_json())
+    repriced = bundled_engine.estimate(restored, require_known=require_known)
+    assert repriced.monthly_total == pytest.approx(48.92)
+    assert repriced.unpriced_components == ["web"]
+    assert repriced.omitted_transfer_connections == [0]
+    assert "VM services are unsupported for their assigned provider" in repriced.pricing_confidence_detail
 
     hcl = render(projected)
     assert 'resource "google_compute_instance" "worker"' in hcl

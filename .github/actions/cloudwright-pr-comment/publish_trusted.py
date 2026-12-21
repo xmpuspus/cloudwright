@@ -273,6 +273,8 @@ def _reported_price(estimate, *, legacy):
     )
     has_row_counts = "priced_rows" in estimate or "reported_rows" in estimate
     complete_rows = priced is not None and priced == reported
+    status = estimate.get("status")
+    price_available = status in (None, "estimated", "saved", "partial")
     total, subtotal = estimate.get("monthly_total"), estimate.get("priced_subtotal")
     has_estimate = any(value is not None for value in (priced, reported, total, subtotal))
     unknown_coverage = has_estimate and any(
@@ -284,11 +286,11 @@ def _reported_price(estimate, *, legacy):
         or unknown_coverage
         or (total is None and subtotal is not None)
         or (has_estimate and has_row_counts and not complete_rows)
-        or estimate.get("status") == "partial"
+        or status == "partial"
     )
-    complete = complete_rows and unpriced == omitted == 0 and not partial
+    complete = price_available and complete_rows and unpriced == omitted == 0 and not partial
     comparable_rows = complete_rows or (legacy and not has_row_counts)
-    comparable_omissions = omitted if omitted and unpriced == 0 and comparable_rows else None
+    comparable_omissions = omitted if price_available and omitted and unpriced == 0 and comparable_rows else None
     scope = estimate.get("omitted_transfer_scope_sha256")
     require(
         scope is None or (isinstance(scope, str) and SCOPE_SHA256.fullmatch(scope)),

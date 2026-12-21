@@ -357,15 +357,19 @@ def test_legacy_delta_with_unequal_coverage_still_checks_arithmetic():
         publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
 
 
-def test_explicit_monthly_total_change_uses_complete_estimates():
+@pytest.mark.parametrize("status", [None, "estimated", "saved"])
+def test_explicit_monthly_total_change_uses_complete_estimates(status):
     review = REPORT["review"]
     coverage = {"priced_rows": 4, "reported_rows": 4, "unpriced_count": 0, "omitted_transfers": 0}
     cost = {
         **review["cost"],
-        "base": {**review["cost"]["base"], **coverage},
-        "head": {**review["cost"]["head"], **coverage},
         "delta_basis": "monthly-total",
     }
+    for side in ("base", "head"):
+        amount = review["cost"][side]["monthly_total"]
+        cost[side] = dict(coverage, monthly_total=amount, priced_subtotal=amount)
+        if status is not None:
+            cost[side]["status"] = status
     body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
 
     assert "### Monthly estimates" in body
@@ -412,6 +416,8 @@ def test_explicit_price_basis_with_missing_delta_is_rejected(basis):
         ((), {"unpriced_count": 1}),
         ((), {"omitted_transfers": 3}),
         ((), {"status": "partial"}),
+        ((), {"status": "failed"}),
+        ((), {"status": "missing"}),
     ],
 )
 def test_explicit_monthly_total_rejects_incomplete_or_unknown_coverage(side, missing_fields, extra_fields):
@@ -442,6 +448,7 @@ def test_explicit_monthly_total_rejects_incomplete_or_unknown_coverage(side, mis
 def test_priced_subtotal_change_uses_the_subtotal_amounts(omitted, scope, error):
     review = REPORT["review"]
     coverage = {
+        "status": "partial",
         "priced_rows": 4,
         "reported_rows": 4,
         "unpriced_count": 0,
@@ -474,6 +481,8 @@ def test_priced_subtotal_change_uses_the_subtotal_amounts(omitted, scope, error)
         ("monthly-total", {}, "requires complete pricing coverage"),
         ("priced-subtotal", {"omitted_transfers": 2}, "requires comparable transfer coverage"),
         ("priced-subtotal", {"unpriced_count": 1}, "requires comparable transfer coverage"),
+        ("priced-subtotal", {"status": "failed"}, "requires comparable transfer coverage"),
+        ("priced-subtotal", {"status": "missing"}, "requires comparable transfer coverage"),
         ("priced-subtotal", {"priced_rows": None}, "requires comparable transfer coverage"),
         ("priced-subtotal", {"reported_rows": None}, "requires comparable transfer coverage"),
         ("priced-subtotal", {"monthly_total": 700}, "requires comparable transfer coverage"),

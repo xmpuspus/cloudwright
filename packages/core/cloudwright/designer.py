@@ -44,7 +44,8 @@ _COMPARISON_TARGET = re.compile(
     + r")\b"
 )
 _COMPARISON_REQUEST = re.compile(
-    r"^\s*(?:(?:please|help me|(?:can|could|should|would) (?:you|we)|i want to|we need to)\s+)?"
+    r"^\s*(?:(?:please|help me|(?:can|could|should|would) (?:you|we)|"
+    r"how (?:can|could|do|should) (?:i|we|you)|i want to|we need to)\s+)?"
     r"(?:compar(?:e|ing)|calculate the tco)\b"
 )
 _IMPORT_REQUEST = re.compile(
@@ -52,22 +53,29 @@ _IMPORT_REQUEST = re.compile(
     r"|\bimport(?:ing)?\s+(?:(?:our|my|your|the|an?|this|existing|current|aws|gcp|azure)\s+){0,5}"
     r"(?:vpc|infrastructure|architectures?|deployments?|topolog(?:y|ies)|terraform|cloudformation)\b"
 )
+_INFRASTRUCTURE_OBJECT = (
+    r"(?:(?:our|my|your|the|an?|this|existing|current|production|on-premises|legacy|cloud|aws|gcp|azure)\s+){0,6}"
+    r"(?:workloads?|infrastructure|architectures?|deployments?|databases?|services?|clusters?|systems?)\b"
+)
 _MIGRATION_REQUEST = re.compile(
-    r"^\s*(?:(?:please|help me|(?:can|could|should|would) (?:you|we)|i want to|we need to)\s+)?"
+    r"^\s*(?:(?:please|help (?:me|us)|(?:can|could|should|would) (?:you|we)|i want to|we need to)\s+)?"
     r"(?:migrat(?:e|ing)|re-architect(?:ing)?|moderniz(?:e|ing))\b"
-    r"|\b(?:i|we)\s+(?:am|are|will|plan to|intend to|have to)\s+"
+    r"|(?:^|[.!?]\s+)\s*(?:i|we)\s+(?:am|are|will|plan to|intend to|have to)\s+"
     r"(?:migrat(?:e|ing)|re-architect(?:ing)?|moderniz(?:e|ing))\b"
-    r"|\b(?:migrat(?:e|ing)|re-architect(?:ing)?|moderniz(?:e|ing))\b[^.!?\n]{0,80}\b(?:to|from)\s+"
-    r"(?:aws|amazon web services|gcp|google cloud|azure|microsoft azure|databricks)\b"
+    rf"|\b(?:migrat(?:e|ing)|re-architect(?:ing)?|moderniz(?:e|ing))\s+{_INFRASTRUCTURE_OBJECT}"
 )
 _MIGRATION_MOVE = re.compile(
     r"^\s*(?:(?:please|help me|(?:can|could|should|would) (?:you|we)|i want to|we need to)\s+)?"
     r"(?:move|transition)\s+to\b"
-    r"|\b(?:mov(?:e|ing)|transition(?:ing)?)\s+to\s+"
-    r"(?:aws|amazon web services|gcp|google cloud|azure|microsoft azure|databricks)\b"
-    r"|\b(?:mov(?:e|ing)|transition(?:ing)?)\s+"
-    r"(?:(?:our|my|your|the|an?|this|existing|current|production|on-premises)\s+){0,5}"
-    r"(?:workloads?|infrastructure|architectures?|deployments?|databases?|services?)\s+to\b"
+    r"|(?:^|[.!?]\s+)\s*(?:i|we)\s+(?:am|are|will|plan to|intend to|have to)\s+"
+    r"(?:mov(?:e|ing)|transition(?:ing)?)\s+to\b"
+    rf"|\b(?:mov(?:e|ing)|transition(?:ing)?)\s+{_INFRASTRUCTURE_OBJECT}\s+to\b"
+)
+_MIGRATION_PLAN = re.compile(
+    r"^\s*(?:(?:please|help (?:me|us)|(?:can|could|should|would) (?:you|we)(?: help (?:me|us))?)\s+)?"
+    r"(?:(?:i|we)\s+(?:need|want|would like)(?:\s+to)?\s+)?"
+    r"(?:(?:plan|design|prepare|create|build|give (?:me|us)|show (?:me|us))\s+)?"
+    r"(?:an?\s+)?migration\b[^.!?\n]{0,100}\b(?:to|from)\b"
 )
 _MODIFICATION_FIELDS = (
     "\nRead the requested modification from the JSON request field. "
@@ -415,7 +423,7 @@ class Architect:
         if (
             _MIGRATION_REQUEST.search(desc_lower)
             or _MIGRATION_MOVE.search(desc_lower)
-            or re.search(r"\bmigration\b.{0,100}\b(?:to|from)\b", desc_lower)
+            or _MIGRATION_PLAN.search(desc_lower)
         ):
             return MIGRATION_SYSTEM
         if has_intent(import_keywords):

@@ -23,6 +23,7 @@ TESTS = {
         "test_post_validate_conditional",
         "test_llm_provider",
         "test_constraint_propagation",
+        "test_conversation_context",
         "test_architect_chat",
     ),
     "core-schema": ("test_spec", "test_parsing_robust", "test_boundary_in_spec", "test_connection_kind"),

@@ -441,7 +441,7 @@ def test_provider_comparison_materializes_profile_sizing_in_the_exportable_desig
     assert alternative.total_complete
     assert alternative.monthly_total == pytest.approx(545.30)
     assert "count        = 6" in render(projected)
-    assert "for web_replica in range(6):" in render_pulumi_python(projected)
+    assert "while web_replica < 6:" in render_pulumi_python(projected)
     assert "web_replica < 6;" in render_pulumi_ts(projected)
 
     reloaded = ArchSpec.model_validate_json(projected.model_dump_json())
@@ -500,11 +500,11 @@ def test_vm_quote_and_exports_agree_on_replicas(bundled_engine, provider, hourly
     ast.parse(python)
     if count in (None, 1):
         assert "count=" not in hcl
-        assert "for web_replica" not in python
+        assert "while web_replica" not in python
         assert "for (let web_replica" not in typescript
     else:
         assert hcl.count(f"count={count}\n") == (2 if provider == "azure" else 1)
-        assert f"for web_replica in range({count}):" in python
+        assert f"while web_replica < {count}:" in python
         assert f"web_replica < {count};" in typescript
     if provider == "azure":
         nic_ref = "azurerm_network_interface.web_nic"

@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock
 
+import pytest
 from cloudwright.architect import ConversationSession
+from cloudwright.designer import Architect
 from cloudwright.exporter.terraform import render
 from cloudwright.spec import ArchSpec, Component
 
@@ -52,6 +54,52 @@ def test_cloud_sql_modify_prompt_preserves_deployment_settings():
     assert "password" not in config
     assert 'availability_type = "REGIONAL"' in render(updated)
     assert "binary_log_enabled = true" in render(updated)
+
+
+@pytest.mark.parametrize("entry_point", ["architect", "session"])
+@pytest.mark.parametrize("selector", ["size", "vm_size", "instance_type", "machine_type"])
+def test_a_rename_preserves_the_azure_vm_sku(entry_point, selector):
+    class RenameModel:
+        model_name = "fixture"
+        pricing = {"input": 0, "output": 0}
+
+        def generate(self, messages, system, max_tokens):
+            prompt = messages[-1]["content"]
+            if prompt.startswith("Current architecture:\n"):
+                payload = prompt.removeprefix("Current architecture:\n").split("\n\nModification: ", 1)[0]
+                design = json.loads(payload)
+            else:
+                design = json.loads(prompt)["architecture"]
+            design["name"] = "Renamed Azure design"
+            return json.dumps(design), {}
+
+        generate_fast = generate
+
+    size = "Standard_D2s_v5"
+    spec = ArchSpec(
+        name="Azure design",
+        provider="azure",
+        region="eastus",
+        components=[
+            Component(
+                id="web",
+                label="Web",
+                service="virtual_machines",
+                provider="azure",
+                config={selector: size, "count": 1, "password": "excluded"},
+            ),
+        ],
+    )
+    if entry_point == "architect":
+        updated = Architect(llm=RenameModel(), repair=False).modify(spec, "Rename the design")
+    else:
+        session = ConversationSession(llm=RenameModel())
+        session.current_spec = spec
+        updated = session.modify("Rename the design")
+    assert updated.name == "Renamed Azure design"
+    assert updated.components[0].config[selector] == size
+    assert "password" not in updated.components[0].config
+    assert f'size="{size}"' in render(updated).replace(" ", "")
 
 
 def test_trim_does_nothing_below_limit():

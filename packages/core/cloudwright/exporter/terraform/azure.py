@@ -10,7 +10,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cloudwright.exporter.comments import line_comment
-from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote
+from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote, replica_name
+from cloudwright.providers import vm_count
 from cloudwright.providers.azure import virtual_machine_size
 
 if TYPE_CHECKING:
@@ -39,9 +40,13 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
     safe_id = c.id.replace("_", "-")
 
     if svc == "virtual_machines":
+        count = vm_count(cfg)
+        count_line = [f"  count               = {count}"] if count != 1 else []
+        nic_index = "[count.index]" if count != 1 else ""
         lines += [
             f'resource "azurerm_network_interface" "{c.id}_nic" {{',
-            f"  name                = {_hcl_quote(f'{safe_id}-nic')}",
+            *count_line,
+            f"  name                = {replica_name(f'{safe_id}-nic', count)}",
             f"  location            = {_LOCATION}",
             f"  resource_group_name = {_RG}",
             "  ip_configuration {",
@@ -52,12 +57,13 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             "}",
             "",
             f'resource "azurerm_linux_virtual_machine" "{c.id}" {{',
-            f"  name                = {_hcl_quote(safe_id)}",
+            *count_line,
+            f"  name                = {replica_name(safe_id, count)}",
             f"  resource_group_name = {_RG}",
             f"  location            = {_LOCATION}",
             f"  size                = {_hcl_quote(virtual_machine_size(cfg))}",
             "  admin_username      = var.db_username",
-            f"  network_interface_ids = [azurerm_network_interface.{c.id}_nic.id]",
+            f"  network_interface_ids = [azurerm_network_interface.{c.id}_nic{nic_index}.id]",
             "  os_disk {",
             '    caching              = "ReadWrite"',
             '    storage_account_type = "Standard_LRS"',

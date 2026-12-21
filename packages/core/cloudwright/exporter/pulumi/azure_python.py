@@ -4,7 +4,16 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.pulumi.common import _dns_name, _py_string, _safe_comment, _var_name
+from cloudwright.deployment_regions import azure_resource_group_region
+from cloudwright.exporter.pulumi.common import (
+    _dns_name,
+    _py_string,
+    _safe_comment,
+    _var_name,
+    python_replica_name,
+    python_replicas,
+)
+from cloudwright.providers import vm_count
 from cloudwright.providers.azure import virtual_machine_size
 
 if TYPE_CHECKING:
@@ -31,9 +40,11 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
     if svc == "virtual_machines":
         size = virtual_machine_size(cfg)
+        count = vm_count(cfg)
+        index = f"{var}_replica"
         lines += [
             f"{var}_nic = azure_native.network.NetworkInterface(",
-            f"    {_py_string(c.id + '-nic')},",
+            f"    {python_replica_name(c.id + '-nic', count, index)},",
             "    resource_group_name=resource_group.name,",
             "    location=resource_group.location,",
             "    ip_configurations=[azure_native.network.NetworkInterfaceIPConfigurationArgs(",
@@ -44,14 +55,14 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             ")",
             "",
             f"{var} = azure_native.compute.VirtualMachine(",
-            f"    {_py_string(c.id)},",
+            f"    {python_replica_name(c.id, count, index)},",
             "    resource_group_name=resource_group.name,",
             "    location=resource_group.location,",
             "    hardware_profile=azure_native.compute.HardwareProfileArgs(",
             f"        vm_size={_py_string(size)},",
             "    ),",
             "    os_profile=azure_native.compute.OSProfileArgs(",
-            f"        computer_name={_py_string(name)},",
+            f"        computer_name={python_replica_name(name, count, index)},",
             "        admin_username=db_username,",
             "        admin_password=db_password,",
             "    ),",
@@ -75,6 +86,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             f'    tags={{"Name": {_py_string(label)}}},',
             ")",
         ]
+        lines = python_replicas(lines, count, index)
 
     elif svc == "aks":
         node_count = int(cfg.get("node_count", 1))
@@ -211,12 +223,13 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
     return "\n".join(lines)
 
 
-def render_azure_preamble() -> list[str]:
+def render_azure_preamble(spec: "ArchSpec") -> list[str]:
+    location = _py_string(azure_resource_group_region(spec))
     return [
         "import pulumi",
         "import pulumi_azure_native as azure_native",
         "",
-        'resource_group = azure_native.resources.ResourceGroup("rg-cloudwright", location="eastus")',
+        f'resource_group = azure_native.resources.ResourceGroup("rg-cloudwright", location={location})',
         "",
         "vnet = azure_native.network.VirtualNetwork(",
         '    "vnet-cloudwright",',

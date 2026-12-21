@@ -71,6 +71,30 @@ def _dns_name(component_id: str) -> str:
     return component_id.replace("_", "-").lower()
 
 
+def python_replica_name(name: str, count: int, index: str) -> str:
+    return _py_string(name) if count == 1 else f'{_py_string(name + "-")} + "{{}}".format({index} + 1)'
+
+
+def ts_replica_name(name: str, count: int, index: str) -> str:
+    return _ts_string(name) if count == 1 else f"{_ts_string(name + '-')} + ({index} + 1)"
+
+
+def python_replicas(lines: list[str], count: int, index: str) -> list[str]:
+    if count == 1:
+        return lines
+    return [f"for {index} in range({count}):", *(f"    {line}" if line else "" for line in lines)]
+
+
+def ts_replicas(lines: list[str], count: int, index: str) -> list[str]:
+    if count == 1:
+        return lines
+    return [
+        f"for (let {index} = 0; {index} < {count}; {index}++) {{",
+        *(f"  {line}" if line else "" for line in lines),
+        "}",
+    ]
+
+
 def header_ts(spec_name: str) -> list[str]:
     """Top-of-file comment for a generated index.ts."""
     return [

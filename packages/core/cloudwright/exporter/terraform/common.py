@@ -48,6 +48,12 @@ def hcl_string(value: str) -> str:
     return _hcl_quote(value)
 
 
+def replica_name(name: str, count: int) -> str:
+    if count == 1:
+        return _hcl_quote(name)
+    return f'format("%s-%d", {_hcl_quote(name)}, count.index + 1)'
+
+
 def _hcl_num(value: object, default: float, *, allow_float: bool = False) -> str:
     """Return a safe numeric HCL literal for ``value``.
 

@@ -34,6 +34,9 @@ TESTS = {
         "test_gcp_deployment_pricing",
         "test_cost_honesty::test_vm_comparison_prices_the_sku_exported_by_the_target",
         "test_cost_honesty::test_azure_vm_pricing_and_export_share_the_legacy_size_selectors",
+        "test_cost_honesty::test_existing_ec2_vm_uses_the_exported_sku_in_strict_comparison",
+        "test_cost_honesty::test_vm_quote_and_exports_agree_on_replicas",
+        "test_cost_honesty::test_invalid_vm_counts_are_rejected_in_both_price_policies_and_exports",
     ),
     "core-policy": (
         "test_change_review",
@@ -93,6 +96,8 @@ ROUTES = {
     "packages/core/cloudwright/llm/__init__.py": (*DESIGN, "web-health"),
     "packages/core/cloudwright/parsing.py": (*DESIGN, "core-price"),
     "packages/core/cloudwright/planner.py": PLAN,
+    "packages/core/cloudwright/providers/__init__.py": (*PLAN, *PRICING, "core-design"),
+    "packages/core/cloudwright/providers/aws.py": (*PLAN, *PRICING, "core-design"),
     "packages/core/cloudwright/providers/gcp.py": (*PLAN, *PRICING, "core-design"),
     "packages/core/cloudwright/scorer.py": REVIEW,
     "packages/core/cloudwright/session.py": (*DESIGN, "core-session", "mcp-session"),

@@ -94,7 +94,7 @@ def register(mcp: FastMCP) -> None:
         changed fields, findings, policy decisions, and evidence identity.
         An omitted baseline preserves the current review and leaves the comparison unknown.
         """
-        from cloudwright.change_review import ChangeReviewOptions
+        from cloudwright.change_review import ChangeReviewOptions, InvalidReviewPricing, validate_review_pricing
         from cloudwright.change_review import review_change as compare_revisions
         from cloudwright.spec import ArchSpec
 
@@ -109,7 +109,10 @@ def register(mcp: FastMCP) -> None:
                 saved=saved,
                 requirements=requirements or [],
             )
+            validate_review_pricing(baseline, proposal, saved=options.saved)
             result = compare_revisions(baseline, proposal, options, base_git_sha=base_sha, head_git_sha=head_sha)
+        except InvalidReviewPricing as exc:
+            return CallToolResult(content=[TextContent(type="text", text=str(exc))], isError=True)
         except (ValueError, TypeError, ArithmeticError):
             message = "Invalid architecture revision or review options."
             return CallToolResult(content=[TextContent(type="text", text=message)], isError=True)

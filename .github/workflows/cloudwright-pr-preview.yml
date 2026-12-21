@@ -1,26 +1,22 @@
 name: Cloudwright PR Preview
 
-# Runs a read-only preview on PRs that touch infrastructure-shaped files.
-# The job summary records changes against the base branch.
-#
-# Setup:
-#   1. Copy this file into your repo at .github/workflows/cloudwright-pr-preview.yml
-#   2. Adjust `spec-path` and `compliance` to match your repo layout
-#
-# Customizing the trigger paths: cost/validate only run when the spec file
-# itself changes. Add or remove globs in `paths` below to fit your project.
-
 on:
   pull_request:
     paths:
+      - '**/*.yaml'
+      - '**/*.yml'
+      - '**/*.json'
       - '**/*.tf'
+      - '**/*.tfvars'
       - '**/*.tfstate'
-      - 'cloudwright.yaml'
-      - 'cloudwright.yml'
-      - 'spec.yaml'
-      - 'spec.yml'
-      - '**/cloudwright.yaml'
-      - '**/spec.yaml'
+      - '**/*.tfstate.backup'
+      - '.cloudwright/**'
+      - '.github/actions/cloudwright*/**'
+      - '.github/workflows/cloudwright-pr-preview.yml'
+
+concurrency:
+  group: cloudwright-pr-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -32,19 +28,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0  # full history so the action can read base spec
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Cloudwright PR preview
-        id: preview
+      - name: Advisory architecture review
         uses: ./.github/actions/cloudwright-pr-comment
         with:
-          spec-path: cloudwright.yaml
+          spec-path: ${{ vars.CLOUDWRIGHT_SPEC_PATH || 'packages/core/cloudwright/data/templates/three_tier_web.yaml' }}
+          discover-spec: ${{ vars.CLOUDWRIGHT_SPEC_PATH == '' }}
           compliance: soc2
+          install-source: candidate
           comment: 'false'
-          # workload-profile: medium
-
-      - name: Write preview summary
-        env:
-          REPORT: ${{ steps.preview.outputs.comment-body }}
-        run: cat -- "$REPORT" >> "$GITHUB_STEP_SUMMARY"
+          artifact-name: cloudwright-pr-review-v1-${{ github.run_attempt }}

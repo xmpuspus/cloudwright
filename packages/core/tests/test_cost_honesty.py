@@ -483,3 +483,51 @@ def test_azure_vm_pricing_and_export_share_the_legacy_size_selectors(bundled_eng
 
     spec.components[0].config["size"] = "Unknown_Azure_VM_SKU"
     assert bundled_engine.estimate(spec, require_known=True).unpriced_components == ["web"]
+
+
+@pytest.mark.parametrize(("require_known", "monthly"), [(False, 48.92), (True, None)])
+def test_vm_comparison_keeps_unmapped_sizing_out_of_the_target_quote_and_export(bundled_engine, require_known, monthly):
+    from cloudwright.exporter.pulumi import render_pulumi_python, render_pulumi_ts
+    from cloudwright.exporter.terraform import render
+
+    spec = ArchSpec(
+        name="Azure migration",
+        provider="azure",
+        region="eastus",
+        components=[
+            Component(
+                id="web",
+                service="virtual_machines",
+                provider="azure",
+                label="Web",
+                config={"size": "Standard_D4as_v5", "region": "eastus"},
+            ),
+            Component(
+                id="worker",
+                service="virtual_machines",
+                provider="azure",
+                label="Worker",
+                config={"size": "Standard_D2s_v5"},
+            ),
+        ],
+    )
+    [alternative] = bundled_engine.compare_providers(spec, ["gcp"], require_known=require_known)
+    projected = alternative.spec
+
+    assert not alternative.total_complete
+    if monthly is None:
+        assert alternative.monthly_total is None
+    else:
+        assert alternative.monthly_total == pytest.approx(monthly)
+    assert alternative.priced_subtotal == pytest.approx(48.92)
+    assert projected.cost_estimate.unpriced_components == ["web"]
+    assert "No gcp VM SKU equivalent for web (Standard_D4as_v5)" in alternative.key_differences
+    assert projected.components[0].config == {"size": "Standard_D4as_v5", "region": "eastus"}
+
+    hcl = render(projected)
+    assert 'resource "google_compute_instance" "worker"' in hcl
+    assert 'resource "google_compute_instance" "web"' not in hcl
+    for program in (hcl, render_pulumi_python(projected), render_pulumi_ts(projected)):
+        assert "e2-standard-2" in program
+        assert "e2-medium" not in program
+        assert "Unsupported" in program

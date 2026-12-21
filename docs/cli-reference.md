@@ -39,7 +39,7 @@ cloudwright design <description> [options]
 | Option | Default | Description |
 |---|---|---|
 | `--provider` | `aws` | Cloud provider: `aws`, `gcp`, `azure`, `databricks` |
-| `--region` | `us-east-1` | Primary region |
+| `--region` | none | Require a deployment region. Without this flag, the template or model selects the region. |
 | `--budget` | none | Monthly budget cap in USD |
 | `--compliance` | none | Compliance framework(s): `hipaa`, `pci-dss`, `soc2`, `fedramp`, `gdpr`. Repeatable. |
 | `--output` / `-o` | auto-save | Write YAML to this file |

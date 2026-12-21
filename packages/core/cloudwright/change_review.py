@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from cloudwright import __version__
 from cloudwright.cost import CostEngine, has_invalid_pricing_quantities
-from cloudwright.critique import CritiqueFinding, CritiqueReport, critique
+from cloudwright.critique import CritiqueFinding, CritiqueReport
 from cloudwright.design_constraints import design_options
 from cloudwright.spec import ArchSpec, ComponentCost, CostEstimate
 from cloudwright.validator import connection_review_scope
@@ -533,6 +533,8 @@ def review_change(
     engine: CostEngine | None = None,
 ) -> ChangeReview:
     """Create paired evidence and leave the two source documents unchanged."""
+    from cloudwright.critique import critique
+
     options = options or ChangeReviewOptions()
     if not options.saved and options.workload_profile is None:
         workload = design_options(head).workload_profile

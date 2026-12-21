@@ -132,7 +132,8 @@ def test_trusted_comment_reports_pricing_coverage_from_the_redacted_archive():
     }
     checked = publisher.unpack_review(*archive(json.dumps(result)))
     body = publisher.render(checked, REPO, RUN, PAIR)
-    assert "USD 575.59 → USD 715.75 (change USD +140.16)" in body
+    assert "### Priced monthly subtotals" in body
+    assert "USD 575.59 → USD 715.75 (change unknown)" in body
     assert "- Base priced subtotal: USD 575.59." in body
     assert "- Head priced subtotal: USD 715.75." in body
     assert "- Base priced rows: 4/4." in body
@@ -144,6 +145,51 @@ def test_trusted_comment_reports_pricing_coverage_from_the_redacted_archive():
     assert "- Base pricing confidence: `high`." in body
     assert "- Head pricing confidence: `low`." in body
     assert "PRIVATE_CATALOG_DESCRIPTION" not in body
+
+
+@pytest.mark.parametrize(
+    ("base_omitted", "head_omitted", "heading", "change"),
+    [
+        (0, 0, "Monthly estimates", "USD +140.16"),
+        (3, 3, "Priced monthly subtotals", "USD +140.16"),
+        (3, 2, "Priced monthly subtotals", "unknown"),
+        (0, 3, "Priced monthly subtotals", "unknown"),
+    ],
+)
+def test_legacy_estimates_use_recorded_transfer_coverage(base_omitted, head_omitted, heading, change):
+    review = REPORT["review"]
+    cost = {
+        **review["cost"],
+        "base": {"monthly_total": 575.59, "unpriced_count": 0, "omitted_transfers": base_omitted},
+        "head": {"monthly_total": 715.75, "unpriced_count": 0, "omitted_transfers": head_omitted},
+    }
+    body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
+    assert f"### {heading}" in body
+    assert f"USD 575.59 → USD 715.75 (change {change})" in body
+
+
+def test_legacy_quote_row_counts_can_mark_component_coverage_incomplete():
+    review = REPORT["review"]
+    cost = {
+        **review["cost"],
+        "base": {
+            "monthly_total": 575.59,
+            "unpriced_count": 0,
+            "omitted_transfers": 3,
+            "priced_rows": 4,
+            "reported_rows": 4,
+        },
+        "head": {
+            "monthly_total": 715.75,
+            "unpriced_count": 0,
+            "omitted_transfers": 3,
+            "priced_rows": 3,
+            "reported_rows": 4,
+        },
+    }
+    body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
+    assert "### Priced monthly subtotals" in body
+    assert "USD 575.59 → USD 715.75 (change unknown)" in body
 
 
 def test_partial_pricing_keeps_unknown_total_and_zero_subtotal_distinct():

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.replicas import replica_prefix
+from cloudwright.exporter.replicas import ReplicaNames
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec
@@ -50,11 +50,11 @@ def hcl_string(value: str) -> str:
     return _hcl_quote(value)
 
 
-def replica_name(name: str, count: int, spec: "ArchSpec") -> str:
+def replica_name(name: str, count: int, replicas: ReplicaNames) -> str:
     primary = _hcl_quote(name)
     if count == 1:
         return primary
-    prefix = _hcl_quote(replica_prefix(name, spec))
+    prefix = _hcl_quote(replicas.prefix(name))
     return f'count.index == 0 ? {primary} : format("%s%d", {prefix}, count.index + 1)'
 
 

@@ -62,6 +62,49 @@ def test_gdpr_recognizes_the_bigquery_eu_location():
 
 
 @pytest.mark.parametrize(
+    ("service", "config", "field", "location"),
+    [
+        ("compute_engine", {}, "zone", "us-central1-a"),
+        ("compute_engine", {"zone": "europe-west1-b"}, "zone", "europe-west1-b"),
+        ("gke", {}, "location", "us-central1"),
+        ("gke", {"location": "europe-west1"}, "location", "europe-west1"),
+        ("gke", {"location": "europe-west1-b"}, "location", "europe-west1-b"),
+        ("cloud_run", {}, "location", "us-central1"),
+        ("cloud_run", {"location": "europe-west1"}, "location", "europe-west1"),
+        ("cloud_storage", {}, "location", "US"),
+        ("cloud_storage", {"location": "EU"}, "location", "EU"),
+        ("bigquery", {}, "location", "US"),
+        ("bigquery", {"location": "EU"}, "location", "EU"),
+        ("cloud_sql", {}, "region", "europe-west2"),
+    ],
+)
+def test_gcp_pulumi_and_terraform_share_effective_locations(service, config, field, location):
+    spec = ArchSpec(
+        name="GCP location comparison",
+        provider="gcp",
+        region="europe-west1",
+        metadata={"gcp_region": "europe-west2"} if service == "cloud_sql" else {},
+        components=[Component(id="workload", label="Workload", provider="gcp", service=service, config=config)],
+    )
+    assert f'{field}="{location}"' in render(spec).replace(" ", "")
+    assert f'{field}="{location}"' in render_pulumi_python(spec)
+    assert f'{field}: "{location}"' in render_pulumi_ts(spec)
+
+
+@pytest.mark.parametrize("service", ["cloud_functions", "memorystore"])
+def test_gcp_terraform_only_service_does_not_get_a_pulumi_location(service):
+    spec = ArchSpec(
+        name="Terraform-only location",
+        provider="gcp",
+        region="europe-west1",
+        components=[Component(id="workload", label="Workload", provider="gcp", service=service)],
+    )
+    assert '= "us-central1"' in render(spec)
+    assert f"Unsupported GCP service: {service}" in render_pulumi_python(spec)
+    assert f"Unsupported GCP service: {service}" in render_pulumi_ts(spec)
+
+
+@pytest.mark.parametrize(
     ("service", "config", "field", "exported_location", "approved"),
     [
         ("memorystore", {}, "region", "us-central1", False),
@@ -70,6 +113,7 @@ def test_gdpr_recognizes_the_bigquery_eu_location():
         ("gke", {"location": "europe-west1-b"}, "location", "europe-west1-b", True),
         ("bigquery", {}, "location", "US", False),
         ("cloud_storage", {"region": "europe-west1"}, "location", "US", False),
+        ("cloud_storage", {"location": "europe-west1"}, "location", "europe-west1", True),
     ],
 )
 def test_design_and_residency_account_for_exported_location(service, config, field, exported_location, approved):
@@ -149,6 +193,10 @@ def test_regional_quote_follows_provider_override_and_explicit_compute_zone(regi
     hcl = render(spec).replace(" ", "")
     assert 'region="europe-west2"' in hcl
     assert 'zone="us-central1-b"' in hcl
+    assert 'region="europe-west2"' in render_pulumi_python(spec)
+    assert 'region: "europe-west2"' in render_pulumi_ts(spec)
+    assert 'zone="us-central1-b"' in render_pulumi_python(spec)
+    assert 'zone: "us-central1-b"' in render_pulumi_ts(spec)
     assert override_quote.region == "europe-west2"
     assert [entry.monthly for entry in european_quote.breakdown] == [365.0, 788.4]
     assert [entry.monthly for entry in override_quote.breakdown] == [365.0, 803.0]

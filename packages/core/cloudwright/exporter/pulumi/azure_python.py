@@ -13,6 +13,7 @@ from cloudwright.exporter.pulumi.common import (
     python_replica_name,
     python_replicas,
 )
+from cloudwright.exporter.replicas import ReplicaNames
 from cloudwright.providers import vm_count
 from cloudwright.providers.azure import virtual_machine_size
 
@@ -30,7 +31,7 @@ SUPPORTED: set[str] = {
 }
 
 
-def render_resource(c: "Component", spec: "ArchSpec") -> str:
+def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | None = None) -> str:
     svc = c.service
     cfg = c.config
     var = _var_name(c.id)
@@ -41,10 +42,11 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
     if svc == "virtual_machines":
         size = virtual_machine_size(cfg)
         count = vm_count(cfg)
+        replicas = replicas or ReplicaNames(spec)
         index = f"{var}_replica"
         lines += [
             f"{var}_nic = azure_native.network.NetworkInterface(",
-            f"    {python_replica_name(c.id + '-nic', count, index, spec)},",
+            f"    {python_replica_name(c.id + '-nic', count, index, replicas)},",
             "    resource_group_name=resource_group.name,",
             "    location=resource_group.location,",
             "    ip_configurations=[azure_native.network.NetworkInterfaceIPConfigurationArgs(",
@@ -55,14 +57,14 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             ")",
             "",
             f"{var} = azure_native.compute.VirtualMachine(",
-            f"    {python_replica_name(c.id, count, index, spec)},",
+            f"    {python_replica_name(c.id, count, index, replicas)},",
             "    resource_group_name=resource_group.name,",
             "    location=resource_group.location,",
             "    hardware_profile=azure_native.compute.HardwareProfileArgs(",
             f"        vm_size={_py_string(size)},",
             "    ),",
             "    os_profile=azure_native.compute.OSProfileArgs(",
-            f"        computer_name={python_replica_name(name, count, index, spec)},",
+            f"        computer_name={python_replica_name(name, count, index, replicas)},",
             "        admin_username=db_username,",
             "        admin_password=db_password,",
             "    ),",
@@ -226,7 +228,6 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 def render_azure_preamble(spec: "ArchSpec") -> list[str]:
     location = _py_string(azure_resource_group_region(spec))
     return [
-        "import pulumi",
         "import pulumi_azure_native as azure_native",
         "",
         f'resource_group = azure_native.resources.ResourceGroup("rg-cloudwright", location={location})',

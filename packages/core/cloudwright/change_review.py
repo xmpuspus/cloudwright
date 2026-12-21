@@ -80,6 +80,8 @@ def validate_review_pricing(base: ArchSpec | None, head: ArchSpec, *, saved: boo
             raise InvalidReviewPricing("Pricing quantities must be finite and non-negative.")
         for component in spec.components:
             keys = _SKU_KEYS | {"tier"} if component.service in _TIER_SKU_SERVICES else _SKU_KEYS
+            if (component.provider or spec.provider) == "azure" and component.service == "virtual_machines":
+                keys = keys | {"size"}
             if any(
                 value is not None and not isinstance(value, str)
                 for key, value in component.config.items()

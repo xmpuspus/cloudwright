@@ -18,6 +18,7 @@ from cloudwright.exporter.pulumi.common import (
     ts_replica_name,
     ts_replicas,
 )
+from cloudwright.exporter.replicas import ReplicaNames
 from cloudwright.providers import vm_count
 from cloudwright.providers.azure import virtual_machine_size
 
@@ -35,7 +36,7 @@ SUPPORTED: set[str] = {
 }
 
 
-def render_resource(c: "Component", spec: "ArchSpec") -> str:
+def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | None = None) -> str:
     svc = c.service
     cfg = c.config
     var = _var_name(c.id)
@@ -46,8 +47,9 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
     if svc == "virtual_machines":
         size = virtual_machine_size(cfg)
         count = vm_count(cfg)
+        replicas = replicas or ReplicaNames(spec)
         index = f"{var}_replica"
-        nic_name = ts_replica_name(c.id + "-nic", count, index, spec)
+        nic_name = ts_replica_name(c.id + "-nic", count, index, replicas)
         lines += [
             f"const {var}Nic = new azure.network.NetworkInterface({nic_name}, {{",
             "  resourceGroupName: resourceGroup.name,",
@@ -59,14 +61,14 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             "  }],",
             "});",
             "",
-            f"const {var} = new azure.compute.VirtualMachine({ts_replica_name(c.id, count, index, spec)}, {{",
+            f"const {var} = new azure.compute.VirtualMachine({ts_replica_name(c.id, count, index, replicas)}, {{",
             "  resourceGroupName: resourceGroup.name,",
             "  location: resourceGroup.location,",
             "  hardwareProfile: {",
             f"    vmSize: {_ts_string(size)},",
             "  },",
             "  osProfile: {",
-            f"    computerName: {ts_replica_name(name, count, index, spec)},",
+            f"    computerName: {ts_replica_name(name, count, index, replicas)},",
             "    adminUsername: dbUsername,",
             "    adminPassword: dbPassword,",
             "  },",

@@ -126,6 +126,7 @@ class ReviewPrice(BaseModel):
     prices_as_of: str | None = None
     unpriced_components: list[str] = Field(default_factory=list)
     omitted_transfer_connections: list[int] = Field(default_factory=list)
+    omitted_transfer_scope_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     defaulted_transfer_connections: list[int] = Field(default_factory=list)
 
 
@@ -389,10 +390,10 @@ def _price(spec: ArchSpec, options: ChangeReviewOptions, engine: CostEngine | No
         return spec, ReviewPrice(status="missing", region=region, reason="No saved quote in this revision.")
     if not math.isfinite(estimate.monthly_total) or not math.isfinite(estimate.data_transfer_monthly):
         return _failed_price(spec, "The priced total is outside the supported range.")
-    return spec.model_copy(update={"cost_estimate": estimate}), _price_details(estimate, options.saved)
+    return spec.model_copy(update={"cost_estimate": estimate}), _price_details(spec, estimate, options.saved)
 
 
-def _price_details(estimate: CostEstimate, saved: bool) -> ReviewPrice:
+def _price_details(spec: ArchSpec, estimate: CostEstimate, saved: bool) -> ReviewPrice:
     partial = bool(estimate.unpriced_components or estimate.omitted_transfer_connections)
     return ReviewPrice(
         status="partial" if partial else "saved" if saved else "estimated",
@@ -406,12 +407,12 @@ def _price_details(estimate: CostEstimate, saved: bool) -> ReviewPrice:
         prices_as_of=estimate.prices_as_of,
         unpriced_components=estimate.unpriced_components,
         omitted_transfer_connections=estimate.omitted_transfer_connections,
+        omitted_transfer_scope_sha256=_omitted_transfer_scope_digest(spec, estimate.omitted_transfer_connections),
         defaulted_transfer_connections=estimate.defaulted_transfer_connections,
     )
 
 
-def _omitted_edges(spec: ArchSpec, price: ReviewPrice) -> Counter | None:
-    omitted = price.omitted_transfer_connections
+def _omitted_transfer_scope_digest(spec: ArchSpec, omitted: list[int]) -> str | None:
     if any(index < 0 or index >= len(spec.connections) for index in omitted):
         return None
     components = {component.id: component for component in spec.components}
@@ -429,7 +430,7 @@ def _omitted_edges(spec: ArchSpec, price: ReviewPrice) -> Counter | None:
             _canonical(connection.model_dump(mode="json", exclude={"estimated_monthly_gb", "label"})),
         )
         exposure[terms] += 1
-    return exposure
+    return _digest(sorted(exposure.items()))
 
 
 def _saved_pricing_inputs(spec: ArchSpec) -> tuple[object, object]:
@@ -454,17 +455,15 @@ def _paired_cost(
         and head.priced_subtotal is not None
         and not (base.unpriced_components or head.unpriced_components)
     ):
-        base_coverage = _omitted_edges(base_spec, base)
-        head_coverage = _omitted_edges(head_spec, head)
         same_assumptions = not saved or _saved_pricing_inputs(base_spec) == _saved_pricing_inputs(head_spec)
         if (
             same_assumptions
             and base.currency == head.currency
-            and base_coverage is not None
-            and base_coverage == head_coverage
+            and base.omitted_transfer_scope_sha256 is not None
+            and base.omitted_transfer_scope_sha256 == head.omitted_transfer_scope_sha256
         ):
             delta = round(head.priced_subtotal - base.priced_subtotal, 2)
-            basis = "priced-subtotal" if base_coverage else "monthly-total"
+            basis = "priced-subtotal" if base.omitted_transfer_connections else "monthly-total"
     return ReviewCosts(base=base, head=head, delta_monthly=delta, delta_basis=basis)
 
 

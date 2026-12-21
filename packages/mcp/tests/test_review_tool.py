@@ -138,6 +138,31 @@ class TestReviewChange:
         assert result.isError
         assert result.structuredContent is None
 
+    @pytest.mark.parametrize(
+        ("side", "field", "value", "message"),
+        [
+            ("base", "count", -1, "Pricing quantities must be finite and non-negative."),
+            ("head", "instance_type", 12, "Pricing SKU values must be text."),
+        ],
+    )
+    def test_review_change_validates_current_pricing_inputs(self, register_tools, side, field, value, message):
+        from cloudwright_mcp.tools import review
+
+        tool = register_tools(review)["review_change"]
+        arguments = {"base": _flawed_spec_dict(), "head": _flawed_spec_dict()}
+        for spec in arguments.values():
+            spec["cost_estimate"] = {"monthly_total": 25, "region": "us-east-1", "breakdown": []}
+        arguments[side]["components"][0]["config"][field] = value
+
+        result = tool(**arguments)
+        assert result.isError
+        assert result.content[0].text == message
+        assert result.structuredContent is None
+
+        saved = tool(**arguments, saved=True)
+        assert not saved.isError
+        assert saved.structuredContent["review"]["cost"]["head"]["monthly_total"] == 25
+
 
 @pytest.mark.parametrize(("introduce_blocker", "decision"), [(False, "missing-evidence"), (True, "violated")])
 def test_pricing_failure_carries_structured_evidence(register_tools, monkeypatch, introduce_blocker, decision):

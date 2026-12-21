@@ -28,6 +28,7 @@ _MISSING = object()
 _PRICING_ERRORS = (OSError, TypeError, ValueError, ArithmeticError, sqlite3.Error, RuntimeError)
 Scope = Literal["spec", "component", "boundary", "connection"]
 Decision = Literal["advisory", "satisfied", "violated", "missing-evidence"]
+DeltaBasis = Literal["monthly-total", "priced-subtotal"]
 _SKU_KEYS = frozenset({"instance_type", "machine_type", "vm_size", "instance_class", "node_type"})
 _TIER_SKU_SERVICES = frozenset({"rds", "aurora", "cloud_sql", "azure_sql", "elasticache", "memorystore", "azure_cache"})
 
@@ -130,6 +131,7 @@ class ReviewCosts(BaseModel):
     base: ReviewPrice | None = None
     head: ReviewPrice
     delta_monthly: float | None = None
+    delta_basis: DeltaBasis | None = None
 
     @property
     def pricing_failed(self) -> bool:
@@ -166,6 +168,8 @@ class ChangeReview(BaseModel):
             return "Baseline unavailable. Current analysis only."
         delta = self.cost.delta_monthly
         price = f"{delta:+,.2f} {self.cost.head.currency}/month" if delta is not None else "monthly change unknown"
+        if self.cost.delta_basis == "priced-subtotal":
+            price += " in priced subtotals"
         return f"{len(self.changes)} changes. {price}. {self.introduced_blockers} introduced blocking findings."
 
 
@@ -387,10 +391,11 @@ def _price(spec: ArchSpec, options: ChangeReviewOptions, engine: CostEngine | No
 
 
 def _price_details(estimate: CostEstimate, saved: bool) -> ReviewPrice:
+    partial = bool(estimate.unpriced_components or estimate.omitted_transfer_connections)
     return ReviewPrice(
-        status="partial" if estimate.unpriced_components else "saved" if saved else "estimated",
+        status="partial" if partial else "saved" if saved else "estimated",
         region=estimate.region,
-        monthly_total=None if estimate.unpriced_components else estimate.monthly_total,
+        monthly_total=None if partial else estimate.monthly_total,
         priced_subtotal=estimate.monthly_total,
         currency=estimate.currency,
         breakdown=estimate.breakdown,
@@ -439,7 +444,14 @@ def _paired_cost(
     base_spec: ArchSpec | None, head_spec: ArchSpec, base: ReviewPrice | None, head: ReviewPrice, *, saved: bool
 ) -> ReviewCosts:
     delta = None
-    if base_spec and base and base.monthly_total is not None and head.monthly_total is not None:
+    basis: DeltaBasis | None = None
+    if (
+        base_spec
+        and base
+        and base.priced_subtotal is not None
+        and head.priced_subtotal is not None
+        and not (base.unpriced_components or head.unpriced_components)
+    ):
         base_coverage = _omitted_edges(base_spec, base)
         head_coverage = _omitted_edges(head_spec, head)
         same_assumptions = not saved or _saved_pricing_inputs(base_spec) == _saved_pricing_inputs(head_spec)
@@ -449,8 +461,9 @@ def _paired_cost(
             and base_coverage is not None
             and base_coverage == head_coverage
         ):
-            delta = round(head.monthly_total - base.monthly_total, 2)
-    return ReviewCosts(base=base, head=head, delta_monthly=delta)
+            delta = round(head.priced_subtotal - base.priced_subtotal, 2)
+            basis = "priced-subtotal" if base_coverage else "monthly-total"
+    return ReviewCosts(base=base, head=head, delta_monthly=delta, delta_basis=basis)
 
 
 def _decision(
@@ -498,6 +511,10 @@ def _checks(base_known: bool, costs: ReviewCosts, controls: ReviewCheck) -> list
         pricing = ReviewCheck(name="pricing", status="failed", reason="At least one pricing calculation failed.")
     elif costs.delta_monthly is None:
         pricing = ReviewCheck(name="pricing", status="partial", reason="Comparable priced totals are unavailable.")
+    elif costs.delta_basis == "priced-subtotal":
+        pricing = ReviewCheck(
+            name="pricing", status="partial", reason="Comparable priced subtotals exclude transfer charges."
+        )
     else:
         pricing = ReviewCheck(name="pricing", status="passed", reason="Both revisions have comparable priced totals.")
     checks = [

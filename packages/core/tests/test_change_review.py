@@ -51,8 +51,13 @@ def test_fresh_prices_show_nested_resize_without_mutating_inputs(head_name):
     base, head = spec("base"), spec(head_name)
     frozen = head.model_dump()
     result = review_change(base, head, ChangeReviewOptions(compliance=["soc2"]))
-    assert (result.cost.base.monthly_total, result.cost.head.monthly_total) == (575.59, 715.75)
+    assert result.cost.base.monthly_total is None and result.cost.head.monthly_total is None
+    assert result.cost.base.status == result.cost.head.status == "partial"
+    assert (result.cost.base.priced_subtotal, result.cost.head.priced_subtotal) == (575.59, 715.75)
     assert result.cost.delta_monthly == 140.16
+    assert result.cost.delta_basis == "priced-subtotal"
+    assert "+140.16 USD/month in priced subtotals" in result.summary_line()
+    assert next(check for check in result.checks if check.name == "pricing").status == "partial"
     change = next(change for change in result.changes if change.path == ["web", "config", "count"])
     assert (change.before, change.after) == (2, 4)
     assert result.introduced_blockers == 0
@@ -272,10 +277,29 @@ def test_dropping_transfer_measurement_does_not_look_like_savings():
     base.connections[0].estimated_monthly_gb = 100
     report = review_change(base, head)
     assert report.cost.head.priced_subtotal < report.cost.base.priced_subtotal
+    assert report.cost.base.monthly_total is None and report.cost.head.monthly_total is None
     assert report.cost.delta_monthly is None
+    assert report.cost.delta_basis is None
     assert next(check for check in report.checks if check.name == "pricing").status == "partial"
     head = base.model_copy(update={"connections": list(reversed(base.connections))})
     assert review_change(base, head).cost.delta_monthly == 0
+
+
+def test_complete_transfer_coverage_reports_monthly_totals():
+    from cloudwright.change_review import review_change
+
+    base = spec("base")
+    head = spec("head-saved")
+    for revision in (base, head):
+        for connection in revision.connections:
+            connection.estimated_monthly_gb = 100
+
+    report = review_change(base, head)
+    assert report.cost.base.monthly_total == report.cost.base.priced_subtotal
+    assert report.cost.head.monthly_total == report.cost.head.priced_subtotal
+    assert report.cost.delta_monthly == 140.16
+    assert report.cost.delta_basis == "monthly-total"
+    assert next(check for check in report.checks if check.name == "pricing").status == "passed"
 
 
 def test_omitted_transfer_cannot_cancel_a_rate_change(monkeypatch):
@@ -294,7 +318,8 @@ def test_omitted_transfer_cannot_cancel_a_rate_change(monkeypatch):
 
     monkeypatch.setattr(CostEngine, "estimate", estimate)
     report = review_change(base, head)
-    assert report.cost.base.monthly_total == report.cost.head.monthly_total == 500
+    assert report.cost.base.monthly_total is None and report.cost.head.monthly_total is None
+    assert report.cost.base.priced_subtotal == report.cost.head.priced_subtotal == 500
     assert report.cost.delta_monthly is None
 
 
@@ -350,7 +375,7 @@ def test_paired_pricing_uses_one_snapshot_during_a_committed_wal_write(tmp_path,
         assert compared.cost.delta_monthly == 0
         assert compared.catalog_digest == unchanged_read.catalog_digest
         updated = review_change(unchanged, unchanged, engine=engine)
-        assert updated.cost.head.monthly_total > compared.cost.head.monthly_total
+        assert updated.cost.head.priced_subtotal > compared.cost.head.priced_subtotal
         assert updated.catalog_digest != compared.catalog_digest
 
 

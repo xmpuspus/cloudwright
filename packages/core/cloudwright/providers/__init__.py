@@ -12,6 +12,9 @@ PROVIDERS = {
     "databricks": DATABRICKS_SERVICES,
 }
 
+VM_SERVICES = {"aws": "ec2", "gcp": "compute_engine", "azure": "virtual_machines"}
+OBJECT_STORAGE_PROVIDERS = {"s3": "aws", "cloud_storage": "gcp", "blob_storage": "azure"}
+
 # Cross-cloud service equivalence map: aws_key -> {gcp: key, azure: key}
 EQUIVALENCES = {
     "ec2": {"gcp": "compute_engine", "azure": "virtual_machines"},
@@ -62,6 +65,23 @@ def get_equivalent(service: str, from_provider: str, to_provider: str) -> str | 
             return all_services.get(to_provider)
 
     return None
+
+
+def vm_count(config: dict) -> int:
+    """Read the number of VM instances, including an explicit zero."""
+    count = config.get("count", 1)
+    if not valid_vm_count(count):
+        raise ValueError("VM count must be a non-negative integer.")
+    return int(count)
+
+
+def valid_vm_count(value: object) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and value >= 0
+        and (isinstance(value, int) or value.is_integer())
+    )
 
 
 __all__ = [

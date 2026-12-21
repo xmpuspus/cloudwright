@@ -1,21 +1,27 @@
-import React, { useState, useCallback } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { parseApiError } from "../lib/apiError";
 import EmptyState from "./EmptyState";
 
+interface PlanStep {
+  status: "passed" | "failed" | "skipped" | "blocked" | "unavailable" | "unsupported";
+  reason: string | null;
+  message: string;
+  seconds: number | null;
+}
+
 interface PlanResult {
   tool: string;
-  available: boolean;
-  validated: boolean;
-  plan_ran: boolean;
-  ok: boolean;
   summary: { add: number; change: number; destroy: number } | null;
-  messages: string[];
   output_tail: string;
+  initialization: PlanStep | null;
+  validation: PlanStep;
+  preview: PlanStep;
 }
 
 interface PlanPanelProps {
   spec: Record<string, unknown>;
   apiBase: string;
+  revision?: number;
 }
 
 const TARGETS = [
@@ -24,13 +30,25 @@ const TARGETS = [
   { key: "pulumi-ts", label: "Pulumi (TS)" },
 ];
 
-export default function PlanPanel({ spec, apiBase }: PlanPanelProps) {
+export default function PlanPanel({ spec, apiBase, revision }: PlanPanelProps) {
   const [target, setTarget] = useState("terraform");
   const [result, setResult] = useState<PlanResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const pending = useRef<AbortController | null>(null);
+  const requestScope = revision ?? spec;
 
-  const run = useCallback(async () => {
+  useEffect(() => {
+    setResult(null);
+    setError(null);
+    setLoading(false);
+    return () => pending.current?.abort();
+  }, [apiBase, requestScope, target]);
+
+  async function run(runPlan: boolean) {
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
     setLoading(true);
     setError(null);
     setResult(null);
@@ -38,25 +56,31 @@ export default function PlanPanel({ spec, apiBase }: PlanPanelProps) {
       const res = await fetch(`${apiBase}/plan`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ spec, target, run_plan: true }),
+        body: JSON.stringify({ spec, target, run_plan: runPlan }),
+        signal: controller.signal,
       });
       if (!res.ok) throw new Error(await parseApiError(res));
-      setResult((await res.json()) as PlanResult);
+      const next: PlanResult = await res.json();
+      if (!controller.signal.aborted) setResult(next);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Plan failed");
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Check failed");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  }, [spec, apiBase, target]);
+  }
+
+  const stages = result ? [
+    { label: "Initialization", step: result.initialization },
+    { label: "Validation", step: result.validation },
+    { label: "Preview", step: result.preview },
+  ] : [];
 
   return (
     <div className="panel__body">
-      <h2 className="panel__title">Deployability Check</h2>
+      <h2 className="panel__title">Infrastructure Preview</h2>
       <p className="panel__lede">
-        Runs <code className="inline">terraform validate</code> and{" "}
-        <code className="inline">plan</code>, or <code className="inline">pulumi preview</code>,
-        against the exported artifact. Nothing is ever applied. Validation needs no credentials,
-        so it works offline.
+        Terraform validation checks the configuration and provider schemas. Initialization can
+        download dependencies. Previews are read-only and can require provider credentials.
       </p>
 
       <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap", marginBottom: "var(--space-4)" }}>
@@ -72,10 +96,17 @@ export default function PlanPanel({ spec, apiBase }: PlanPanelProps) {
         ))}
       </div>
 
-      <button className="btn btn--primary" onClick={run} disabled={loading}>
-        {loading && <span className="spinner" />}
-        {loading ? "Running plan..." : "Run plan"}
-      </button>
+      <div style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}>
+        {target === "terraform" && (
+          <button className="btn" onClick={() => void run(false)} disabled={loading}>
+            Validate configuration
+          </button>
+        )}
+        <button className="btn btn--primary" onClick={() => void run(true)} disabled={loading}>
+          Run preview
+        </button>
+      </div>
+      {loading && <p role="status">Checking infrastructure…</p>}
 
       {error && (
         <div className="callout callout--danger" style={{ marginTop: "var(--space-4)" }}>
@@ -85,19 +116,14 @@ export default function PlanPanel({ spec, apiBase }: PlanPanelProps) {
 
       {result && (
         <div style={{ marginTop: "var(--space-6)", display: "flex", flexDirection: "column", gap: "var(--space-4)" }}>
-          <div>
-            <span
-              className={`badge ${result.ok ? "badge--success" : "badge--danger"}`}
-              style={{ fontSize: "var(--text-base)", padding: "6px 14px" }}
-            >
-              {result.ok ? "Deployable" : "Not deployable"}
-            </span>
-            {result.ok && !result.plan_ran && (
-              <span style={{ marginLeft: "var(--space-2)", fontSize: "var(--text-sm)", color: "var(--text-subtle)" }}>
-                validate only, no credentials found
-              </span>
-            )}
-          </div>
+          <dl aria-live="polite" style={{ display: "grid", gap: "var(--space-2)" }}>
+            {stages.map(({ label, step }) => step && (
+              <div key={label}>
+                <dt><strong>{label}</strong> {step.status}</dt>
+                <dd style={{ marginLeft: 0, color: "var(--text-muted)" }}>{step.message}</dd>
+              </div>
+            ))}
+          </dl>
 
           {result.summary && (
             <div className="stat-grid">
@@ -116,14 +142,6 @@ export default function PlanPanel({ spec, apiBase }: PlanPanelProps) {
             </div>
           )}
 
-          {result.messages.length > 0 && (
-            <ul style={{ paddingLeft: "var(--space-5)", fontSize: "var(--text-base)", color: "var(--text-muted)" }}>
-              {result.messages.map((m, i) => (
-                <li key={i} style={{ marginBottom: 4 }}>{m}</li>
-              ))}
-            </ul>
-          )}
-
           {result.output_tail && (
             <div className="card">
               <div className="card__header">
@@ -140,8 +158,8 @@ export default function PlanPanel({ spec, apiBase }: PlanPanelProps) {
       {!result && !loading && !error && (
         <EmptyState
           icon="refresh"
-          title="No plan has run yet."
-          hint="Pick a target above and run the plan. The check is read-only, so it never touches a live account."
+          title="No infrastructure check has run."
+          hint="Choose a target and run a validation or preview."
         />
       )}
     </div>

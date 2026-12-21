@@ -45,11 +45,12 @@ REPORT = {
 
 
 def test_comment_body_identifies_the_exact_run_attempt():
+    original = publisher.render(REPORT, REPO, RUN, PAIR)
     first = publisher.render({**REPORT, "source_run_attempt": 1}, REPO, RUN, PAIR)
     next_run = publisher.render({**REPORT, "source_run_attempt": 2}, REPO, RUN, PAIR)
-    assert first != next_run
-    assert f"/actions/runs/{RUN}) · attempt 1" in first
-    assert f"/actions/runs/{RUN}) · attempt 2" in next_run
+    assert f"/actions/runs/{RUN})" in original
+    assert f"/actions/runs/{RUN}/attempts/1) · attempt 1" in first
+    assert f"/actions/runs/{RUN}/attempts/2) · attempt 2" in next_run
 
 
 def archive(text, *, name="review.json", mode=stat.S_IFREG):
@@ -120,6 +121,15 @@ def test_trusted_comment_rejects_invalid_finding_codes(code):
 
     with pytest.raises(publisher.PublishError, match="Unexpected published finding code"):
         publisher.render({**REPORT, "review": review}, REPO, RUN, PAIR)
+
+
+def test_trusted_comment_still_accepts_legacy_finding_codes_with_leading_underscore():
+    code = "_legacy:review"
+    review = {**REPORT["review"], "findings": [{"code": code, "severity": "high", "disposition": "existing"}]}
+
+    body = publisher.render({**REPORT, "review": review}, REPO, RUN, PAIR)
+
+    assert f"`{code}`, high, existing" in body
 
 
 def test_trusted_comment_reports_pricing_coverage_from_the_redacted_archive():
@@ -227,12 +237,62 @@ def test_partial_pricing_keeps_unknown_total_and_zero_subtotal_distinct():
     assert "- Head omitted transfer estimates for 0 connections." in body
 
 
-def test_priced_subtotal_change_uses_the_subtotal_amounts():
+@pytest.mark.parametrize("legacy", [False, True])
+def test_incomplete_pricing_displays_the_subtotal_when_it_differs_from_the_monthly_amount(legacy):
     review = REPORT["review"]
     cost = {
         **review["cost"],
-        "base": {"monthly_total": None, "priced_subtotal": 575.59, "unpriced_count": 0, "omitted_transfers": 3},
-        "head": {"monthly_total": None, "priced_subtotal": 715.75, "unpriced_count": 0, "omitted_transfers": 3},
+        "head": {"monthly_total": 715.75, "priced_subtotal": 650, "unpriced_count": 1, "omitted_transfers": 3},
+        "delta_monthly": None,
+    }
+    if not legacy:
+        cost["delta_basis"] = None
+
+    body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
+
+    assert "### Priced monthly subtotals" in body
+    assert "USD 575.59 → USD 650.00 (change unknown)" in body
+    assert "USD 715.75" not in body
+
+
+def test_explicit_null_basis_does_not_relabel_an_incomplete_monthly_amount_as_a_subtotal():
+    review = REPORT["review"]
+    cost = {
+        **review["cost"],
+        "head": {"monthly_total": 715.75, "omitted_transfers": 3},
+        "delta_monthly": None,
+        "delta_basis": None,
+    }
+
+    body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
+
+    assert "### Priced monthly subtotals" in body
+    assert "USD 575.59 → unknown (change unknown)" in body
+    assert "USD 715.75" not in body
+
+
+def test_explicit_monthly_total_change_uses_complete_estimates():
+    review = REPORT["review"]
+    coverage = {"priced_rows": 4, "reported_rows": 4, "unpriced_count": 0, "omitted_transfers": 0}
+    cost = {
+        **review["cost"],
+        "base": {**review["cost"]["base"], **coverage},
+        "head": {**review["cost"]["head"], **coverage},
+        "delta_basis": "monthly-total",
+    }
+    body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
+
+    assert "### Monthly estimates" in body
+    assert "USD 575.59 → USD 715.75 (change USD +140.16)" in body
+
+
+def test_priced_subtotal_change_uses_the_subtotal_amounts():
+    review = REPORT["review"]
+    coverage = {"priced_rows": 4, "reported_rows": 4, "unpriced_count": 0, "omitted_transfers": 3}
+    cost = {
+        **review["cost"],
+        "base": {"monthly_total": None, "priced_subtotal": 575.59, **coverage},
+        "head": {"monthly_total": None, "priced_subtotal": 715.75, **coverage},
         "delta_basis": "priced-subtotal",
     }
     body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
@@ -248,26 +308,37 @@ def test_priced_subtotal_change_uses_the_subtotal_amounts():
         ("monthly-total", {}, "requires complete pricing coverage"),
         ("priced-subtotal", {"omitted_transfers": 2}, "requires comparable transfer coverage"),
         ("priced-subtotal", {"unpriced_count": 1}, "requires comparable transfer coverage"),
+        ("priced-subtotal", {"priced_rows": None}, "requires comparable transfer coverage"),
+        ("priced-subtotal", {"reported_rows": None}, "requires comparable transfer coverage"),
         ("priced-subtotal", {"monthly_total": 715.75}, "requires comparable transfer coverage"),
         ("priced-subtotal", {"priced_subtotal": 715.74}, "change does not match"),
     ],
 )
 def test_priced_subtotal_change_checks_coverage_and_amounts(basis, head_changes, message):
     review = REPORT["review"]
+    coverage = {"priced_rows": 4, "reported_rows": 4, "unpriced_count": 0, "omitted_transfers": 3}
     cost = {
         **review["cost"],
-        "base": {"monthly_total": None, "priced_subtotal": 575.59, "unpriced_count": 0, "omitted_transfers": 3},
-        "head": {
-            "monthly_total": None,
-            "priced_subtotal": 715.75,
-            "unpriced_count": 0,
-            "omitted_transfers": 3,
-            **head_changes,
-        },
+        "base": {"monthly_total": None, "priced_subtotal": 575.59, **coverage},
+        "head": {"monthly_total": None, "priced_subtotal": 715.75, **coverage, **head_changes},
         "delta_basis": basis,
     }
     with pytest.raises(publisher.PublishError, match=message):
         publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
+
+
+def test_legacy_priced_subtotal_change_is_unknown_with_partial_row_counts():
+    review = REPORT["review"]
+    cost = {
+        **review["cost"],
+        "base": {"monthly_total": 575.59, "unpriced_count": 0, "omitted_transfers": 3, "reported_rows": 4},
+        "head": {"monthly_total": 715.75, "unpriced_count": 0, "omitted_transfers": 3, "reported_rows": 4},
+    }
+
+    body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
+
+    assert "USD 575.59 → USD 715.75 (change unknown)" in body
+    assert "- Head priced rows: unknown/4." in body
 
 
 @pytest.mark.parametrize(

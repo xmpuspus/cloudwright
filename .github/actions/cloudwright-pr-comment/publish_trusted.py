@@ -25,8 +25,8 @@ MAX_JSON = 256 * 1024
 SHA = re.compile(r"[0-9a-f]{40}")
 REPO = re.compile(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+")
 IDENTIFIER = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.:/ -]{0,100}")
-# Match SAFE_RULE in public_report.py without importing candidate report code.
-FINDING_CODE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9 :_./-]{0,105}")
+# Use the producer's length bound and retain the legacy leading underscore.
+FINDING_CODE = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9 :_./-]{0,105}")
 SPEC_PATH = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*")
 ASSOCIATIONS = {"MEMBER", "OWNER", "COLLABORATOR"}
 FIELDS = {"config.count", "config.multi_az", "config.backup", "config.encryption", "tier", "port"}
@@ -252,18 +252,22 @@ def pricing_coverage(label, estimate, currency):
     return lines
 
 
-def _reported_price(estimate):
+def _reported_price(estimate, *, legacy):
     """Read the priced amount and coverage, including on pre-basis reports."""
     unpriced, omitted, priced, reported = (
         count(estimate[key]) if estimate.get(key) is not None else None
         for key in ("unpriced_count", "omitted_transfers", "priced_rows", "reported_rows")
     )
-    row_gap = priced is not None and reported is not None and priced < reported
-    partial = bool(unpriced or omitted or row_gap or estimate.get("status") == "partial")
-    comparable_omissions = omitted if omitted and unpriced == 0 and not row_gap else None
-    amount = estimate.get("priced_subtotal") if partial else None
-    if amount is None:
-        amount = estimate.get("monthly_total")
+    has_row_counts = "priced_rows" in estimate or "reported_rows" in estimate
+    complete_rows = priced is not None and priced == reported
+    partial = bool(unpriced or omitted or (has_row_counts and not complete_rows) or estimate.get("status") == "partial")
+    comparable_rows = complete_rows or (legacy and not has_row_counts)
+    comparable_omissions = omitted if omitted and unpriced == 0 and comparable_rows else None
+    amount = estimate.get("monthly_total")
+    if partial:
+        subtotal = estimate.get("priced_subtotal")
+        if subtotal is not None or not legacy:
+            amount = subtotal
     return amount, partial, comparable_omissions
 
 
@@ -302,18 +306,18 @@ def render(report, repository, run_id, pair):
         head_total = head_expense.get("monthly_total")
         delta_total = cost.get("delta_monthly")
         basis = cost.get("delta_basis")
+        legacy = "delta_basis" not in cost
         require(basis in (None, "monthly-total", "priced-subtotal"), "Unexpected price change basis.")
-        if "delta_basis" in cost:
+        if not legacy:
             require((basis is None) == (delta_total is None), "Price change and basis must appear together.")
         heading = "Monthly estimates"
-        base_amount, base_partial, base_omitted = _reported_price(base_expense)
-        head_amount, head_partial, head_omitted = _reported_price(head_expense)
-        if "delta_basis" not in cost:
+        base_amount, base_partial, base_omitted = _reported_price(base_expense, legacy=legacy)
+        head_amount, head_partial, head_omitted = _reported_price(head_expense, legacy=legacy)
+        if basis is None and (base_partial or head_partial):
             base_total, head_total = base_amount, head_amount
-            if base_partial or head_partial:
-                heading = "Priced monthly subtotals"
-                if base_omitted is None or base_omitted != head_omitted:
-                    delta_total = None
+            heading = "Priced monthly subtotals"
+            if base_omitted is None or base_omitted != head_omitted:
+                delta_total = None
         elif basis == "priced-subtotal":
             require(
                 base_total is None and head_total is None and base_omitted is not None and base_omitted == head_omitted,
@@ -379,12 +383,17 @@ def render(report, repository, run_id, pair):
             lines.append(f"- `{identifier(check.get('name'))}`: `{check_status}`")
     label = ("completed", "required check failed", "execution failed")[outcome]
     attempt = report.get("source_run_attempt")
-    attempt_label = f" · attempt {positive_id(attempt)}" if attempt is not None else ""
+    run_url = f"https://github.com/{repository}/actions/runs/{run_id}"
+    attempt_label = ""
+    if attempt is not None:
+        attempt = positive_id(attempt)
+        run_url += f"/attempts/{attempt}"
+        attempt_label = f" · attempt {attempt}"
     lines.extend(
         (
             "",
             f"Review outcome: **{label}**.",
-            f"[Candidate assessment](https://github.com/{repository}/actions/runs/{run_id}){attempt_label}",
+            f"[Candidate assessment]({run_url}){attempt_label}",
             "",
         )
     )

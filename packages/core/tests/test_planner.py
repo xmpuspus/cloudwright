@@ -53,6 +53,71 @@ def test_disable_dotenv_keeps_project_credentials_out_of_tool_environment(monkey
     assert "TF_VAR_fixture" not in planner._subprocess_env()
 
 
+def _replica_spec(second_count: int) -> ArchSpec:
+    return ArchSpec(
+        name="Workload capacity",
+        components=[
+            Component(id="web", service="ec2", provider="aws", label="Web", config={"count": 100}),
+            Component(
+                id="batch",
+                service="compute_engine",
+                provider="gcp",
+                label="Batch",
+                config={"count": second_count},
+            ),
+        ],
+    )
+
+
+@pytest.mark.parametrize("target", ["terraform", "pulumi-python", "pulumi-ts"])
+def test_preview_blocks_cumulative_vm_count_before_export(target):
+    with (
+        mock.patch("cloudwright.planner.shutil.which", side_effect=lambda tool: tool),
+        mock.patch("cloudwright.exporter.export_spec") as export,
+        mock.patch("cloudwright.planner._run") as runner,
+    ):
+        result = plan(_replica_spec(101), target)
+
+    export.assert_not_called()
+    runner.assert_not_called()
+    assert result.available and not result.ok and not result.validated and not result.plan_ran
+    assert result.preview.status == "blocked" and result.preview.reason == "resource_limit"
+    assert "200 VM instances" in result.preview.message
+    assert result.initialization.status == "skipped"
+    assert result.validation.status == ("blocked" if target == "terraform" else "unsupported")
+
+
+@pytest.mark.parametrize("target", ["terraform", "pulumi-python", "pulumi-ts"])
+def test_preview_allows_vm_count_at_cumulative_limit(target):
+    def run(cmd, cwd, timeout, env):
+        return subprocess.CompletedProcess(cmd, 0, "No changes." if cmd[1] == "plan" else "", "")
+
+    with (
+        mock.patch("cloudwright.planner.shutil.which", side_effect=lambda tool: tool),
+        mock.patch("cloudwright.exporter.export_spec"),
+        mock.patch("cloudwright.planner._run", side_effect=run) as runner,
+    ):
+        result = plan(_replica_spec(100), target)
+
+    assert result.ok and result.plan_ran
+    assert runner.call_args.args[0][1] == ("plan" if target == "terraform" else "preview")
+
+
+@pytest.mark.parametrize("target", ["terraform", "pulumi-python", "pulumi-ts"])
+def test_replica_preview_limit_preserves_validate_only(target):
+    with (
+        mock.patch("cloudwright.planner.shutil.which", side_effect=lambda tool: tool),
+        mock.patch("cloudwright.exporter.export_spec"),
+        mock.patch("cloudwright.planner._run", return_value=subprocess.CompletedProcess([], 0, "", "")) as runner,
+    ):
+        result = plan(_replica_spec(101), target, run_plan=False)
+
+    assert result.preview.status == "skipped" and result.preview.reason == "validate_only"
+    commands = [call.args[0][1] for call in runner.call_args_list]
+    assert commands == (["init", "validate"] if target == "terraform" else [])
+    assert result.validation.status == ("passed" if target == "terraform" else "unsupported")
+
+
 def _module_instance(**changes) -> dict:
     return {
         "approved": True,

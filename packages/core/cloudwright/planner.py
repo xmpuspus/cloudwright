@@ -14,8 +14,12 @@ from pathlib import Path
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal
 
+from cloudwright.providers import VM_SERVICES, vm_count
+
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec
+
+_MAX_PREVIEW_VM_INSTANCES = 200
 
 _PLAN_RE = re.compile(r"^Plan:\s+(\d+) to add,\s+(\d+) to change,\s+(\d+) to destroy\.?$", re.MULTILINE)
 _NO_RESOURCE_CHANGES_RE = re.compile(r"^(No changes\.|Changes to Outputs:)", re.MULTILINE)
@@ -210,6 +214,25 @@ def _validate_only() -> PlanStep:
     return PlanStep("skipped", "Preview skipped in validate-only mode.", "validate_only")
 
 
+def _preview_vm_limit(spec: ArchSpec) -> PlanStep | None:
+    remaining = _MAX_PREVIEW_VM_INSTANCES
+    for component in spec.components:
+        if VM_SERVICES.get(component.provider.lower()) != component.service:
+            continue
+        try:
+            remaining -= vm_count(component.config)
+        except ValueError:
+            # Let the exporter report invalid counts with its existing configuration error.
+            continue
+        if remaining < 0:
+            return PlanStep(
+                "blocked",
+                f"Preview supports at most {_MAX_PREVIEW_VM_INSTANCES} VM instances across the architecture.",
+                "resource_limit",
+            )
+    return None
+
+
 def _preview_after_failure(run_plan: bool, reason: str, message: str) -> PlanStep:
     return PlanStep("blocked", message, reason) if run_plan else _validate_only()
 
@@ -382,6 +405,19 @@ def plan_terraform(
             run_plan=run_plan,
         )
 
+    if run_plan and (blocked_preview := _preview_vm_limit(spec)):
+        return _result(
+            tool,
+            PlanStep(
+                "blocked",
+                "Validation did not run because the requested preview exceeds the VM limit.",
+                "resource_limit",
+            ),
+            blocked_preview,
+            run_plan=True,
+            initialization=PlanStep("skipped", "Initialization did not run.", "resource_limit"),
+        )
+
     try:
         env = _subprocess_env()
         workspace = tempfile.TemporaryDirectory()
@@ -496,6 +532,15 @@ def plan_pulumi(
             PlanStep("unavailable", "Install Pulumi to preview this target.", "missing_binary"),
             available=False,
             run_plan=True,
+        )
+
+    if blocked_preview := _preview_vm_limit(spec):
+        return _result(
+            tool,
+            validation,
+            blocked_preview,
+            run_plan=True,
+            initialization=PlanStep("skipped", "Initialization did not run.", "resource_limit"),
         )
 
     try:

@@ -9,7 +9,19 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote
+from cloudwright.deployment_regions import gcp_resource_location
+from cloudwright.exporter.comments import line_comment
+from cloudwright.exporter.replicas import ReplicaNames
+from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote, replica_name
+from cloudwright.providers import vm_count
+from cloudwright.providers.gcp import (
+    cloud_sql_availability,
+    cloud_sql_recovery_setting,
+    cloud_sql_storage_gb,
+    cloud_sql_tier,
+    compute_machine_type,
+    gke_node_count,
+)
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -34,19 +46,22 @@ def _label_value(label: str) -> str:
     return label.lower().replace(" ", "-")
 
 
-def render_resource(c: "Component", spec: "ArchSpec") -> str:
+def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | None = None) -> str:
     svc = c.service
     cfg = c.config
     lines: list[str] = []
     safe_id = c.id.replace("_", "-")
 
     if svc == "compute_engine":
-        machine_type = cfg.get("machine_type", "e2-medium")
+        machine_type = compute_machine_type(cfg)
+        count = vm_count(cfg)
+        replicas = replicas or ReplicaNames(spec)
         lines += [
             f'resource "google_compute_instance" "{c.id}" {{',
-            f"  name         = {_hcl_quote(safe_id)}",
+            *([f"  count        = {count}"] if count != 1 else []),
+            f"  name         = {replica_name(safe_id, count, replicas)}",
             f"  machine_type = {_hcl_quote(machine_type)}",
-            f"  zone         = {_hcl_quote(cfg.get('zone', 'us-central1-a'))}",
+            f"  zone         = {_hcl_quote(gcp_resource_location(c, spec))}",
             "  boot_disk {",
             "    initialize_params {",
             '      image = "debian-cloud/debian-11"',
@@ -63,14 +78,27 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
     elif svc == "cloud_sql":
         db_version = cfg.get("database_version", "POSTGRES_15")
+        tier = cloud_sql_tier(cfg)
+        settings = [f"    tier = {_hcl_quote(tier)}"]
+        storage_gb = cloud_sql_storage_gb(cfg)
+        if storage_gb:
+            settings.append(f"    disk_size = {storage_gb}")
+        lifecycle = ["  lifecycle {", "    ignore_changes = [settings[0].disk_size]", "  }"] if storage_gb else []
+        availability = cloud_sql_availability(cfg)
+        if availability is not None:
+            settings.append(f"    availability_type = {_hcl_quote(availability)}")
+        if availability == "REGIONAL":
+            recovery = cloud_sql_recovery_setting(db_version)
+            settings.extend(["    backup_configuration {", "      enabled = true", f"      {recovery} = true", "    }"])
         lines += [
             f'resource "google_sql_database_instance" "{c.id}" {{',
             f"  name             = {_hcl_quote(safe_id)}",
             f"  database_version = {_hcl_quote(db_version)}",
             "  settings {",
-            f"    tier = {_hcl_quote(cfg.get('tier', 'db-f1-micro'))}",
+            *settings,
             "  }",
             "  deletion_protection = false",
+            *lifecycle,
             "}",
         ]
 
@@ -78,7 +106,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         lines += [
             f'resource "google_storage_bucket" "{c.id}" {{',
             f"  name     = {_hcl_quote(safe_id)}",
-            '  location = "US"',
+            f"  location = {_hcl_quote(gcp_resource_location(c, spec))}",
             "  labels = {",
             f"    name = {_hcl_quote(_label_value(c.label))}",
             "  }",
@@ -89,8 +117,8 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         lines += [
             f'resource "google_container_cluster" "{c.id}" {{',
             f"  name     = {_hcl_quote(safe_id)}",
-            f"  location = {_hcl_quote(cfg.get('location', 'us-central1'))}",
-            f"  initial_node_count = {_hcl_num(cfg.get('initial_node_count', 1), 1)}",
+            f"  location = {_hcl_quote(gcp_resource_location(c, spec))}",
+            f"  initial_node_count = {gke_node_count(cfg)}",
             "  node_config {",
             f"    machine_type = {_hcl_quote(cfg.get('machine_type', 'e2-medium'))}",
             "  }",
@@ -101,7 +129,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         lines += [
             f'resource "google_cloudfunctions2_function" "{c.id}" {{',
             f"  name     = {_hcl_quote(safe_id)}",
-            f"  location = {_hcl_quote(cfg.get('location', 'us-central1'))}",
+            f"  location = {_hcl_quote(gcp_resource_location(c, spec))}",
             "  build_config {",
             f"    runtime     = {_hcl_quote(cfg.get('runtime', 'python311'))}",
             f"    entry_point = {_hcl_quote(cfg.get('entry_point', 'main'))}",
@@ -122,7 +150,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         lines += [
             f'resource "google_cloud_run_v2_service" "{c.id}" {{',
             f"  name     = {_hcl_quote(safe_id)}",
-            f"  location = {_hcl_quote(cfg.get('location', 'us-central1'))}",
+            f"  location = {_hcl_quote(gcp_resource_location(c, spec))}",
             "  template {",
             "    containers {",
             f"      image = {_hcl_quote(cfg.get('image', 'gcr.io/cloudrun/hello'))}",
@@ -147,7 +175,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             f"  name           = {_hcl_quote(safe_id)}",
             '  tier           = "BASIC"',
             f"  memory_size_gb = {_hcl_num(cfg.get('memory_size_gb', 1), 1)}",
-            f"  region         = {_hcl_quote(cfg.get('region', 'us-central1'))}",
+            f"  region         = {_hcl_quote(gcp_resource_location(c, spec))}",
             "}",
         ]
 
@@ -162,7 +190,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         lines += [
             f'resource "google_bigquery_dataset" "{c.id}" {{',
             f"  dataset_id = {_hcl_quote(c.id)}",
-            f"  location   = {_hcl_quote(cfg.get('location', 'US'))}",
+            f"  location   = {_hcl_quote(gcp_resource_location(c, spec))}",
             "  labels = {",
             f"    name = {_hcl_quote(_label_value(c.label))}",
             "  }",
@@ -170,10 +198,9 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     else:
-        safe_label = (c.label or "").replace("\n", " ").replace("\r", " ")
         lines += [
-            f"# Unsupported GCP service: {svc}",
-            f"# component: {c.id} ({safe_label})",
+            "# " + line_comment(f"Unsupported GCP service: {svc}"),
+            "# " + line_comment(f"component: {c.id} ({c.label})"),
         ]
 
     return "\n".join(lines)

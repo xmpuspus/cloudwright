@@ -21,7 +21,7 @@ def get_architect() -> Architect:
     if _architect is None:
         with _architect_lock:
             if _architect is None:
-                _architect = Architect()
+                _architect = Architect(defer_provider=True)
     return _architect
 
 

@@ -158,6 +158,7 @@ class ConversationSession:
         if self.current_spec is None:
             raise ValueError("No current architecture to modify. Use send() to create one first.")
 
+        from cloudwright.design_constraints import carry_workload_defaults
         from cloudwright.evolution import create_version
         from cloudwright.parsing import _extract_json, _parse_arch_spec
 
@@ -208,6 +209,7 @@ class ConversationSession:
                 log.warning("Restored %d dropped components: %s", len(dropped), dropped)
                 self._add_error_hint("Do not remove existing components unless explicitly asked")
 
+        updated = carry_workload_defaults(old_spec, updated)
         if self.current_spec.cost_estimate and not updated.cost_estimate:
             updated = updated.model_copy(update={"cost_estimate": None})
             if not hasattr(updated, "metadata") or updated.metadata is None:
@@ -420,6 +422,7 @@ def _slim_for_modify(spec: ArchSpec) -> str:
         cfg = comp.get("config", {})
         keep_keys = {
             "instance_type",
+            "machine_type",
             "instance_class",
             "node_type",
             "storage_gb",
@@ -431,5 +434,16 @@ def _slim_for_modify(spec: ArchSpec) -> str:
             "min_instances",
             "max_instances",
         }
+        provider = (comp.get("provider") or spec.provider).lower()
+        if provider == "gcp":
+            keep_keys.update({"zone", "location", "region"})
+            if comp.get("service") == "cloud_sql":
+                keep_keys.update({"tier", "availability_type", "database_version", "multi_az"})
+            if comp.get("service") == "compute_engine":
+                keep_keys.add("vm_size")
+        if provider == "azure" and comp.get("service") == "virtual_machines":
+            keep_keys.update({"size", "vm_size"})
+        if provider == "aws" and comp.get("service") == "ec2":
+            keep_keys.add("vm_size")
         comp["config"] = {k: v for k, v in cfg.items() if k in keep_keys}
     return json.dumps(data, indent=2)

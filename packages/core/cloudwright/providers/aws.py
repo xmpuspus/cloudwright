@@ -170,3 +170,9 @@ AWS_SERVICES = {
         "default_config": {"monthly_events": 1_000_000},
     },
 }
+
+
+def ec2_instance_type(config: dict) -> object:
+    """Read the EC2 instance type or a legacy VM size alias."""
+    default = AWS_SERVICES["ec2"]["default_config"]["instance_type"]
+    return config.get("instance_type", config.get("machine_type", config.get("vm_size", default)))

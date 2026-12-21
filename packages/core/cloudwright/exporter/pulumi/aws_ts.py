@@ -23,7 +23,17 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.pulumi.common import _dns_name, _safe_comment, _ts_string, _var_name
+from cloudwright.exporter.pulumi.common import (
+    _dns_name,
+    _safe_comment,
+    _ts_string,
+    _var_name,
+    ts_replica_name,
+    ts_replicas,
+)
+from cloudwright.exporter.replicas import ReplicaNames
+from cloudwright.providers import vm_count
+from cloudwright.providers.aws import ec2_instance_type
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -49,10 +59,10 @@ SUPPORTED: set[str] = {
 }
 
 
-def render_resource(c: "Component", spec: "ArchSpec") -> str:
+def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | None = None) -> str:
     svc = c.service
     cfg = c.config
-    var = _var_name(c.id)
+    var = _var_name(c.id, spec)
     name = _dns_name(c.id)
     label = c.label or c.id
     lines: list[str] = []
@@ -71,9 +81,12 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     elif svc == "ec2":
-        instance_type = cfg.get("instance_type", "t3.medium")
+        instance_type = ec2_instance_type(cfg)
+        count = vm_count(cfg)
+        replicas = replicas or ReplicaNames(spec)
+        index = f"{var}_replica"
         lines += [
-            f"const {var} = new aws.ec2.Instance({_ts_string(c.id)}, {{",
+            f"new aws.ec2.Instance({ts_replica_name(c.id, count, index, replicas)}, {{",
             f"  instanceType: {_ts_string(instance_type)},",
             "  ami: amazonLinuxAmi.value,",
             # IMDSv2 enforced.
@@ -90,6 +103,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             "  },",
             "});",
         ]
+        lines = ts_replicas(lines, count, index)
 
     elif svc == "rds":
         engine = cfg.get("engine", "mysql")
@@ -347,8 +361,8 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
     else:
         lines += [
-            f"// Unsupported AWS service: {svc}",
-            f"// component: {c.id} ({_safe_comment(label)})",
+            "// " + _safe_comment(f"Unsupported AWS service: {svc}"),
+            "// " + _safe_comment(f"component: {c.id} ({label})"),
         ]
 
     return "\n".join(lines)

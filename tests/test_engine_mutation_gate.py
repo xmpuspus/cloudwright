@@ -77,6 +77,7 @@ TESTS = {
     "mcp-review": ("test_review_tool", "test_compliance_tool"),
     "mcp-session": ("test_session_lifecycle", "test_session_ttl"),
     "action-writer": ("test_trusted_publisher", "test_render_comment"),
+    "action-producer": ("test_action_adapter", "test_runtime_bounds"),
 }
 PRICING = ("core-price", "cli-price", "web-price", "web-health", "core-policy", "mcp-review")
 DESIGN = ("core-design", "core-schema", "cli-design", "web-design", "mcp-design")
@@ -126,6 +127,8 @@ ROUTES = {
     "packages/mcp/cloudwright_mcp/tools/design.py": ("mcp-design", "mcp-review"),
     "packages/mcp/cloudwright_mcp/tools/plan.py": ("mcp-plan",),
     "packages/mcp/cloudwright_mcp/tools/review.py": ("mcp-review",),
+    ".github/actions/cloudwright-pr-comment/action_runtime.py": ("action-producer",),
+    ".github/actions/cloudwright-pr-comment/public_report.py": ("action-producer",),
     ".github/actions/cloudwright-pr-comment/publish_trusted.py": ("action-writer",),
     ".github/actions/cloudwright-pr-comment/render_comment.py": ("action-writer",),
     ".github/actions/cloudwright/format-comment.py": ("action-writer",),

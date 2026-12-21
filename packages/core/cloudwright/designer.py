@@ -57,16 +57,18 @@ _INFRASTRUCTURE_OBJECT = (
     r"(?:(?:our|my|your|the|an?|this|existing|current|production|on-premises|legacy|cloud|aws|gcp|azure)\s+){0,6}"
     r"(?:workloads?|infrastructure|architectures?|deployments?|databases?|services?|clusters?|systems?)\b"
 )
+_EXPLICIT_MIGRATION_PREFIX = (
+    r"^\s*(?:(?:please|help (?:me|us)|(?:can|could|should|would) (?:you|i|we)|"
+    r"how (?:can|could|do|should) (?:i|we|you)|(?:i|we) (?:want|need|would like) to)\s+)?"
+)
 _MIGRATION_REQUEST = re.compile(
-    r"^\s*(?:(?:please|help (?:me|us)|(?:can|could|should|would) (?:you|we)|i want to|we need to)\s+)?"
-    r"(?:migrat(?:e|ing)|re-architect(?:ing)?|moderniz(?:e|ing))\b"
+    _EXPLICIT_MIGRATION_PREFIX + r"(?:migrat(?:e|ing)|re-architect(?:ing)?|moderniz(?:e|ing))\b"
     r"|(?:^|[.!?]\s+)\s*(?:i|we)\s+(?:am|are|will|plan to|intend to|have to)\s+"
     r"(?:migrat(?:e|ing)|re-architect(?:ing)?|moderniz(?:e|ing))\b"
     rf"|\b(?:migrat(?:e|ing)|re-architect(?:ing)?|moderniz(?:e|ing))\s+{_INFRASTRUCTURE_OBJECT}"
 )
 _MIGRATION_MOVE = re.compile(
-    r"^\s*(?:(?:please|help me|(?:can|could|should|would) (?:you|we)|i want to|we need to)\s+)?"
-    r"(?:move|transition)\s+to\b"
+    _EXPLICIT_MIGRATION_PREFIX + r"(?:move|transition)\s+to\b"
     r"|(?:^|[.!?]\s+)\s*(?:i|we)\s+(?:am|are|will|plan to|intend to|have to)\s+"
     r"(?:mov(?:e|ing)|transition(?:ing)?)\s+to\b"
     rf"|\b(?:mov(?:e|ing)|transition(?:ing)?)\s+{_INFRASTRUCTURE_OBJECT}\s+to\b"

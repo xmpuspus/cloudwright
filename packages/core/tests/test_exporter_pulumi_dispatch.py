@@ -184,6 +184,22 @@ def test_pulumi_python_returns_python_string():
     assert "aws.s3.Bucket(" in out
 
 
+@pytest.mark.parametrize(
+    ("target", "secret_call"),
+    [("pulumi-python", 'require_secret("dbPassword")'), ("pulumi-ts", 'requireSecret("dbPassword")')],
+)
+def test_aws_pulumi_only_requires_db_password_for_rds(target, secret_call):
+    spec = _demo_spec()
+    mixed_output = export_spec(spec, target)
+    assert "aws.rds.Instance(" in mixed_output
+    assert mixed_output.count(secret_call) == 1
+
+    spec.components = spec.components[:1]
+    bucket_output = export_spec(spec, target)
+    assert "aws.s3.Bucket(" in bucket_output
+    assert secret_call not in bucket_output
+
+
 def test_pulumi_ts_typescript_alias_works():
     spec = _demo_spec()
     out = export_spec(spec, "pulumi-typescript")

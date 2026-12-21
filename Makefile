@@ -4,7 +4,7 @@ PYTEST ?= pytest
 PYTEST_ARGS ?= -x -q
 
 CLOUDWRIGHT_PREVIEW_PYTHON ?= python3
-PREVIEW_TEST = PYTHONPATH=packages/core:packages/cli:packages/web:packages/mcp $(CLOUDWRIGHT_PREVIEW_PYTHON) -m pytest -xq
+PREVIEW_TEST = CLOUDWRIGHT_TF_BINARY= PYTHONPATH=packages/core:packages/cli:packages/web:packages/mcp $(CLOUDWRIGHT_PREVIEW_PYTHON) -m pytest -xq
 
 install:
 	pip install -e packages/core -e packages/cli -e packages/web -e packages/mcp
@@ -20,8 +20,8 @@ test-trusted-comment:
 	$(PYTEST) .github/actions/cloudwright-pr-comment/tests/test_trusted_publisher.py .github/actions/cloudwright-pr-comment/tests/test_render_comment.py $(PYTEST_ARGS)
 
 test-preview:
-	$(PREVIEW_TEST) packages/core/tests/test_planner.py packages/core/tests/test_remediation.py -k 'not test_real and not test_cold'
-	$(PREVIEW_TEST) packages/cli/tests/test_plan_cmd.py
+	$(PREVIEW_TEST) packages/core/tests/test_planner.py packages/core/tests/test_remediation.py packages/core/tests/test_exporter_pulumi_dispatch.py -k 'not test_real_validate_passes_on_exported_spec and not test_cold_and_mirrored_initialization'
+	$(PREVIEW_TEST) packages/cli/tests/test_plan_cmd.py packages/cli/tests/test_drift_cmd.py
 	$(PREVIEW_TEST) packages/web/tests/test_plan_api.py
 	$(PREVIEW_TEST) packages/mcp/tests/test_plan_tool.py
 	npm ci --offline --prefix packages/web/frontend --no-audit --no-fund

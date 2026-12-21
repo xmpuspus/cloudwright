@@ -20,6 +20,8 @@ from pathlib import Path
 from playwright.sync_api import Page, sync_playwright
 
 PROMPT = "three-tier web app with rds and alb on aws"
+# The web API allows 180 seconds each for Terraform initialization, validation and plan.
+PREVIEW_TIMEOUT_MS = 555_000
 PREVIEW_OUTCOME = re.compile(r"^Preview (passed|failed|blocked|unavailable)$")
 TABS = ["diagram", "cost", "validate", "compliance", "plan", "review", "export", "spec", "modify"]
 VIEWPORTS = {
@@ -52,7 +54,7 @@ def _design(page, base: str) -> None:
 
 def capture_preview(page: Page) -> None:
     page.get_by_role("button", name="Run preview", exact=True).click()
-    page.get_by_text(PREVIEW_OUTCOME).wait_for(timeout=90_000)
+    page.get_by_text(PREVIEW_OUTCOME).wait_for(timeout=PREVIEW_TIMEOUT_MS)
 
 
 def capture(base: str, out: Path, themes: list[str], viewports: list[str]) -> int:

@@ -307,22 +307,42 @@ def _terraform_json_events(output: str) -> Iterator[dict[str, Any]]:
             yield event
 
 
-def _terraform_error_titles(output: str) -> Iterator[str]:
-    yield from _TERRAFORM_TEXT_ERROR_RE.findall(output)
+def _terraform_machine_event(event: dict[str, Any]) -> bool:
+    event_type = event.get("type")
+    return (
+        event_type in ("validation_report", "change_summary")
+        or (event_type == "diagnostic" and isinstance(event.get("diagnostic"), dict))
+        or event.get("@module") == "terraform.ui"
+        or (event_type == "version" and "ui" in event)
+    )
+
+
+def _terraform_failure_evidence(output: str) -> tuple[str, set[str]]:
+    machine_output = False
+    fields: list[str] = []
+    titles: set[str] = set()
     for event in _terraform_json_events(output):
+        machine_output = machine_output or _terraform_machine_event(event)
         diagnostic = event.get("diagnostic")
         if (
-            event.get("type") == "diagnostic"
-            and isinstance(diagnostic, dict)
-            and diagnostic.get("severity") == "error"
-            and isinstance(title := diagnostic.get("summary"), str)
+            event.get("type") != "diagnostic"
+            or not isinstance(diagnostic, dict)
+            or diagnostic.get("severity") != "error"
         ):
-            yield title
+            continue
+        if isinstance(title := diagnostic.get("summary"), str):
+            titles.add(title)
+            fields.append(title)
+        if isinstance(detail := diagnostic.get("detail"), str):
+            fields.append(detail)
+    if machine_output:
+        return "\n".join(fields), titles
+    return output, set(_TERRAFORM_TEXT_ERROR_RE.findall(output))
 
 
 def _diagnostic(name: str, output: str, seconds: float, *, provider_mirror: bool, setup: bool) -> PlanStep:
     if name.startswith("terraform "):
-        titles = set(_terraform_error_titles(output))
+        output, titles = _terraform_failure_evidence(output)
         if titles.intersection(_INVALID_CONFIG_TITLES):
             return PlanStep(
                 "failed", f"{name} failed: generated configuration is invalid.", "invalid_configuration", seconds
@@ -434,18 +454,12 @@ def _terraform_json_summary(output: str) -> tuple[dict[str, int] | None, bool, l
     missing_variables: list[str] = []
     error_titles: list[str] = []
     for event in _terraform_json_events(output):
+        machine_output = machine_output or _terraform_machine_event(event)
         event_type = event.get("type")
-        if (
-            event_type == "validation_report"
-            or event.get("@module") == "terraform.ui"
-            or (event_type == "version" and "ui" in event)
-        ):
-            machine_output = True
         if event_type == "diagnostic":
             diagnostic = event.get("diagnostic")
-            if not isinstance(diagnostic, dict):
+            if not isinstance(diagnostic, dict) or diagnostic.get("severity") != "error":
                 continue
-            machine_output = True
             title = diagnostic.get("summary")
             if title == "No value for required variable":
                 detail = diagnostic.get("detail")
@@ -453,8 +467,7 @@ def _terraform_json_summary(output: str) -> tuple[dict[str, int] | None, bool, l
                 if match and match[1] not in missing_variables and len(missing_variables) < 8:
                     missing_variables.append(match[1])
             if (
-                diagnostic.get("severity") == "error"
-                and isinstance(title, str)
+                isinstance(title, str)
                 and title in _SAFE_TERRAFORM_ERROR_TITLES
                 and title not in error_titles
                 and len(error_titles) < 8
@@ -462,7 +475,6 @@ def _terraform_json_summary(output: str) -> tuple[dict[str, int] | None, bool, l
                 error_titles.append(title)
         if event_type != "change_summary":
             continue
-        machine_output = True
         changes = event.get("changes")
         if isinstance(changes, dict) and changes.get("operation") == "plan":
             counts = {
@@ -561,6 +573,11 @@ def plan_terraform(
                 setup=True,
             )
         if initialization.status != "passed":
+            _, machine_output, missing_variables, error_titles = _terraform_json_summary(init_output)
+            if machine_output:
+                initialization, init_output = _terraform_machine_result(
+                    "init", initialization, missing_variables, error_titles
+                )
             return _result(
                 tool,
                 PlanStep("blocked", "Validation requires successful initialization.", "initialization_failed"),

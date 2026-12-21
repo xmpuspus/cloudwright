@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
 from cloudwright.catalog.formula import default_managed_price as _default_managed_price
+from cloudwright.providers import OBJECT_STORAGE_PROVIDERS, VM_SERVICES, vm_count
+from cloudwright.providers.aws import ec2_instance_type
+from cloudwright.providers.azure import virtual_machine_size
+from cloudwright.providers.gcp import cloud_sql_availability, cloud_sql_storage_gb, cloud_sql_tier
 from cloudwright.registry import ServiceRegistry, get_registry
 
 _DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -158,6 +164,7 @@ class Catalog:
     """
 
     def __init__(self, db_path: str | Path | None = None):
+        self._snapshot: ContextVar[tuple[sqlite3.Connection, str] | None] = ContextVar("catalog_snapshot", default=None)
         if db_path:
             self.db_path = Path(db_path)
         elif _BUNDLED_DB.exists():
@@ -169,9 +176,12 @@ class Catalog:
 
     @contextmanager
     def _connect(self):
+        snapshot = self._snapshot.get()
+        if snapshot is not None:
+            yield snapshot[0]
+            return
         conn = sqlite3.connect(str(self.db_path))
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
         try:
             yield conn
             conn.commit()
@@ -181,8 +191,32 @@ class Catalog:
         finally:
             conn.close()
 
-    def _ensure_db(self):
+    @contextmanager
+    def read_snapshot(self):
+        """Bind reads and a catalog digest to one SQLite transaction, including the WAL."""
+        current = self._snapshot.get()
+        if current is not None:
+            yield current[1]
+            return
         with self._connect() as conn:
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("BEGIN")
+            conn.execute("SELECT name FROM sqlite_schema LIMIT 1").fetchone()
+            if hasattr(conn, "serialize"):
+                digest = hashlib.sha256(conn.serialize()).hexdigest()
+            else:
+                digest = hashlib.sha256("\n".join(conn.iterdump()).encode()).hexdigest()
+            token = self._snapshot.set((conn, digest))
+            try:
+                yield digest
+            finally:
+                self._snapshot.reset(token)
+
+    def _ensure_db(self):
+        new_catalog = not self.db_path.exists()
+        with self._connect() as conn:
+            if new_catalog:
+                conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
             # Only auto-seed the bundled DB; explicit paths are caller-managed
             if self.db_path == _BUNDLED_DB:
@@ -479,13 +513,17 @@ class Catalog:
         config: dict | None = None,
         pricing_tier: str = "on_demand",
         region: str | None = None,
+        *,
+        require_known_sku: bool = False,
     ) -> tuple[float | None, bool]:
         """Like get_service_pricing, but also reports whether the price came from a
         real per-region catalog row (region_matched=True) versus the us-east-1
         baseline that the caller must rescale with a static regional multiplier
         (region_matched=False) if it wants a non-baseline-region number.
         """
-        base, matched = self._get_base_price(service, provider, config, region=region)
+        base, matched = self._get_base_price(
+            service, provider, config, region=region, require_known_sku=require_known_sku
+        )
         if base is None:
             return None, False
         multiplier = _PRICING_MULTIPLIERS.get(pricing_tier, 1.0)
@@ -529,7 +567,13 @@ class Catalog:
         return latest[:10] if len(latest) >= 10 else latest
 
     def _get_base_price(
-        self, service: str, provider: str, config: dict | None = None, region: str | None = None
+        self,
+        service: str,
+        provider: str,
+        config: dict | None = None,
+        region: str | None = None,
+        *,
+        require_known_sku: bool = False,
     ) -> tuple[float | None, bool]:
         """Compute on-demand monthly price for a service.
 
@@ -544,15 +588,22 @@ class Catalog:
 
         # For compute instances, look up by instance_type
         if service in ("ec2", "compute_engine", "virtual_machines"):
-            instance_type = config.get("instance_type", config.get("machine_type", config.get("vm_size")))
+            count = vm_count(config)
+            if count == 0 and VM_SERVICES.get(provider) == service:
+                return 0.0, False
+            if provider == "aws" and service == "ec2":
+                instance_type = ec2_instance_type(config)
+            elif provider == "azure" and service == "virtual_machines":
+                instance_type = virtual_machine_size(config)
+            else:
+                instance_type = config.get("instance_type", config.get("machine_type", config.get("vm_size")))
             if instance_type:
-                count = config.get("count", 1)
                 if region:
                     regional_hourly = self.get_instance_price_for_region(instance_type, provider, region)
                     if regional_hourly:
                         return round(regional_hourly * 730 * count, 2), True
                 inst = self.find_instance(instance_type)
-                if inst and inst.get("price_per_hour"):
+                if inst and inst.get("price_per_hour") and (not require_known_sku or inst["provider_id"] == provider):
                     return round(inst["price_per_hour"] * 730 * count, 2), False
             return None, False
 
@@ -560,7 +611,10 @@ class Catalog:
         with self._connect() as conn:
             # Database services
             if service in ("rds", "aurora", "cloud_sql", "azure_sql"):
-                instance_class = config.get("instance_class", config.get("tier", ""))
+                configured_class = config.get("instance_class", config.get("tier", ""))
+                is_cloud_sql = service == "cloud_sql" and provider == "gcp"
+                instance_class = cloud_sql_tier(config) if is_cloud_sql else configured_class
+                regional_sql = is_cloud_sql and cloud_sql_availability(config) == "REGIONAL"
                 if instance_class:
                     row = conn.execute(
                         "SELECT price_per_hour, notes FROM managed_services WHERE provider_id = ? AND service = ? AND tier_name = ?",
@@ -570,21 +624,28 @@ class Catalog:
                         hourly = row["price_per_hour"]
                         monthly = round(hourly * 730, 2)
                         # Add storage cost
-                        storage_gb = config.get("storage_gb", 20)
+                        storage_gb = cloud_sql_storage_gb(config) if is_cloud_sql else config.get("storage_gb", 20)
                         notes = row["notes"]
                         storage_rate = 0.115  # default
                         if "storage_per_gb=" in notes:
                             storage_rate = float(notes.split("storage_per_gb=")[1].split(",")[0])
                         monthly += round(storage_gb * storage_rate, 2)
-                        # Multi-AZ doubles compute cost
-                        if config.get("multi_az", False):
+                        # Regional Cloud SQL models two copies of compute and storage.
+                        if regional_sql:
+                            monthly = round(monthly * 2, 2)
+                        elif not is_cloud_sql and config.get("multi_az", False):
                             monthly = round(monthly + hourly * 730, 2)
                         return monthly, False
+                if require_known_sku and (is_cloud_sql or instance_class):
+                    return None, False
                 # Fallback default pricing
-                return _default_managed_price(service, config), False
+                fallback = _default_managed_price(service, config)
+                return fallback * 2 if regional_sql else fallback, False
 
             # Storage
-            if service in ("s3", "cloud_storage", "blob_storage"):
+            if service in OBJECT_STORAGE_PROVIDERS:
+                if require_known_sku and OBJECT_STORAGE_PROVIDERS[service] != provider:
+                    return None, False
                 storage_gb = config.get("storage_gb", 50)
                 row = conn.execute(
                     "SELECT notes FROM managed_services WHERE provider_id = ? AND service = ?",
@@ -643,11 +704,13 @@ class Catalog:
                 node_type = config.get("node_type", config.get("tier", ""))
                 if node_type:
                     row = conn.execute(
-                        "SELECT price_per_hour FROM managed_services WHERE provider_id = ? AND tier_name = ?",
-                        (provider, node_type),
+                        "SELECT price_per_hour FROM managed_services WHERE provider_id = ? AND service = ? AND tier_name = ?",
+                        (provider, service, node_type),
                     ).fetchone()
                     if row:
                         return round(row["price_per_hour"] * 730, 2), False
+                    if require_known_sku:
+                        return None, False
                 return _default_managed_price(service, config), False
 
             # Serverless (Lambda, Cloud Functions, Azure Functions)

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from cloudwright.exporter.replicas import ReplicaNames
+
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec
 
@@ -27,9 +29,8 @@ _REQUIRED_PROVIDERS: dict[str, dict] = {
 def _hcl_quote(value: object) -> str:
     """Return a safely-quoted HCL string literal for ``value``.
 
-    Escapes backslashes, double quotes, newlines, and carriage returns so that
-    user-controlled fields (component labels, ids, region, metadata, module
-    sources) cannot break out of the string and inject HCL/Terraform code.
+    Escapes quoted string characters and template sequences so that fields
+    supplied by the caller stay literal.
 
     The return value INCLUDES the surrounding double quotes — callers should
     use it directly in HCL like::
@@ -40,12 +41,21 @@ def _hcl_quote(value: object) -> str:
     # Order matters: escape backslash first so subsequent escapes are not
     # double-escaped.
     escaped = s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r")
+    escaped = escaped.replace("${", "$${").replace("%{", "%%{")
     return f'"{escaped}"'
 
 
 def hcl_string(value: str) -> str:
     """Backward-compatible wrapper around :func:`_hcl_quote`."""
     return _hcl_quote(value)
+
+
+def replica_name(name: str, count: int, replicas: ReplicaNames) -> str:
+    primary = _hcl_quote(name)
+    if count == 1:
+        return primary
+    prefix = _hcl_quote(replicas.prefix(name))
+    return f'count.index == 0 ? {primary} : format("%s%d", {prefix}, count.index + 1)'
 
 
 def _hcl_num(value: object, default: float, *, allow_float: bool = False) -> str:

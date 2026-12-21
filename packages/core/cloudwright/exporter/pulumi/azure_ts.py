@@ -9,7 +9,18 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.pulumi.common import _dns_name, _safe_comment, _ts_string, _var_name
+from cloudwright.deployment_regions import azure_resource_group_region
+from cloudwright.exporter.pulumi.common import (
+    _dns_name,
+    _safe_comment,
+    _ts_string,
+    _var_name,
+    ts_replica_name,
+    ts_replicas,
+)
+from cloudwright.exporter.replicas import ReplicaNames
+from cloudwright.providers import vm_count
+from cloudwright.providers.azure import virtual_machine_size
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -25,18 +36,22 @@ SUPPORTED: set[str] = {
 }
 
 
-def render_resource(c: "Component", spec: "ArchSpec") -> str:
+def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | None = None) -> str:
     svc = c.service
     cfg = c.config
-    var = _var_name(c.id)
+    var = _var_name(c.id, spec)
     name = _dns_name(c.id)
     label = c.label or c.id
     lines: list[str] = []
 
     if svc == "virtual_machines":
-        size = cfg.get("size", "Standard_B2s")
+        size = virtual_machine_size(cfg)
+        count = vm_count(cfg)
+        replicas = replicas or ReplicaNames(spec)
+        index = f"{var}_replica"
+        nic_name = ts_replica_name(c.id + "-nic", count, index, replicas)
         lines += [
-            f"const {var}Nic = new azure.network.NetworkInterface({_ts_string(c.id + '-nic')}, {{",
+            f"const {var}Nic = new azure.network.NetworkInterface({nic_name}, {{",
             "  resourceGroupName: resourceGroup.name,",
             "  location: resourceGroup.location,",
             "  ipConfigurations: [{",
@@ -46,14 +61,14 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             "  }],",
             "});",
             "",
-            f"const {var} = new azure.compute.VirtualMachine({_ts_string(c.id)}, {{",
+            f"const {var} = new azure.compute.VirtualMachine({ts_replica_name(c.id, count, index, replicas)}, {{",
             "  resourceGroupName: resourceGroup.name,",
             "  location: resourceGroup.location,",
             "  hardwareProfile: {",
             f"    vmSize: {_ts_string(size)},",
             "  },",
             "  osProfile: {",
-            f"    computerName: {_ts_string(name)},",
+            f"    computerName: {ts_replica_name(name, count, index, replicas)},",
             "    adminUsername: dbUsername,",
             "    adminPassword: dbPassword,",
             "  },",
@@ -77,6 +92,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             "  },",
             "});",
         ]
+        lines = ts_replicas(lines, count, index)
 
     elif svc == "aks":
         node_count = int(cfg.get("node_count", 1))
@@ -210,19 +226,20 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
     else:
         lines += [
-            f"// Unsupported Azure service: {svc}",
-            f"// component: {c.id} ({_safe_comment(label)})",
+            "// " + _safe_comment(f"Unsupported Azure service: {svc}"),
+            "// " + _safe_comment(f"component: {c.id} ({label})"),
         ]
 
     return "\n".join(lines)
 
 
-def render_azure_preamble() -> list[str]:
+def render_azure_preamble(spec: "ArchSpec") -> list[str]:
+    location = _ts_string(azure_resource_group_region(spec))
     return [
         'import * as azure from "@pulumi/azure-native";',
         "",
         'const resourceGroup = new azure.resources.ResourceGroup("rg-cloudwright", {',
-        '  location: "eastus",',
+        f"  location: {location},",
         "});",
         "",
         'const vnet = new azure.network.VirtualNetwork("vnet-cloudwright", {',

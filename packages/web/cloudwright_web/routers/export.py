@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from urllib.parse import quote
 
 from cloudwright import ArchSpec
 from cloudwright.exporter import FORMATS, export_spec
@@ -15,6 +16,14 @@ from cloudwright_web.middleware import check_api_key, check_component_limit, che
 
 log = logging.getLogger(__name__)
 router = APIRouter()
+
+
+def _attachment(filename: str) -> str:
+    if filename.isascii():
+        return f"attachment; filename={filename}"
+    stem, extension = filename.rsplit(".", 1)
+    fallback = re.sub(r"[^\w.-]", "-", stem, flags=re.ASCII).strip("-.") or "architecture"
+    return f"attachment; filename={fallback}.{extension}; filename*=UTF-8''{quote(filename, safe='')}"
 
 
 class ExportRequest(BaseModel):
@@ -63,13 +72,13 @@ async def download(request: Request):
             raise HTTPException(status_code=400, detail=f"Unknown format: {fmt}. Supported: yaml, {', '.join(FORMATS)}")
         else:
             content = export_spec(spec, fmt)
-            ext_map = {"terraform": "tf", "cloudformation": "yaml", "mermaid": "mmd", "d2": "d2"}
+            ext_map = {"terraform": "tf", "cloudformation": "yaml", "mermaid": "mmd", "d2": "d2", "c4": "d2"}
             ext = ext_map.get(fmt, "txt")
             filename = f"{safe_name}.{ext}"
         return Response(
             content=content,
             media_type="text/plain",
-            headers={"Content-Disposition": f"attachment; filename={filename}"},
+            headers={"Content-Disposition": _attachment(filename)},
         )
     except HTTPException:
         raise

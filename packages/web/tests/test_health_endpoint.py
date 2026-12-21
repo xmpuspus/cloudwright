@@ -34,14 +34,21 @@ def test_health_returns_version_and_uptime(client):
     assert "llm_model" in body
 
 
-def test_health_503_when_catalog_fails(client):
+def test_health_503_when_catalog_fails(client, monkeypatch):
     """When catalog loading fails, health returns 503 (Kubernetes readiness)."""
+    monkeypatch.setenv("OPENAI_API_KEY", "configured-for-test")
     with patch("cloudwright_web.singletons.get_catalog", side_effect=RuntimeError("catalog dead")):
         r = client.get("/api/health", headers={"X-API-Key": "test-key"})
+        catalog = client.get("/api/health/catalog")
+        live = client.get("/api/health/live")
     assert r.status_code == 503
     body = r.json()
     assert body["catalog_loaded"] is False
     assert body["status"] == "degraded"
+    assert catalog.status_code == 503
+    assert catalog.json()["capabilities"] == {"catalog_ready": False, "generation_configured": True}
+    assert live.status_code == 200
+    assert live.json()["status"] == "ok"
 
 
 def test_health_503_when_no_llm_key(monkeypatch):
@@ -57,6 +64,38 @@ def test_health_503_when_no_llm_key(monkeypatch):
     body = r.json()
     assert body["status"] == "degraded"
     assert "version" in body
+    assert body["catalog_loaded"] is True
+    assert body["catalog_size"] > 1
+    assert body["capabilities"] == {"catalog_ready": True, "generation_configured": False}
+    catalog = c.get("/api/health/catalog")
+    assert catalog.status_code == 200
+    assert catalog.json()["capabilities"] == body["capabilities"]
+
+
+def test_health_liveness_does_not_access_catalog(client):
+    with patch("cloudwright_web.singletons.get_catalog") as catalog:
+        assert client.get("/api/health/live").status_code == 200
+        catalog.assert_not_called()
+
+
+@pytest.mark.parametrize(("preferred", "other"), [("openai", "ANTHROPIC_API_KEY"), ("anthropic", "OPENAI_API_KEY")])
+def test_health_uses_the_active_generation_provider(client, monkeypatch, preferred, other):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("CLOUDWRIGHT_LLM_PROVIDER", preferred.upper())
+    monkeypatch.setenv(other, "placeholder")
+
+    catalog = client.get("/api/health/catalog")
+    assert catalog.status_code == 200
+    assert catalog.json()["capabilities"]["generation_configured"] is False
+    assert catalog.json()["llm_provider"] is None
+    assert client.get("/api/health").status_code == 503
+
+    monkeypatch.setenv(preferred.upper() + "_API_KEY", "placeholder")
+    catalog = client.get("/api/health/catalog")
+    assert catalog.json()["capabilities"]["generation_configured"] is True
+    assert catalog.json()["llm_provider"] == preferred
+    assert client.get("/api/health").status_code == 200
 
 
 def test_version_endpoint(client):

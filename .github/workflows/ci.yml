@@ -7,6 +7,14 @@ on:
     branches: [main]
   workflow_call:
 
+env:
+  PYTHON_DOTENV_DISABLED: "1"
+  ANTHROPIC_API_KEY: ""
+  OPENAI_API_KEY: ""
+  ANTHROPIC_BASE_URL: http://127.0.0.1:9
+  OPENAI_BASE_URL: http://127.0.0.1:9
+  AWS_EC2_METADATA_DISABLED: "true"
+
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -44,7 +52,33 @@ jobs:
         run: pytest packages/cli/tests/ -x -q --timeout=30
       - name: Run MCP tests
         run: pytest packages/mcp/tests/ -x -q --timeout=30
-        if: hashFiles('packages/mcp/tests/') != ''
+
+  architecture-review-fixtures:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Exercise comment-disabled candidate review
+        uses: ./.github/actions/cloudwright-pr-comment
+        with:
+          spec-path: examples/healthcare-app.yaml
+          compliance: soc2
+          install-source: candidate
+          comment: 'false'
+      - name: Install action test tools
+        run: python -m pip install pytest
+      - name: Test rendering and both action adapters against fixture policies
+        env:
+          CLOUDWRIGHT_CHECK_CANDIDATE: '1'
+        run: |
+          python -m pytest .github/actions/cloudwright-pr-comment/tests/ -x -q
+          python -m pytest .github/actions/cloudwright/tests/ -x -q
 
   security:
     runs-on: ubuntu-latest
@@ -79,7 +113,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pytest pyyaml
-      - run: pytest .github/actions/cloudwright-pr-comment/tests/test_trusted_publisher.py -x -q
+      - run: |
+          python -m pytest .github/actions/cloudwright-pr-comment/tests/test_trusted_publisher.py -x -q
+          python -m pytest .github/actions/cloudwright-pr-comment/tests/test_render_comment.py -x -q
 
   version-sync:
     runs-on: ubuntu-latest
@@ -103,6 +139,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Build and verify the packaged frontend
+        run: |
+          npm ci --prefix packages/web/frontend --no-audit --no-fund
+          npm run build --prefix packages/web/frontend
+          diff -qr packages/web/frontend/dist packages/web/cloudwright_web/static
       - run: pip install hatchling build
       - name: Build core wheel
         run: python -m build packages/core

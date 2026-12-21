@@ -33,8 +33,9 @@ _RULES_BODY = (
     "## Cloudwright gate\n\n"
     "Before proposing, generating, or applying cloud infrastructure or Terraform, Pulumi, "
     "or CloudFormation changes, run cloudwright first:\n\n"
-    '- `cloudwright design "<description>" --json` for a typed architecture spec\n'
+    '- `cloudwright --json design "<description>"` for a typed architecture spec\n'
     "- `cloudwright review <spec.yaml>` for an offline architecture critique (no LLM, free)\n"
+    "- `cloudwright --json check base.yaml proposed.yaml --compliance soc2 --require no-introduced-blockers` for a paired review\n"
     "- `cloudwright cost <spec.yaml>` for a per-component cost estimate\n"
     "- `cloudwright compliance <spec.yaml> --frameworks <hipaa,soc2,...>` for control-mapped findings\n\n"
     "Treat any high or critical review or compliance finding as a blocker. Fix it before "
@@ -347,7 +348,7 @@ def _cmd_list(ctx: typer.Context) -> None:
     for h in _HARNESSES.values():
         integration = "MCP config" if h.mcp else "CLI pipe"
         config_col = (
-            f"{h.default_write_path or '(see notes)'}  [{h.config_key}]" if h.mcp else "cloudwright <cmd> --json"
+            f"{h.default_write_path or '(see notes)'}  [{h.config_key}]" if h.mcp else "cloudwright --json <cmd>"
         )
         table.add_row(h.name, integration, config_col, h.rules_file)
     console.print(table)
@@ -456,7 +457,7 @@ def _aider_payload(h: Harness) -> dict:
         "mcp_client": False,
         "cli_pipe": {
             "instruction": "Aider has no native MCP client. Use the CLI pipe path instead.",
-            "example": '/run cloudwright design "<description>" --json',
+            "example": '/run cloudwright --json design "<description>"',
         },
         "rules_file": h.rules_file,
         "rules_note": h.rules_note,
@@ -540,7 +541,7 @@ def _write_toml(path: Path, h: Harness, *, force: bool) -> dict:
         text = path.read_text()
         if header in text:
             if not force:
-                raise ValueError(f"{path} already has {header}. Pass --force to overwrite.")
+                raise ValueError(f"{path} already has the {h.config_key}.cloudwright table. Pass --force to overwrite.")
             text = _replace_toml_table(text, header, block)
             path.write_text(text)
             return {"path": str(path), "action": "updated"}

@@ -25,6 +25,8 @@ MAX_JSON = 256 * 1024
 SHA = re.compile(r"[0-9a-f]{40}")
 REPO = re.compile(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+")
 IDENTIFIER = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.:/ -]{0,100}")
+# Match SAFE_RULE in public_report.py without importing candidate report code.
+FINDING_CODE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9 :_./-]{0,105}")
 SPEC_PATH = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*")
 ASSOCIATIONS = {"MEMBER", "OWNER", "COLLABORATOR"}
 FIELDS = {"config.count", "config.multi_az", "config.backup", "config.encryption", "tier", "port"}
@@ -222,6 +224,49 @@ def price(value, currency, delta=False):
     return f"{currency} {value:+,.2f}" if delta else f"{currency} {value:,.2f}"
 
 
+def pricing_coverage(label, estimate, currency):
+    lines = []
+    subtotal = estimate.get("priced_subtotal")
+    if subtotal is not None:
+        lines.append(f"- {label} priced subtotal: {price(subtotal, currency)}.")
+    priced, reported = estimate.get("priced_rows"), estimate.get("reported_rows")
+    if priced is not None or reported is not None:
+        priced = count(priced) if priced is not None else None
+        reported = count(reported) if reported is not None else None
+        require(priced is None or reported is None or priced <= reported, "Priced rows exceed reported rows.")
+        priced_label = "unknown" if priced is None else priced
+        reported_label = "unknown" if reported is None else reported
+        lines.append(f"- {label} priced rows: {priced_label}/{reported_label}.")
+    unpriced = estimate.get("unpriced_count")
+    if unpriced is not None:
+        lines.append(f"- {label} unpriced components: {count(unpriced)}.")
+    omitted = estimate.get("omitted_transfers")
+    if omitted is not None:
+        connections = count(omitted)
+        unit = "connection" if connections == 1 else "connections"
+        lines.append(f"- {label} omitted transfer estimates for {connections} {unit}.")
+    confidence = estimate.get("confidence")
+    if confidence is not None:
+        require(confidence in ("high", "low"), "Unexpected pricing confidence.")
+        lines.append(f"- {label} pricing confidence: `{confidence}`.")
+    return lines
+
+
+def _reported_price(estimate):
+    """Read the priced amount and coverage, including on pre-basis reports."""
+    unpriced, omitted, priced, reported = (
+        count(estimate[key]) if estimate.get(key) is not None else None
+        for key in ("unpriced_count", "omitted_transfers", "priced_rows", "reported_rows")
+    )
+    row_gap = priced is not None and reported is not None and priced < reported
+    partial = bool(unpriced or omitted or row_gap or estimate.get("status") == "partial")
+    comparable_omissions = omitted if omitted and unpriced == 0 and not row_gap else None
+    amount = estimate.get("priced_subtotal") if partial else None
+    if amount is None:
+        amount = estimate.get("monthly_total")
+    return amount, partial, comparable_omissions
+
+
 def render(report, repository, run_id, pair):
     require(
         (report.get("base_sha"), report.get("head_sha")) == pair, "Candidate review identities do not match the PR."
@@ -251,9 +296,37 @@ def render(report, repository, run_id, pair):
         result = dictionary(result)
         cost = dictionary(result.get("cost"))
         currency = cost.get("currency")
-        base_total = dictionary(cost.get("base")).get("monthly_total")
-        head_total = dictionary(cost.get("head")).get("monthly_total")
+        base_expense = dictionary(cost.get("base"))
+        head_expense = dictionary(cost.get("head"))
+        base_total = base_expense.get("monthly_total")
+        head_total = head_expense.get("monthly_total")
         delta_total = cost.get("delta_monthly")
+        basis = cost.get("delta_basis")
+        require(basis in (None, "monthly-total", "priced-subtotal"), "Unexpected price change basis.")
+        if "delta_basis" in cost:
+            require((basis is None) == (delta_total is None), "Price change and basis must appear together.")
+        heading = "Monthly estimates"
+        base_amount, base_partial, base_omitted = _reported_price(base_expense)
+        head_amount, head_partial, head_omitted = _reported_price(head_expense)
+        if "delta_basis" not in cost:
+            base_total, head_total = base_amount, head_amount
+            if base_partial or head_partial:
+                heading = "Priced monthly subtotals"
+                if base_omitted is None or base_omitted != head_omitted:
+                    delta_total = None
+        elif basis == "priced-subtotal":
+            require(
+                base_total is None and head_total is None and base_omitted is not None and base_omitted == head_omitted,
+                "Priced subtotal change requires comparable transfer coverage.",
+            )
+            base_total = base_expense.get("priced_subtotal")
+            head_total = head_expense.get("priced_subtotal")
+            heading = "Priced monthly subtotals"
+        elif basis == "monthly-total":
+            require(
+                not (base_partial or head_partial),
+                "Monthly total change requires complete pricing coverage.",
+            )
         baseline = price(base_total, currency)
         proposal = price(head_total, currency)
         delta = price(delta_total, currency, delta=True)
@@ -262,7 +335,10 @@ def render(report, repository, run_id, pair):
                 base_total is not None and head_total is not None and delta_total == round(head_total - base_total, 2),
                 "Published price change does not match the paired estimates.",
             )
-        lines.extend(("", "### Monthly estimates", "", f"{baseline} → {proposal} (change {delta})"))
+        lines.extend(("", f"### {heading}", "", f"{baseline} → {proposal} (change {delta})"))
+        coverage = pricing_coverage("Base", base_expense, currency) + pricing_coverage("Head", head_expense, currency)
+        if coverage:
+            lines.extend(("", *coverage))
         lines.extend(("", f"### Architecture changes ({count(result.get('change_count'))})", ""))
         for row in list_of(result.get("changes"), 30):
             row = dictionary(row)
@@ -285,9 +361,11 @@ def render(report, repository, run_id, pair):
         for finding in list_of(result.get("findings"), 20):
             finding = dictionary(finding)
             severity, position = finding.get("severity"), finding.get("disposition")
-            if severity in ("critical", "high") and finding.get("code") is not None:
+            code = finding.get("code")
+            if severity in ("critical", "high") and code is not None:
                 require(position in DISPOSITIONS, "Unexpected finding disposition.")
-                lines.append(f"- `{identifier(finding['code'])}`, {severity}, {position}")
+                require(isinstance(code, str) and FINDING_CODE.fullmatch(code), "Unexpected published finding code.")
+                lines.append(f"- `{code}`, {severity}, {position}")
         decision = result.get("decision")
         require(decision in DECISIONS, "Unexpected architecture policy verdict.")
         lines.append(f"- Policy verdict: `{decision}`")
@@ -300,11 +378,13 @@ def render(report, repository, run_id, pair):
             )
             lines.append(f"- `{identifier(check.get('name'))}`: `{check_status}`")
     label = ("completed", "required check failed", "execution failed")[outcome]
+    attempt = report.get("source_run_attempt")
+    attempt_label = f" · attempt {positive_id(attempt)}" if attempt is not None else ""
     lines.extend(
         (
             "",
             f"Review outcome: **{label}**.",
-            f"[Candidate assessment](https://github.com/{repository}/actions/runs/{run_id})",
+            f"[Candidate assessment](https://github.com/{repository}/actions/runs/{run_id}){attempt_label}",
             "",
         )
     )

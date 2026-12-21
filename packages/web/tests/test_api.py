@@ -10,13 +10,6 @@ import pytest
 # Add the web package to path so we can import cloudwright_web.app
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-try:
-    from dotenv import load_dotenv
-
-    load_dotenv()
-except ImportError:
-    pass
-
 HAS_LLM = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("OPENAI_API_KEY"))
 skip_no_llm = pytest.mark.skipif(not HAS_LLM, reason="No LLM API key available")
 
@@ -128,14 +121,64 @@ class TestCostAPI:
         assert data["estimate"]["monthly_total"] > 0
         assert len(data["estimate"]["breakdown"]) == 2
 
-    @skip_no_llm
     def test_cost_with_comparison(self, client, sample_spec):
-        resp = client.post("/api/cost", json={"spec": sample_spec, "compare_providers": ["gcp"]})
+        resp = client.post("/api/cost", json={"spec": sample_spec, "compare_providers": ["GCP"]})
         assert resp.status_code == 200
         data = resp.json()
         assert "estimate" in data
         assert "alternatives" in data
-        assert len(data["alternatives"]) >= 1
+        assert data["alternatives"][0]["provider"] == "gcp"
+
+    def test_cost_rejects_an_unsupported_comparison_provider(self, client, sample_spec):
+        response = client.post("/api/cost", json={"spec": sample_spec, "compare_providers": ["other"]})
+        assert response.status_code == 422
+
+    def test_cost_returns_a_structured_error_for_an_overflowing_quote(self, client, sample_spec):
+        sample_spec["components"][0]["config"]["count"] = 1e308
+        for _ in range(2):
+            response = client.post("/api/cost", json={"spec": sample_spec})
+            assert response.status_code == 422
+            assert "supported estimate range" in response.json()["detail"]
+
+    def test_cost_cache_uses_the_pricing_location_from_metadata(self, client, sample_spec):
+        sample_spec.update(provider="gcp", region="us-central1", components=[], connections=[])
+        sample_spec["metadata"] = {"gcp_region": "europe-west1"}
+        first = client.post("/api/cost", json={"spec": sample_spec})
+        sample_spec["metadata"] = {"gcp_region": "europe-west2"}
+        second = client.post("/api/cost", json={"spec": sample_spec})
+        assert first.status_code == second.status_code == 200
+        assert first.json()["estimate"]["region"] == "europe-west1"
+        assert second.json()["estimate"]["region"] == "europe-west2"
+
+    def test_gcp_cost_cache_distinguishes_profile_defaults_from_authored_quantities(self, client, sample_spec):
+        from cloudwright.cost import CostEngine
+        from cloudwright.spec import ArchSpec
+
+        sample_spec.update(
+            provider="gcp", region="us-central1", connections=[], metadata={"gcp_region": "europe-west1"}
+        )
+        sample_spec["components"] = [
+            {
+                "id": "vm",
+                "provider": "gcp",
+                "service": "compute_engine",
+                "label": "VM",
+                "tier": 2,
+                "config": {"machine_type": "e2-medium"},
+            }
+        ]
+        saved = (
+            CostEngine().price(ArchSpec.model_validate(sample_spec), workload_profile="medium").model_dump(mode="json")
+        )
+        from_profile = client.post("/api/cost", json={"spec": saved, "workload_profile": "large"})
+        saved["metadata"] = sample_spec["metadata"]
+        authored = client.post("/api/cost", json={"spec": saved, "workload_profile": "large"})
+
+        assert from_profile.status_code == authored.status_code == 200
+        large_total = from_profile.json()["estimate"]["monthly_total"]
+        medium_total = authored.json()["estimate"]["monthly_total"]
+        assert medium_total > 0
+        assert large_total == pytest.approx(2 * medium_total, abs=0.02)
 
     def test_cost_serverless(self, client, serverless_spec):
         resp = client.post("/api/cost", json={"spec": serverless_spec})
@@ -173,14 +216,25 @@ class TestCostAPI:
         data = resp.json()
         assert data["estimate"]["monthly_total"] == 0
 
-    @skip_no_llm
     def test_cost_multi_cloud_comparison(self, client, sample_spec):
         resp = client.post("/api/cost", json={"spec": sample_spec, "compare_providers": ["gcp", "azure"]})
         assert resp.status_code == 200
         data = resp.json()
         assert len(data["alternatives"]) == 2
-        for alt in data["alternatives"]:
+        for alt, region in zip(data["alternatives"], ("us-central1", "eastus"), strict=True):
             assert alt["monthly_total"] > 0
+            assert not alt["total_complete"]
+            assert alt["priced_subtotal"] == alt["monthly_total"]
+            assert alt["spec"]["region"] == alt["spec"]["cost_estimate"]["region"] == region
+
+        strict = client.post(
+            "/api/cost", json={"spec": sample_spec, "compare_providers": ["gcp", "azure"], "require_known": True}
+        )
+        assert strict.status_code == 200
+        for alt in strict.json()["alternatives"]:
+            assert alt["monthly_total"] is None
+            assert not alt["total_complete"]
+            assert alt["priced_subtotal"] > 0
 
 
 # Validate

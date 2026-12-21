@@ -2,7 +2,7 @@
 
 from cloudwright.critique import CritiqueFinding, CritiqueReport, critique
 from cloudwright.designer import Architect
-from cloudwright.spec import ArchSpec, Component
+from cloudwright.spec import ArchSpec, Component, Connection
 
 
 def _flawed_spec() -> ArchSpec:
@@ -40,6 +40,16 @@ class TestCritiqueDeterministic:
         d = critique(_flawed_spec()).as_dict()
         assert {"score", "grade", "findings", "blocking_count", "summary"} <= set(d)
 
+    def test_serialized_findings_keep_connection_and_scorer_rule_identity(self):
+        spec = _flawed_spec()
+        spec.connections = [Connection(source="web", target="db", protocol="HTTP", port=80)]
+        findings = critique(spec, compliance=["hipaa"]).as_dict()["findings"]
+        controls = {item["code"]: item for item in findings if item["source"] == "validator"}
+        assert controls["HIPAA:encryption_in_transit"]["connection"] == ("web", "db", 80)
+        assert "connection" not in controls["HIPAA:encryption_at_rest"]
+        security = [item for item in findings if item["code"] == "score:security"]
+        assert {item["rule_id"] for item in security} == {"Security:waf", "Security:authentication"}
+
 
 class _FakeLLM:
     model_name = "fake"
@@ -53,6 +63,7 @@ class _FakeLLM:
         repaired = (
             '{"name":"repaired","components":['
             '{"id":"web","service":"ec2","provider":"aws","label":"Web","tier":2},'
+            '{"id":"db","service":"rds","provider":"aws","label":"DB","tier":3},'
             '{"id":"mon","service":"cloudwatch","provider":"aws","label":"Monitoring","tier":1}'
             "]}"
         )
@@ -83,6 +94,7 @@ class TestRepairLoop:
         assert meta["repair_iterations"] == 1
         assert meta["blocking_after"] == 0
         assert out.name == "repaired"  # the better spec was kept
+        assert {component.id for component in out.components} == {"web", "db", "mon"}
 
     def test_no_repair_when_no_blocking(self, monkeypatch):
         import cloudwright.critique as crit

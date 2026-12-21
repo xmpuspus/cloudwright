@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from cloudwright.spec import ArchSpec, Component, ComponentCost, Connection, Constraints, CostEstimate
 
 TEMPLATES = Path(__file__).parent.parent.parent.parent / "catalog" / "templates"
@@ -210,6 +211,20 @@ class TestCostEfficiency:
         dim = Scorer()._score_cost_efficiency(spec)
         assert dim.score > 60  # base 60 + budget bonus
 
+    def test_a_priced_subtotal_cannot_earn_under_budget_credit(self):
+        from cloudwright.scorer import Scorer
+
+        spec = _minimal_spec()
+        spec.constraints = Constraints(budget_monthly=500)
+        spec.cost_estimate = CostEstimate(
+            monthly_total=100,
+            breakdown=[ComponentCost(component_id="web", service="ec2", monthly=100)],
+            omitted_transfer_connections=[0],
+        )
+        cost = Scorer()._score_cost_efficiency(spec)
+        assert not any("Under budget" in line for line in cost.details)
+        assert any("subtotal" in line.lower() for line in cost.details)
+
     def test_over_budget_penalizes_score(self):
         from cloudwright.scorer import Scorer
 
@@ -227,6 +242,19 @@ class TestCostEfficiency:
         # base 60 - 20 budget penalty - 10 dominance penalty = 30
         assert dim.score < 60
 
+    def test_a_positive_cost_exceeds_an_explicit_zero_budget(self):
+        from cloudwright.scorer import Scorer
+
+        spec = _minimal_spec()
+        spec.constraints = Constraints(budget_monthly=0)
+        spec.cost_estimate = CostEstimate(
+            monthly_total=12, breakdown=[ComponentCost(component_id="web", service="ec2", monthly=12)]
+        )
+
+        dimension = Scorer()._score_cost_efficiency(spec)
+
+        assert "Over budget by $12.00" in dimension.recommendations
+
 
 class TestDimensionDetails:
     def test_reliability_multi_az_detected(self):
@@ -243,6 +271,32 @@ class TestDimensionDetails:
         )
         dim = Scorer()._score_reliability(spec)
         assert any("Multi-AZ" in d for d in dim.details)
+
+    @pytest.mark.parametrize(
+        ("config", "redundant"),
+        [
+            ({"availability_type": "ZONAL", "multi_az": True}, False),
+            ({"availability_type": "regional", "multi_az": False}, True),
+            ({"multi_az": True}, True),
+            ({"availability_type": "global", "multi_az": True}, False),
+        ],
+    )
+    def test_reliability_uses_effective_cloud_sql_availability(self, config, redundant):
+        from cloudwright.scorer import Scorer
+
+        spec = ArchSpec(
+            name="Cloud SQL availability",
+            provider="gcp",
+            region="us-central1",
+            components=[Component(id="db", service="cloud_sql", provider="gcp", label="DB", config=config)],
+        )
+
+        reliability = next(
+            dimension for dimension in Scorer().score(spec).dimensions if dimension.name == "Reliability"
+        )
+
+        assert ("Database Multi-AZ enabled" in reliability.details) is redundant
+        assert (("multi-az-database", None) in reliability.recommendation_rules) is not redundant
 
     def test_security_waf_detected(self):
         from cloudwright.scorer import Scorer
@@ -265,3 +319,36 @@ class TestDimensionDetails:
         spec = ArchSpec(name="Bloated", provider="aws", region="us-east-1", components=comps)
         dim = Scorer()._score_complexity(spec)
         assert dim.score < 80
+
+
+def test_security_and_compliance_recommendations_keep_stable_rule_ids():
+    from cloudwright.scorer import Scorer
+
+    spec = _secured_spec()
+    spec.components.append(Component(id="assets", service="s3", provider="aws", label="Assets"))
+    spec.connections = [Connection(source="web", target="assets", protocol="HTTP")]
+    spec.constraints = Constraints(compliance=["hipaa"])
+    dimensions = {section.name: section for section in Scorer().score(spec).dimensions}
+    security = dimensions["Security"]
+    compliance = dimensions["Compliance"]
+    assert {("encryption-at-rest", None), ("https-connections", None)} <= set(security.recommendation_rules)
+    assert ("HIPAA:encryption_at_rest", None) in compliance.recommendation_rules
+    assert "[HIPAA] Set encryption=true" in compliance.recommendations[0]
+
+
+def test_complexity_count_and_density_have_independent_rule_ids():
+    from cloudwright.scorer import Scorer
+
+    ids = [f"web_{index}" for index in range(11)]
+    spec = ArchSpec(
+        name="Dense architecture",
+        components=[Component(id=id_, service="ec2", provider="aws", label=id_) for id_ in ids],
+        connections=[
+            Connection(source=source, target=target)
+            for index, source in enumerate(ids)
+            for target in (ids[(index + step) % len(ids)] for step in range(1, 5))
+        ],
+    )
+    dimension = next(item for item in Scorer().score(spec).dimensions if item.name == "Complexity")
+    assert dimension.recommendation_rules == [("component-count-high", None), ("connection-density-high", None)]
+    assert len(dimension.recommendations) == 2

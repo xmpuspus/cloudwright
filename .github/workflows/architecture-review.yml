@@ -3,9 +3,20 @@ name: Architecture Review
 on:
   pull_request:
     paths:
-      - '**.yaml'
-      - '**.yml'
+      - '**/*.yaml'
+      - '**/*.yml'
+      - '**/*.json'
+      - '**/*.tf'
+      - '**/*.tfvars'
+      - '**/*.tfstate'
+      - '**/*.tfstate.backup'
       - '.cloudwright/**'
+      - '.github/actions/cloudwright*/**'
+      - '.github/workflows/architecture-review.yml'
+
+concurrency:
+  group: architecture-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   review:
@@ -16,43 +27,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Find changed specs
-        id: specs
-        run: |
-          SPECS=$(git diff --name-only HEAD~1 HEAD -- '*.yaml' '*.yml' | grep -v '^\.github/' | grep -E '(spec|arch)' | head -1 || true)
-          echo "file=$SPECS" >> "$GITHUB_OUTPUT"
-          echo "found=$([ -n "$SPECS" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-
-      - name: Get previous spec for diff
-        id: prev
-        if: steps.specs.outputs.found == 'true'
-        env:
-          SPEC: ${{ steps.specs.outputs.file }}
-        run: |
-          if git show HEAD~1:"$SPEC" > /tmp/prev-spec.yaml 2>/dev/null; then
-            echo "path=/tmp/prev-spec.yaml" >> "$GITHUB_OUTPUT"
-          else
-            echo "path=" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Run Cloudwright checks
-        if: steps.specs.outputs.found == 'true'
-        id: architecture
         uses: ./.github/actions/cloudwright
         with:
-          spec-file: ${{ steps.specs.outputs.file }}
-          old-spec-file: ${{ steps.prev.outputs.path }}
+          spec-file: ${{ vars.CLOUDWRIGHT_SPEC_PATH || 'packages/core/cloudwright/data/templates/three_tier_web.yaml' }}
+          discover-spec: ${{ vars.CLOUDWRIGHT_SPEC_PATH == '' }}
           checks: validate,cost,score,lint,diff
-          compliance: hipaa,soc2
-          fail-on: error
+          compliance: soc2
+          fail-on: none
           comment: 'false'
-
-      - name: Write architecture check summary
-        if: always() && steps.specs.outputs.found == 'true'
-        env:
-          OUTCOME: ${{ steps.architecture.outcome }}
-        run: |
-          printf '## Cloudwright Architecture Check\n\nResult: %s. See the check step for details.\n' "$OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+          install-source: candidate

@@ -9,7 +9,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote
+from cloudwright.exporter.comments import line_comment
+from cloudwright.exporter.replicas import ReplicaNames
+from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote, replica_name
+from cloudwright.providers import vm_count
+from cloudwright.providers.azure import virtual_machine_size
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -30,16 +34,21 @@ _RG = "azurerm_resource_group.main.name"
 _LOCATION = "azurerm_resource_group.main.location"
 
 
-def render_resource(c: "Component", spec: "ArchSpec") -> str:
+def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | None = None) -> str:
     svc = c.service
     cfg = c.config
     lines: list[str] = []
     safe_id = c.id.replace("_", "-")
 
     if svc == "virtual_machines":
+        count = vm_count(cfg)
+        replicas = replicas or ReplicaNames(spec)
+        count_line = [f"  count               = {count}"] if count != 1 else []
+        nic_index = "[count.index]" if count != 1 else ""
         lines += [
             f'resource "azurerm_network_interface" "{c.id}_nic" {{',
-            f"  name                = {_hcl_quote(f'{safe_id}-nic')}",
+            *count_line,
+            f"  name                = {replica_name(f'{safe_id}-nic', count, replicas)}",
             f"  location            = {_LOCATION}",
             f"  resource_group_name = {_RG}",
             "  ip_configuration {",
@@ -50,12 +59,13 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             "}",
             "",
             f'resource "azurerm_linux_virtual_machine" "{c.id}" {{',
-            f"  name                = {_hcl_quote(safe_id)}",
+            *count_line,
+            f"  name                = {replica_name(safe_id, count, replicas)}",
             f"  resource_group_name = {_RG}",
             f"  location            = {_LOCATION}",
-            f"  size                = {_hcl_quote(cfg.get('size', 'Standard_B2s'))}",
+            f"  size                = {_hcl_quote(virtual_machine_size(cfg))}",
             "  admin_username      = var.db_username",
-            f"  network_interface_ids = [azurerm_network_interface.{c.id}_nic.id]",
+            f"  network_interface_ids = [azurerm_network_interface.{c.id}_nic{nic_index}.id]",
             "  os_disk {",
             '    caching              = "ReadWrite"',
             '    storage_account_type = "Standard_LRS"',
@@ -267,10 +277,9 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     else:
-        safe_label = (c.label or "").replace("\n", " ").replace("\r", " ")
         lines += [
-            f"# Unsupported Azure service: {svc}",
-            f"# component: {c.id} ({safe_label})",
+            "# " + line_comment(f"Unsupported Azure service: {svc}"),
+            "# " + line_comment(f"component: {c.id} ({c.label})"),
         ]
 
     return "\n".join(lines)

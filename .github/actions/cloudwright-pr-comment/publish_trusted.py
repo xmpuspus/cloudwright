@@ -272,6 +272,11 @@ def _reported_price(estimate, *, legacy):
     return amount, partial, comparable_omissions, complete
 
 
+def _matches_delta(delta, base, head):
+    bounded = all(type(value) in (int, float) and abs(value) <= 10**12 for value in (delta, base, head))
+    return bounded and delta == round(head - base, 2)
+
+
 def render(report, repository, run_id, pair):
     require(
         (report.get("base_sha"), report.get("head_sha")) == pair, "Candidate review identities do not match the PR."
@@ -301,8 +306,8 @@ def render(report, repository, run_id, pair):
         result = dictionary(result)
         cost = dictionary(result.get("cost"))
         currency = cost.get("currency")
-        base_expense = dictionary(cost.get("base"))
-        head_expense = dictionary(cost.get("head"))
+        base_expense = {} if cost.get("base") is None else dictionary(cost["base"])
+        head_expense = {} if cost.get("head") is None else dictionary(cost["head"])
         base_total = base_expense.get("monthly_total")
         head_total = head_expense.get("monthly_total")
         delta_total = cost.get("delta_monthly")
@@ -318,6 +323,10 @@ def render(report, repository, run_id, pair):
             base_total, head_total = base_amount, head_amount
             heading = "Priced monthly subtotals"
             if base_omitted is None or base_omitted != head_omitted:
+                delta_total = None
+            elif not _matches_delta(delta_total, base_total, head_total) and _matches_delta(
+                delta_total, base_expense.get("monthly_total"), head_expense.get("monthly_total")
+            ):
                 delta_total = None
         elif basis == "priced-subtotal":
             require(
@@ -337,7 +346,7 @@ def render(report, repository, run_id, pair):
         delta = price(delta_total, currency, delta=True)
         if delta_total is not None:
             require(
-                base_total is not None and head_total is not None and delta_total == round(head_total - base_total, 2),
+                _matches_delta(delta_total, base_total, head_total),
                 "Published price change does not match the paired estimates.",
             )
         lines.extend(("", f"### {heading}", "", f"{baseline} → {proposal} (change {delta})"))

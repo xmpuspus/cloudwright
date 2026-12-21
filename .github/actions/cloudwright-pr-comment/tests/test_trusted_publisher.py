@@ -271,6 +271,28 @@ def test_explicit_null_basis_does_not_relabel_an_incomplete_monthly_amount_as_a_
     assert "USD 715.75" not in body
 
 
+def test_legacy_delta_based_on_different_monthly_amounts_does_not_hide_the_review():
+    review = REPORT["review"]
+    coverage = {"unpriced_count": 0, "omitted_transfers": 3}
+    cost = {
+        **review["cost"],
+        "base": {"monthly_total": 575.59, "priced_subtotal": 500, **coverage},
+        "head": {"monthly_total": 715.75, "priced_subtotal": 600, **coverage},
+    }
+
+    body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
+
+    assert "USD 500.00 → USD 600.00 (change unknown)" in body
+    assert "SOC 2:access_controls" in body
+
+
+def test_a_first_architecture_can_show_a_head_estimate_without_a_base():
+    review = REPORT["review"]
+    cost = {**review["cost"], "base": None, "head": {"monthly_total": 120}, "delta_monthly": None, "delta_basis": None}
+    body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
+    assert "unknown → USD 120.00 (change unknown)" in body
+
+
 def test_explicit_monthly_total_change_uses_complete_estimates():
     review = REPORT["review"]
     coverage = {"priced_rows": 4, "reported_rows": 4, "unpriced_count": 0, "omitted_transfers": 0}

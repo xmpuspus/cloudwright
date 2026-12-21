@@ -1,9 +1,15 @@
 """Cloud provider service definitions and mappings."""
 
+from typing import TYPE_CHECKING
+
+from cloudwright.prompts import PROVIDER_SERVICES
 from cloudwright.providers.aws import AWS_SERVICES
 from cloudwright.providers.azure import AZURE_SERVICES
 from cloudwright.providers.databricks import DATABRICKS_SERVICES
 from cloudwright.providers.gcp import GCP_SERVICES
+
+if TYPE_CHECKING:
+    from cloudwright.registry import ServiceRegistry
 
 PROVIDERS = {
     "aws": AWS_SERVICES,
@@ -14,6 +20,19 @@ PROVIDERS = {
 
 VM_SERVICES = {"aws": "ec2", "gcp": "compute_engine", "azure": "virtual_machines"}
 OBJECT_STORAGE_PROVIDERS = {"s3": "aws", "cloud_storage": "gcp", "blob_storage": "azure"}
+_EXTERNAL_ACTORS = {"users", "internet", "external", "client", "browser", "mobile"}
+
+
+def supports_service(provider: str, service: str, registry: "ServiceRegistry") -> bool:
+    """Accept native services, legacy architecture keys, and external actors."""
+    provider = provider.lower()
+    return (
+        registry.get(provider, service) is not None
+        or service in PROVIDERS.get(provider, {})
+        or service in PROVIDER_SERVICES.get(provider, set())
+        or service in _EXTERNAL_ACTORS
+    )
+
 
 # Cross-cloud service equivalence map: aws_key -> {gcp: key, azure: key}
 EQUIVALENCES = {

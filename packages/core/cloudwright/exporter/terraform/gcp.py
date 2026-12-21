@@ -20,6 +20,7 @@ from cloudwright.providers.gcp import (
     cloud_sql_storage_gb,
     cloud_sql_tier,
     compute_machine_type,
+    gke_node_count,
 )
 
 if TYPE_CHECKING:
@@ -117,7 +118,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
             f'resource "google_container_cluster" "{c.id}" {{',
             f"  name     = {_hcl_quote(safe_id)}",
             f"  location = {_hcl_quote(gcp_resource_location(c, spec))}",
-            f"  initial_node_count = {_hcl_num(cfg.get('initial_node_count', 1), 1)}",
+            f"  initial_node_count = {gke_node_count(cfg)}",
             "  node_config {",
             f"    machine_type = {_hcl_quote(cfg.get('machine_type', 'e2-medium'))}",
             "  }",

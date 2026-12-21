@@ -7,6 +7,7 @@ Prereqs:
     - Web server running on the URL (default http://localhost:8765)
     - playwright + chromium installed in the active venv
     - ffmpeg on PATH
+    - Terraform or OpenTofu and access to provider schemas on the web server
 
 Drives a Chromium session through: design (template-matched prompt, no LLM key
 needed) -> Compliance tab (framework chips, run scan, control-mapped posture)

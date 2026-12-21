@@ -10,7 +10,7 @@ Prereqs:
 
 Drives a Chromium session through: design (template-matched prompt, no LLM key
 needed) -> Compliance tab (framework chips, run scan, control-mapped posture)
--> Plan tab (run plan, DEPLOYABLE verdict). Saves webm, converts to GIF.
+-> Plan tab (validate the Terraform configuration). Saves webm and converts it to GIF.
 """
 
 from __future__ import annotations
@@ -23,7 +23,8 @@ import time
 import urllib.request
 from pathlib import Path
 
-from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
+from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 DEFAULT_URL = "http://localhost:8765"
 DEFAULT_OUT = Path("examples/cloudwright-controls-web-demo.gif")
@@ -49,6 +50,12 @@ def wait_for_server(url: str, timeout: float = 30.0) -> None:
 
 def linger(page: Page, ms: int) -> None:
     page.wait_for_timeout(ms)
+
+
+def capture_validation(page: Page) -> None:
+    page.get_by_role("button", name="Validate configuration", exact=True).click(timeout=5_000)
+    page.get_by_text("Validation passed", exact=True).wait_for(timeout=90_000)
+    page.get_by_text("Preview skipped", exact=True).wait_for(timeout=90_000)
 
 
 def drive_demo(page: Page) -> None:
@@ -82,14 +89,7 @@ def drive_demo(page: Page) -> None:
     # --- Plan tab ---
     page.get_by_role("tab", name="plan", exact=True).click()
     linger(page, 1200)
-    try:
-        page.get_by_role("button", name="Run plan").click(timeout=5_000)
-    except PlaywrightTimeoutError:
-        pass
-    try:
-        page.wait_for_selector("text=DEPLOYABLE", timeout=90_000)
-    except PlaywrightTimeoutError:
-        pass
+    capture_validation(page)
     linger(page, 4500)
 
 

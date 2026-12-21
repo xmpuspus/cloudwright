@@ -7,6 +7,7 @@ binary-absent branch directly.
 
 from __future__ import annotations
 
+import pytest
 from cloudwright.remediation import remediate
 from cloudwright.spec import ArchSpec, Component, Connection
 
@@ -95,9 +96,36 @@ def test_remediate_plan_keys_with_mocked_planner(monkeypatch):
 
     stub = PlanResult(tool="terraform", available=True, validated=True, plan_ran=False, ok=True, messages=["stub"])
     monkeypatch.setattr(planner, "plan_terraform", lambda spec, **k: stub)
-    plan = remediate(_small_spec(), _large_spec())["plan"]
+    result = remediate(_small_spec(), _large_spec())
+    plan = result["plan"]
     assert {"tool", "available", "validated", "ok", "messages"} <= set(plan)
     assert plan["validated"] is True
+    assert result["summary"].endswith("Plan: valid.")
+
+
+@pytest.mark.parametrize("preview_status", ["blocked", "failed", "unavailable", "passed"])
+def test_remediate_summary_reports_the_requested_preview(monkeypatch, preview_status):
+    from cloudwright import planner
+    from cloudwright.planner import PlanResult, PlanStep
+
+    def plan_terraform(spec, *, run_plan):
+        assert run_plan is True
+        passed = preview_status == "passed"
+        return PlanResult(
+            tool="terraform",
+            available=True,
+            validated=True,
+            plan_ran=passed,
+            ok=passed,
+            validation=PlanStep("passed", "Validation passed."),
+            preview=PlanStep(preview_status, "Preview result."),
+        )
+
+    monkeypatch.setattr(planner, "plan_terraform", plan_terraform)
+    result = remediate(_small_spec(), _large_spec(), run_plan=True)
+    assert result["plan"]["validated"] is True
+    assert result["plan"]["preview"]["status"] == preview_status
+    assert result["summary"].endswith(f"Plan: preview {preview_status}.")
 
 
 def test_remediate_no_raise_when_terraform_absent(monkeypatch):
@@ -124,6 +152,7 @@ def test_remediate_identical_specs_no_drift():
     assert result["cost_delta"]["delta"] == 0.0
 
 
-def test_remediate_summary_is_string():
-    result = remediate(_small_spec(), _large_spec(), skip_plan=True)
-    assert isinstance(result["summary"], str) and result["summary"]
+def test_remediate_skip_plan_preserves_the_summary_and_plan_shape():
+    result = remediate(_small_spec(), _large_spec(), run_plan=True, skip_plan=True)
+    assert result["plan"] == {"skipped": True, "validated": False}
+    assert result["summary"].endswith("Plan: skipped.")

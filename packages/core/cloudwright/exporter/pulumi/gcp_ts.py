@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 from cloudwright.deployment_regions import gcp_provider_region, gcp_resource_location
 from cloudwright.exporter.pulumi.common import (
     _dns_name,
-    _safe_comment,
     _ts_string,
     _var_name,
     ts_replica_name,
@@ -174,10 +173,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
         ]
 
     else:
-        lines += [
-            "// " + _safe_comment(f"Unsupported GCP service: {svc}"),
-            "// " + _safe_comment(f"component: {c.id} ({label})"),
-        ]
+        lines.append("// Unsupported GCP service")
 
     return "\n".join(lines)
 

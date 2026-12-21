@@ -14,6 +14,7 @@ import EmptyState from "./components/EmptyState";
 import Icon, { type IconName } from "./components/Icon";
 import { parseApiError, formatApiError } from "./lib/apiError";
 import { pricingOptions } from "./lib/pricingOptions";
+import { apiKeyRequest, savedApiKey } from "./lib/sessionApiKey";
 import { useTheme } from "./lib/theme";
 import { useToast } from "./lib/toast";
 
@@ -165,25 +166,24 @@ function renderMarkdown(text: string): React.ReactNode[] {
   });
 }
 
+function postArchitecture(path: string, payload: object, signal?: AbortSignal): Promise<Response> {
+  const endpoint = `${API_BASE}/${path}`;
+  const authentication = apiKeyRequest(endpoint, savedApiKey());
+  const headers = new Headers(authentication.headers);
+  headers.set("Content-Type", "application/json");
+  return fetch(endpoint, { ...authentication, method: "POST", headers, body: JSON.stringify(payload), signal });
+}
+
 async function analyzeSpec(spec: ArchSpec, signal: AbortSignal, refreshPrice = true): Promise<Analysis> {
   const [costResult, valResult] = await Promise.all([
-    refreshPrice ? fetch(`${API_BASE}/cost`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        spec,
-        require_known: true,
-        ...pricingOptions(spec.metadata),
-        assess_requirements: Boolean(spec.metadata?.design_pricing) || Array.isArray(spec.metadata?.requirements),
-      }),
-      signal,
-    }).then(r => r.ok ? r.json() : null).catch(() => null) : null,
-    fetch(`${API_BASE}/validate`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ spec, compliance: [], well_architected: true }),
-      signal,
-    }).then(r => r.ok ? r.json() : null).catch(() => null),
+    refreshPrice ? postArchitecture("cost", {
+      spec,
+      require_known: true,
+      ...pricingOptions(spec.metadata),
+      assess_requirements: Boolean(spec.metadata?.design_pricing) || Array.isArray(spec.metadata?.requirements),
+    }, signal).then(r => r.ok ? r.json() : null).catch(() => null) : null,
+    postArchitecture("validate", { spec, compliance: [], well_architected: true }, signal)
+      .then(r => r.ok ? r.json() : null).catch(() => null),
   ]);
 
   let validation: ValidationSummary | undefined;
@@ -279,13 +279,7 @@ async function streamDesignOrModify(
   callbacks: StreamCallbacks,
   signal?: AbortSignal,
 ) {
-  const endpoint = isModify ? `${API_BASE}/modify/stream` : `${API_BASE}/design/stream`;
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    signal,
-  });
+  const response = await postArchitecture(isModify ? "modify/stream" : "design/stream", payload, signal);
 
   if (!response.ok) throw new Error(await parseApiError(response));
 
@@ -584,12 +578,7 @@ function App() {
 
         if (streamFailed) {
           setLoadingStage(isModify ? "modifying" : "generating");
-          const res = await fetch(`${API_BASE}/${isModify ? "modify" : "design"}`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-            signal: controller.signal,
-          });
+          const res = await postArchitecture(isModify ? "modify" : "design", payload, controller.signal);
           const data = await res.json();
           if (!isCurrent()) return;
           if (!res.ok) throw new Error(formatApiError(data));
@@ -705,11 +694,7 @@ function App() {
       const requestedRevision = revisionRef.current;
       if (!spec) return;
       try {
-        const res = await fetch(`${API_BASE}/download`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ spec, format }),
-        });
+        const res = await postArchitecture("download", { spec, format });
         if (!res.ok) {
           const error = await parseApiError(res);
           if (isRevisionCurrent(requestedRevision)) notify(error);
@@ -821,12 +806,9 @@ function App() {
         }
         if (file.size > MAX_FILE_BYTES) throw new Error("Architecture files must be at most 256 KiB.");
         const document = await file.text();
-        result = await fetch(`${API_BASE}/spec/open`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ document, format: extension === "json" ? "json" : "yaml" }),
-          signal: controller.signal,
-        });
+        result = await postArchitecture(
+          "spec/open", { document, format: extension === "json" ? "json" : "yaml" }, controller.signal,
+        );
       } else {
         result = await fetch(`${API_BASE}/spec/example`, { signal: controller.signal });
       }

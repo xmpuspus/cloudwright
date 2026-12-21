@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.comments import line_comment
 from cloudwright.exporter.replicas import ReplicaNames
 from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote, replica_name
 from cloudwright.providers import vm_count
@@ -277,9 +276,6 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
         ]
 
     else:
-        lines += [
-            "# " + line_comment(f"Unsupported Azure service: {svc}"),
-            "# " + line_comment(f"component: {c.id} ({c.label})"),
-        ]
+        return "# Unsupported Azure service"
 
     return "\n".join(lines)

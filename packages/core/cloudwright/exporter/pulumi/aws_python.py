@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING
 from cloudwright.exporter.pulumi.common import (
     _dns_name,
     _py_string,
-    _safe_comment,
     _var_name,
     python_replica_name,
     python_replicas,
@@ -65,8 +64,10 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
         ]
 
     elif svc == "ec2":
-        instance_type = ec2_instance_type(cfg)
         count = vm_count(cfg)
+        if count == 0:
+            return ""
+        instance_type = ec2_instance_type(cfg)
         replicas = replicas or ReplicaNames(spec)
         index = f"{var}_replica"
         lines += [
@@ -336,16 +337,13 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
         ]
 
     else:
-        lines += [
-            "# " + _safe_comment(f"Unsupported AWS service: {svc}"),
-            "# " + _safe_comment(f"component: {c.id} ({label})"),
-        ]
+        lines.append("# Unsupported AWS service")
 
     return "\n".join(lines)
 
 
-def render_aws_preamble() -> list[str]:
-    return [
+def render_aws_preamble(*, needs_default_subnets: bool, needs_default_ami: bool) -> list[str]:
+    lines = [
         "import pulumi_aws as aws",
         "",
         "config = pulumi.Config()",
@@ -357,12 +355,19 @@ def render_aws_preamble() -> list[str]:
         'task_definition_arn = config.get("taskDefinitionArn") or ""',
         'lambda_deployment_package = pulumi.FileArchive("./lambda.zip")',
         "",
-        "default_vpc = aws.ec2.get_vpc_output(default=True)",
-        "default_subnets = aws.ec2.get_subnets_output(",
-        '    filters=[aws.ec2.GetSubnetsFilterArgs(name="vpc-id", values=[default_vpc.id])],',
-        ")",
-        "amazon_linux_ami = aws.ssm.get_parameter_output(",
-        '    name="/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",',
-        ")",
-        "",
     ]
+    if needs_default_subnets:
+        lines += [
+            "default_vpc = aws.ec2.get_vpc_output(default=True)",
+            "default_subnets = aws.ec2.get_subnets_output(",
+            '    filters=[aws.ec2.GetSubnetsFilterArgs(name="vpc-id", values=[default_vpc.id])],',
+            ")",
+        ]
+    if needs_default_ami:
+        lines += [
+            "amazon_linux_ami = aws.ssm.get_parameter_output(",
+            '    name="/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",',
+            ")",
+        ]
+    lines.append("")
+    return lines

@@ -8,7 +8,6 @@ from cloudwright.deployment_regions import azure_resource_group_region
 from cloudwright.exporter.pulumi.common import (
     _dns_name,
     _py_string,
-    _safe_comment,
     _var_name,
     python_replica_name,
     python_replicas,
@@ -217,10 +216,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
         ]
 
     else:
-        lines += [
-            "# " + _safe_comment(f"Unsupported Azure service: {svc}"),
-            "# " + _safe_comment(f"component: {c.id} ({label})"),
-        ]
+        lines.append("# Unsupported Azure service")
 
     return "\n".join(lines)
 

@@ -91,6 +91,29 @@ def test_emitted_module_blocks_server_validation_and_replaces_resource_inputs():
     run.assert_not_called()
 
 
+def test_terraform_modules_sort_mixed_instance_labels():
+    spec = _spec()
+    spec.metadata["modules"] = {
+        "instances": {
+            "storage": _module_instance(component_ids=["store"]),
+            2: _module_instance(),
+        }
+    }
+    output = render(spec)
+    assert output.index('module "module_2"') < output.index('module "storage"')
+    assert 'resource "aws_db_instance"' not in output
+    assert 'resource "aws_s3_bucket"' not in output
+
+
+def test_terraform_modules_ignore_non_identifier_component_entries():
+    spec = _spec()
+    spec.metadata["modules"] = {"instances": {"fixture": _module_instance(component_ids=[{"id": "removed"}, "db"])}}
+    output = render(spec)
+    assert 'module "fixture"' in output
+    assert 'resource "aws_db_instance"' not in output
+    assert 'resource "aws_s3_bucket"' in output
+
+
 @pytest.mark.parametrize(
     ("provider", "service", "inputs"),
     [
@@ -165,6 +188,20 @@ class TestTerraformPlanParsing:
             r = plan_terraform(_spec())
         assert r.ok and r.validated and r.plan_ran
         assert r.summary == {"add": 5, "change": 2, "destroy": 1}
+
+    def test_machine_plan_summary_parsed_without_exposing_raw_events(self):
+        output = (
+            '{"@module":"terraform.ui","type":"change_summary",'
+            '"changes":{"add":5,"change":2,"remove":1,"operation":"plan"}}'
+        )
+        with (
+            mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),
+            mock.patch("cloudwright.planner._run", side_effect=self._fake_run(plan_rc=2, plan_out=output)),
+        ):
+            result = plan_terraform(_spec())
+        assert result.ok and result.validated and result.plan_ran
+        assert result.summary == {"add": 5, "change": 2, "destroy": 1}
+        assert result.output_tail == "terraform plan succeeded."
 
     def test_no_changes_parsed(self):
         with (

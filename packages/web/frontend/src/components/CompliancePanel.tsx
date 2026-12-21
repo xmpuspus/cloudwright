@@ -1,5 +1,6 @@
 import React, { useState, useCallback, useEffect, useRef } from "react";
 import { parseApiError } from "../lib/apiError";
+import { fetchWithApiKey } from "../lib/sessionApiKey";
 import EmptyState from "./EmptyState";
 import FindingCard from "./FindingCard";
 import Icon from "./Icon";
@@ -84,7 +85,7 @@ export default function CompliancePanel({ spec, apiBase, revision }: ComplianceP
     request.current = { revision, controller };
     setScan({ revision, status: "loading" });
     try {
-      const res = await fetch(`${apiBase}/compliance`, {
+      const res = await fetchWithApiKey(`${apiBase}/compliance`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ spec, frameworks: selected, oscal: includeOscal }),

@@ -148,14 +148,52 @@ def test_named_gcp_design_uses_the_bundled_template_without_repeating_the_provid
     assert next(item for item in data["requirements"] if item["name"] == "region")["status"] == "met"
 
 
-def test_mixed_provider_names_leave_location_open_unless_the_flag_sets_it(tmp_path):
+@pytest.mark.parametrize(("region", "status"), [(None, "met"), ("europe-west1", "met"), ("us-central1", "violated")])
+def test_generated_cli_design_only_constrains_a_supplied_region(monkeypatch, region, status):
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    messages_sent = []
+
+    class ModelDouble:
+        model_name = "fixture"
+        pricing = {"input": 0.0, "output": 0.0}
+
+        def generate(self, messages, system, max_tokens):
+            messages_sent.append(messages[0]["content"])
+            return "Use the Europe region for the job.", {}
+
+        def generate_fast(self, messages, system, max_tokens):
+            return '{"name":"Batch job","provider":"gcp","region":"europe-west1","components":[]}', {}
+
+    monkeypatch.setattr("cloudwright.designer.get_llm", ModelDouble)
+    runner = CliRunner()
+    args = ["design", "Design a scheduled image quantization architecture", "--provider", "gcp"]
+    if region is not None:
+        args.extend(("--region", region))
+    dry_run = runner.invoke(app, ["--json", "--dry-run", *args])
+    assert dry_run.exit_code == 0, dry_run.output
+    assert messages_sent == []
+
+    result = runner.invoke(app, ["--json", *args])
+    assert result.exit_code == 0, result.output
+    preview = json.loads(dry_run.stdout)["data"]["dry_run"]
+    assert messages_sent == [preview["user_prompt_preview"]]
+    assert preview["constraints"]["regions"] == ([region] if region is not None else [])
+
+    data = json.loads(result.stdout)["data"]
+    assert data["spec"]["region"] == "europe-west1"
+    assert next(item for item in data["requirements"] if item["name"] == "region")["status"] == status
+
+
+def test_a_provider_flag_does_not_require_a_region(tmp_path):
     description = "Design an AWS frontend for a Google Cloud database."
     inferred = json.loads(_run(tmp_path, "--json", "--dry-run", "design", description))["data"]["dry_run"]
     explicit = json.loads(_run(tmp_path, "--json", "--dry-run", "design", description, "--provider", "azure"))["data"][
         "dry_run"
     ]
     assert inferred["constraints"]["regions"] == []
-    assert explicit["constraints"]["regions"] == ["eastus"]
+    assert explicit["constraints"]["regions"] == []
 
 
 def test_dry_run_reports_the_configured_openai_model(monkeypatch):
@@ -192,6 +230,17 @@ def test_dry_run_without_model_configuration_leaves_the_model_unknown(monkeypatc
     assert dry_run["model"] is None and all(stage["model"] is None for stage in dry_run["stages"])
 
 
+@pytest.mark.parametrize("option", ["--pricing-tier", "--workload-profile"])
+def test_dry_run_rejects_pricing_selectors_that_execution_rejects(option):
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    for switches in (["--json"], ["--json", "--dry-run"]):
+        result = CliRunner().invoke(app, [*switches, "design", "AWS web app", option, "unsupported"])
+        assert result.exit_code != 0, result.output
+        assert "Unsupported" in result.stdout and "unsupported" in result.stdout
+
+
 def test_compare_exposes_priced_subtotals_without_a_model(tmp_path):
     file = FIXTURES / "head-saved.yaml"
     args = ("compare", file, "--providers", "gcp")
@@ -200,7 +249,9 @@ def test_compare_exposes_priced_subtotals_without_a_model(tmp_path):
     for provider in ("aws", "gcp"):
         row = data["providers"][provider]
         assert row["monthly_total"] is None and row["priced_subtotal"] > 0
-    assert "Priced Subtotal" in _run(tmp_path, *args)
+    human = " ".join(_run(tmp_path, *args).split())
+    assert "Priced Subtotal" in human
+    assert "Unknown" in human and "$715.75" in human
 
 
 @pytest.mark.parametrize("missing_sku", [False, True])
@@ -227,6 +278,8 @@ def test_single_cloud_cost_discloses_transfer_and_unpriced_items(tmp_path, missi
     assert "priced subtotal" in output
     assert "Transfer volumes were unavailable" in output
     assert ("Total unknown. No price for web." in output) is missing_sku
+    assert "Pricing confidence: low" in output
+    assert ("formula or fallback" in output) is any(row["estimated"] for row in estimate["breakdown"])
 
 
 def test_design_dry_run_discloses_requirements_and_pricing_inputs(tmp_path):
@@ -236,6 +289,8 @@ def test_design_dry_run_discloses_requirements_and_pricing_inputs(tmp_path):
         "--dry-run",
         "design",
         "A GCP web application",
+        "--region",
+        "us-central1",
         "--availability",
         "99.95",
         "--pricing-tier",
@@ -271,3 +326,33 @@ def test_multicloud_cost_uses_the_requested_tier_for_the_alternative_column(tmp_
     )
     total = next(line for line in result.splitlines() if "TOTAL" in line)
     assert f"${selected.monthly_total:,.2f}" in total
+
+
+def test_human_dry_run_discloses_its_model_projection_and_offline_template(monkeypatch):
+    from cloudwright.llm.openai import FAST_MODEL
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    runner = CliRunner()
+    template = runner.invoke(app, ["--dry-run", "design", "AWS three-tier 3-tier web app with RDS and ALB"])
+    assert template.exit_code == 0, template.output
+    assert "Template:" in template.output
+
+    monkeypatch.setenv("CLOUDWRIGHT_LLM_PROVIDER", "openai")
+    monkeypatch.setattr("cloudwright_cli.commands.design._match_template_for_design", lambda *_: None)
+    generated = runner.invoke(app, ["--dry-run", "design", "AWS web app"])
+    assert generated.exit_code == 0, generated.output
+    assert f"Projection: {FAST_MODEL}" in generated.output
+
+
+def test_saved_focus_uses_the_tier_recorded_on_the_quote(tmp_path):
+    import csv
+    from io import StringIO
+
+    source = ArchSpec.from_file(FIXTURES / "base.yaml")
+    source.cost_estimate.pricing_tier = "reserved_1yr"
+    source.metadata["design_pricing"] = {"pricing_tier": "on_demand"}
+    path = tmp_path / "reserved.yaml"
+    path.write_text(source.to_yaml())
+    rows = list(csv.DictReader(StringIO(_run(tmp_path, "cost", path, "--saved", "--focus"))))
+    assert rows and {row["PricingCategory"] for row in rows} == {"Committed"}

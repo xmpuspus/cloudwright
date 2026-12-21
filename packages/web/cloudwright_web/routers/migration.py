@@ -14,7 +14,7 @@ from cloudwright.migration import (
     MigrationPlanner,
     MigrationProject,
 )
-from cloudwright.migration.demo import run_demo
+from cloudwright.migration.demo import DemoScenario, run_demo
 from cloudwright.migration.limits import MAX_MIGRATION_NESTED_ITEMS
 from cloudwright.migration.packs import list_packs
 from fastapi import APIRouter, HTTPException
@@ -199,10 +199,10 @@ def migration_verify(req: MigrationVerifyRequest):
 
 
 @router.get("/migration/demo")
-def migration_demo():
+def migration_demo(scenario: DemoScenario = "complete"):
     """Run the installed PH telco proof project without external calls."""
     try:
-        return run_demo("ph_telco").as_dict()
+        return run_demo("ph_telco", scenario=scenario).as_dict()
     except Exception as exc:
         log.exception("Migration demo endpoint failed")
         raise HTTPException(status_code=500, detail="Internal server error") from exc

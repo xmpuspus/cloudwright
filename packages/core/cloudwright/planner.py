@@ -31,6 +31,9 @@ _PROVIDER_SCHEMA_RE = re.compile(
     re.I,
 )
 _VARIABLES_RE = re.compile(r"No value for required variable|not set, and has no\s*default", re.I)
+_REQUIRED_VARIABLE_RE = re.compile(
+    r'\AThe root module input variable "([a-zA-Z_][a-zA-Z0-9_-]{0,127})" is not set, and has no default value\.'
+)
 _CREDENTIALS_RE = re.compile(r"\bcredential\w*\b|authenticat\w*|access key|accessdenied|unauthorized|forbidden", re.I)
 _NETWORK_RE = re.compile(
     r"dial tcp|network is unreachable|connection (?:refused|reset)|no such host|"
@@ -298,9 +301,11 @@ def _terraform_init_args(tmp: str, env: dict[str, str]) -> list[str]:
     return args
 
 
-def _terraform_json_summary(output: str) -> tuple[dict[str, int] | None, bool]:
-    """Read counts from the Terraform machine UI without exposing its other data."""
+def _terraform_json_summary(output: str) -> tuple[dict[str, int] | None, bool, list[str]]:
+    """Read counts and required variable names without exposing machine UI payloads."""
     machine_output = False
+    summary = None
+    missing_variables: list[str] = []
     for line in output.splitlines():
         if not line.lstrip().startswith("{"):
             continue
@@ -308,9 +313,18 @@ def _terraform_json_summary(output: str) -> tuple[dict[str, int] | None, bool]:
             event = json.loads(line)
         except ValueError:
             continue
-        if event.get("@module") == "terraform.ui" or (event.get("type") == "version" and "ui" in event):
+        event_type = event.get("type")
+        if event.get("@module") == "terraform.ui" or (event_type == "version" and "ui" in event):
             machine_output = True
-        if event.get("type") != "change_summary":
+        if event_type == "diagnostic":
+            diagnostic = event.get("diagnostic")
+            if isinstance(diagnostic, dict) and diagnostic.get("summary") == "No value for required variable":
+                machine_output = True
+                detail = diagnostic.get("detail")
+                match = _REQUIRED_VARIABLE_RE.match(detail) if isinstance(detail, str) else None
+                if match and match[1] not in missing_variables and len(missing_variables) < 8:
+                    missing_variables.append(match[1])
+        if event_type != "change_summary":
             continue
         machine_output = True
         changes = event.get("changes")
@@ -319,8 +333,8 @@ def _terraform_json_summary(output: str) -> tuple[dict[str, int] | None, bool]:
                 key: changes.get(field) for key, field in (("add", "add"), ("change", "change"), ("destroy", "remove"))
             }
             if all(type(count) is int and count >= 0 for count in counts.values()):
-                return counts, True
-    return None, machine_output
+                summary = counts
+    return summary, machine_output, missing_variables
 
 
 def plan_terraform(
@@ -357,8 +371,15 @@ def plan_terraform(
 
         try:
             init_args = _terraform_init_args(tmp, env)
-        except (ValueError, OSError) as exc:
+        except ValueError as exc:
             initialization = PlanStep("unavailable", str(exc), "provider_unavailable")
+            init_output = ""
+        except OSError:
+            initialization = PlanStep(
+                "unavailable",
+                "Could not access the configured Terraform provider lock file or mirror.",
+                "provider_unavailable",
+            )
             init_output = ""
         else:
             initialization, init_output = _run_step(
@@ -400,7 +421,7 @@ def plan_terraform(
             env,
             accepted_codes=(0, 2),
         )
-        json_summary, machine_output = _terraform_json_summary(output)
+        json_summary, machine_output, missing_variables = _terraform_json_summary(output)
         summary = None
         if preview.status == "passed":
             if machine_output:
@@ -415,6 +436,8 @@ def plan_terraform(
                 )
         if machine_output:
             output = preview.message
+            if preview.reason == "missing_variables" and missing_variables:
+                output = "Required variable has no value: " + ", ".join(missing_variables)
         return _result(
             tool, validation, preview, run_plan=run_plan, initialization=initialization, summary=summary, output=output
         )

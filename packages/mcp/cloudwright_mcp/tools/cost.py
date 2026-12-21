@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
+from cloudwright.cost import MAX_COMPARISON_PROVIDERS, ProviderComparisonTarget
 from cloudwright.inference_cost import InferenceRequest
 from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, TextContent
@@ -79,19 +80,24 @@ def register(mcp: FastMCP) -> None:
             ),
         ],
         providers: Annotated[
-            list[str],
+            list[ProviderComparisonTarget],
             Field(
+                max_length=MAX_COMPARISON_PROVIDERS,
                 description=(
                     "List of cloud providers to compare pricing across. Values: 'aws', 'gcp', 'azure', 'databricks'."
                 ),
                 examples=[["aws", "gcp", "azure"], ["aws", "gcp"]],
             ),
         ],
+        require_known: Annotated[
+            bool, Field(description="Return an unknown total when pricing is incomplete.")
+        ] = False,
     ) -> list[dict]:
         """Compare the monthly **cost totals** of an architecture across cloud providers.
 
-        Returns one numeric cost summary per provider (monthly total, per-component
-        breakdown, currency). Use this for cost-focused provider selection.
+        Returns one cost summary per provider. Incomplete prices retain a
+        priced subtotal. Require known prices to return an unknown monthly total
+        instead of the permissive numeric estimate.
 
         When to use vs `compare_providers`: This tool returns only **cost numbers**.
         `compare_providers` returns full alternative **architectures** (components,
@@ -106,8 +112,8 @@ def register(mcp: FastMCP) -> None:
         from cloudwright.spec import ArchSpec
 
         spec = ArchSpec.model_validate(spec_json)
-        comparisons = CostEngine().compare_providers(spec, providers)
-        return [c.model_dump(exclude_none=True) for c in comparisons]
+        comparisons = CostEngine().compare_providers(spec, providers, require_known=require_known)
+        return [c.model_dump(exclude_none=True) | {"monthly_total": c.monthly_total} for c in comparisons]
 
     @mcp.tool()
     def reconcile_aws_focus(

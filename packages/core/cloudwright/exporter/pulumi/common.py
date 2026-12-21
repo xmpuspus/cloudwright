@@ -18,7 +18,10 @@ SSE+PITR, etc.
 
 from __future__ import annotations
 
+import json
 import re
+
+from cloudwright.exporter.comments import line_comment as _safe_comment
 
 # TypeScript identifier safety: must start with a letter/underscore/dollar and
 # may contain letters, digits, underscores, dollars. We additionally lowercase
@@ -68,13 +71,6 @@ def _dns_name(component_id: str) -> str:
     return component_id.replace("_", "-").lower()
 
 
-def _safe_comment(value: str | None) -> str:
-    """Strip newlines so an injected ``c.label`` cannot break out of // or #."""
-    if not value:
-        return ""
-    return value.replace("\n", " ").replace("\r", " ")
-
-
 def header_ts(spec_name: str) -> list[str]:
     """Top-of-file comment for a generated index.ts."""
     return [
@@ -98,28 +94,29 @@ def header_py(spec_name: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def _project_name(spec_name: str) -> str:
+    return re.sub(r"[^a-z0-9._-]+", "-", spec_name.lower()).strip("-._") or "cloudwright-stack"
+
+
+def _pulumi_yaml(spec_name: str, runtime: str) -> str:
+    name = json.dumps(_project_name(spec_name))
+    description = json.dumps(_safe_comment(spec_name) or "cloudwright-stack")
+    return f"name: {name}\nruntime: {runtime}\ndescription: {description}\n"
+
+
 def pulumi_yaml_ts(spec_name: str) -> str:
     """Pulumi.yaml for a TypeScript project."""
-    safe_name = _safe_comment(spec_name) or "cloudwright-stack"
-    project_name = _dns_name(safe_name) or "cloudwright-stack"
-    description = safe_name
-    return f"name: {project_name}\nruntime: nodejs\ndescription: {description}\n"
+    return _pulumi_yaml(spec_name, "nodejs")
 
 
 def pulumi_yaml_python(spec_name: str) -> str:
     """Pulumi.yaml for a Python project."""
-    safe_name = _safe_comment(spec_name) or "cloudwright-stack"
-    project_name = _dns_name(safe_name) or "cloudwright-stack"
-    description = safe_name
-    return f"name: {project_name}\nruntime: python\ndescription: {description}\n"
+    return _pulumi_yaml(spec_name, "python")
 
 
 def package_json(spec_name: str, providers: set[str]) -> str:
     """package.json declaring the @pulumi/* SDK deps for the given providers."""
-    safe_name = _dns_name(_safe_comment(spec_name) or "cloudwright-stack")
-    deps = {
-        "@pulumi/pulumi": "^3.130.0",
-    }
+    deps = {"@pulumi/pulumi": "^3.130.0"}
     if "aws" in providers:
         deps["@pulumi/aws"] = "^6.56.0"
     if "gcp" in providers:
@@ -127,19 +124,13 @@ def package_json(spec_name: str, providers: set[str]) -> str:
     if "azure" in providers:
         deps["@pulumi/azure-native"] = "^2.70.0"
 
-    dep_lines = ",\n".join(f'    "{k}": "{v}"' for k, v in sorted(deps.items()))
-    return (
-        "{\n"
-        f'  "name": "{safe_name}",\n'
-        '  "main": "index.ts",\n'
-        '  "devDependencies": {\n'
-        '    "@types/node": "^20"\n'
-        "  },\n"
-        '  "dependencies": {\n'
-        f"{dep_lines}\n"
-        "  }\n"
-        "}\n"
-    )
+    package = {
+        "name": _project_name(spec_name),
+        "main": "index.ts",
+        "devDependencies": {"@types/node": "^20"},
+        "dependencies": dict(sorted(deps.items())),
+    }
+    return json.dumps(package, indent=2) + "\n"
 
 
 def requirements_txt(providers: set[str]) -> str:

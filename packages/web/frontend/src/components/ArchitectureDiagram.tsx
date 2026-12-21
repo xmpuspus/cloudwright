@@ -17,7 +17,7 @@ import BoundaryNode from "./BoundaryNode";
 import DiagramLegend from "./DiagramLegend";
 import DiagramControls from "./DiagramControls";
 import NodeSidePanel from "./NodeSidePanel";
-import CatalogDrawer from "./CatalogDrawer";
+import CatalogDrawer, { type StandardsCheck, type StandardsResult } from "./CatalogDrawer";
 import ConfirmDialog from "./ConfirmDialog";
 import { parseApiError } from "../lib/apiError";
 import { useToast } from "../lib/toast";
@@ -114,19 +114,6 @@ interface ModuleDetail {
     components: Component[];
     connections: Connection[];
   };
-}
-
-interface StandardViolation {
-  code: string;
-  severity: string;
-  message: string;
-  component_id?: string | null;
-  module_instance_id?: string | null;
-}
-
-interface StandardsResult {
-  passed: boolean;
-  violations: StandardViolation[];
 }
 
 /** Must match the fixed `.node` width in styles.css. */
@@ -605,6 +592,8 @@ function FitOnChange({ signature, component }: { signature: string; component?: 
 
 function ArchitectureDiagram({
   spec,
+  revision,
+  isRevisionCurrent,
   onSpecChange,
   reviewMode = false,
   reviewComponent,
@@ -612,6 +601,8 @@ function ArchitectureDiagram({
   onCloseReview,
 }: {
   spec: ArchSpec;
+  revision: number;
+  isRevisionCurrent: (revision: number) => boolean;
   onSpecChange: (spec: ArchSpec) => void | Promise<void>;
   reviewMode?: boolean;
   reviewComponent?: string;
@@ -620,12 +611,19 @@ function ArchitectureDiagram({
 }) {
   const [showBoundaries, setShowBoundaries] = useState(true);
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
-  const [standardsResult, setStandardsResult] = useState<StandardsResult | null>(null);
-  const [pendingDelete, setPendingDelete] = useState<
-    { kind: "component"; id: string; label: string } | { kind: "edges"; ids: string[] } | null
-  >(null);
+  const [standardsReport, setStandardsReport] = useState<{ revision: number; check: StandardsCheck } | null>(null);
+  const standardsRequest = useRef<{ revision: number; controller: AbortController } | null>(null);
+  const [deleteRequest, setDeleteRequest] = useState<(
+    { kind: "component"; id: string; label: string } | { kind: "edges"; ids: string[] }
+  ) & { revision: number } | null>(null);
+  const pendingDelete = deleteRequest?.revision === revision ? deleteRequest : null;
   const { notify } = useToast();
   const reviewEdgeBack = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => () => {
+    const request = standardsRequest.current;
+    if (request?.revision === revision) request.controller.abort();
+  }, [revision]);
 
   useEffect(() => {
     if (reviewComponent) setSelectedNode(reviewComponent);
@@ -657,7 +655,6 @@ function ArchitectureDiagram({
   }, [closeInspector, reviewComponent, spec.components]);
 
   const applySpec = useCallback((nextSpec: ArchSpec) => {
-    setStandardsResult(null);
     void onSpecChange(nextSpec);
   }, [onSpecChange]);
 
@@ -769,11 +766,11 @@ function ArchitectureDiagram({
     // React Flow already removed them from its own state. Put them back until the
     // user confirms, so a stray Delete key press cannot silently drop a connection.
     setEdges(buildEdges(spec));
-    setPendingDelete({ kind: "edges", ids: deleted.map((edge) => edge.id) });
-  }, [setEdges, spec]);
+    setDeleteRequest({ kind: "edges", ids: deleted.map((edge) => edge.id), revision });
+  }, [revision, setEdges, spec]);
 
   const confirmDelete = useCallback(() => {
-    if (!pendingDelete) return;
+    if (!pendingDelete || !isRevisionCurrent(pendingDelete.revision)) return;
     if (pendingDelete.kind === "edges") {
       const deletedIds = new Set(pendingDelete.ids);
       applySpec({
@@ -782,7 +779,7 @@ function ArchitectureDiagram({
           (conn, index) => !deletedIds.has(connectionEdgeId(conn, index)),
         ),
       });
-      setPendingDelete(null);
+      setDeleteRequest(null);
       return;
     }
 
@@ -812,8 +809,8 @@ function ArchitectureDiagram({
       metadata,
     });
     closeInspector();
-    setPendingDelete(null);
-  }, [applySpec, closeInspector, pendingDelete, spec]);
+    setDeleteRequest(null);
+  }, [applySpec, closeInspector, isRevisionCurrent, pendingDelete, spec]);
 
   const handleApplyComponent = useCallback((updated: Component) => {
     applySpec({
@@ -825,12 +822,13 @@ function ArchitectureDiagram({
   const handleDeleteComponent = useCallback((componentId: string) => {
     const component = spec.components.find((candidate) => candidate.id === componentId);
     if (!component) return;
-    setPendingDelete({
+    setDeleteRequest({
       kind: "component",
       id: componentId,
       label: component.label || component.id,
+      revision,
     });
-  }, [spec.components]);
+  }, [revision, spec.components]);
 
   // A new resource gets no saved position, so the tier layout places it in the
   // row its category belongs to. The old fixed grid dropped it at (360, 80),
@@ -862,10 +860,12 @@ function ArchitectureDiagram({
     try {
       const response = await fetch(`${API_BASE}/modules/${encodeURIComponent(moduleId)}`);
       if (!response.ok) {
-        notify(await parseApiError(response));
+        const error = await parseApiError(response);
+        if (isRevisionCurrent(revision)) notify(error);
         return;
       }
       const data = (await response.json()) as { module: ModuleDetail };
+      if (!isRevisionCurrent(revision)) return;
       const module = data.module;
       const usedComponents = new Set(spec.components.map((component) => component.id));
       const metadata = cloneMetadata(spec.metadata);
@@ -923,35 +923,41 @@ function ArchitectureDiagram({
       });
       setSelectedNode(addedComponents[0]?.id ?? null);
     } catch {
-      notify("That module could not be added. Check that the server is still running.");
+      if (isRevisionCurrent(revision)) notify("That module could not be added. Check that the server is still running.");
     }
-  }, [applySpec, notify, spec]);
+  }, [applySpec, isRevisionCurrent, notify, revision, spec]);
 
   const handleCheckStandards = useCallback(async () => {
+    standardsRequest.current?.controller.abort();
+    const controller = new AbortController();
+    standardsRequest.current = { revision, controller };
+    setStandardsReport({ revision, check: { status: "pending" } });
+    const isCurrent = () => !controller.signal.aborted && isRevisionCurrent(revision);
     try {
       const response = await fetch(`${API_BASE}/canvas/validate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ spec }),
+        signal: controller.signal,
       });
-      if (!response.ok) {
-        notify(await parseApiError(response));
-        return;
+      if (!response.ok) throw new Error(await parseApiError(response));
+      const result = await response.json() as StandardsResult;
+      if (isCurrent()) setStandardsReport({ revision, check: { status: "complete", result } });
+    } catch (error) {
+      if (isCurrent()) {
+        const message = error instanceof Error ? error.message : "The request did not complete.";
+        setStandardsReport({ revision, check: { status: "failed", message } });
       }
-      setStandardsResult((await response.json()) as StandardsResult);
-    } catch {
-      setStandardsResult({
-        passed: false,
-        violations: [{ code: "request_failed", severity: "error", message: "Standards check failed." }],
-      });
+    } finally {
+      if (standardsRequest.current?.controller === controller) standardsRequest.current = null;
     }
-  }, [notify, spec]);
+  }, [isRevisionCurrent, revision, spec]);
 
   return (
     <div style={{ width: "100%", height: "100%", position: "relative" }}>
       <CatalogDrawer
         provider={spec.provider || "aws"}
-        standardsResult={standardsResult}
+        standardsCheck={standardsReport?.revision === revision ? standardsReport.check : null}
         onAddResource={handleAddResource}
         onAddModule={handleAddModule}
         onCheckStandards={handleCheckStandards}
@@ -1023,7 +1029,7 @@ function ArchitectureDiagram({
         confirmLabel="Delete"
         destructive
         onConfirm={confirmDelete}
-        onCancel={() => setPendingDelete(null)}
+        onCancel={() => setDeleteRequest(null)}
       />
     </div>
   );

@@ -9,7 +9,7 @@ import logging
 import time
 
 from cloudwright import ArchSpec
-from cloudwright.cost import VALID_WORKLOAD_PROFILES, has_invalid_pricing_quantities
+from cloudwright.cost import MAX_COMPARISON_PROVIDERS, VALID_WORKLOAD_PROFILES, has_invalid_pricing_quantities
 from cloudwright.design_constraints import PRICING_TIERS, assess_design, design_options
 from cloudwright.reconciliation import ReconciliationInputError, read_reconciliation_submission, reconcile_aws_focus
 from fastapi import APIRouter, HTTPException, Request
@@ -90,7 +90,7 @@ cache = _SpecCache()
 
 class CostRequest(BaseModel):
     spec: dict
-    compare_providers: list[str] = Field(default_factory=list, max_length=16)
+    compare_providers: list[str] = Field(default_factory=list, max_length=MAX_COMPARISON_PROVIDERS)
     require_known: bool = False
     pricing_tier: str = "on_demand"
     workload_profile: str | None = None

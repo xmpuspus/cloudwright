@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
+from cloudwright.cost import MAX_COMPARISON_PROVIDERS, ProviderComparisonTarget
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
@@ -79,28 +80,26 @@ def register(mcp: FastMCP) -> None:
         an existing spec, or `chat_create_session` + `chat_send` for multi-turn
         refinement.
 
-        Behavior: Calls an LLM provider (Anthropic or OpenAI depending on
-        configured keys) — incurs API costs per invocation. Deterministic
-        post-processing layers (cost engine, catalog lookup) apply safe defaults
+        Behavior: Uses a bundled template when the request matches. Other
+        requests call the configured Anthropic or OpenAI provider and can incur
+        API costs. Cost and catalog checks apply safe defaults
         like encryption-at-rest, multi-AZ on databases, and auto-scaling. Does
         not deploy or modify any cloud resources.
         """
         from cloudwright.architect import Architect
         from cloudwright.cost import CostEngine
         from cloudwright.designer import Architect as Designer
-        from cloudwright.designer import _default_region, _normalize_provider, design_provider_default
+        from cloudwright.designer import _normalize_provider, design_provider_default
         from cloudwright.prompts import DESIGN_SYSTEM
         from cloudwright.spec import Constraints
 
         provider = _normalize_provider(provider)
         if provider is None and Designer._select_system_prompt(description) == DESIGN_SYSTEM:
             provider = design_provider_default(description)
-        if region is None and provider is not None:
-            region = _default_region(provider)
         constraints = Constraints(
             regions=[region] if region else [], budget_monthly=budget_monthly, compliance=compliance or []
         )
-        spec = Architect().design(description, constraints=constraints, provider=provider)
+        spec = Architect(defer_provider=True).design(description, constraints=constraints, provider=provider)
         if spec.cost_estimate is None and "requirements" not in spec.metadata:
             spec = spec.model_copy(update={"cost_estimate": CostEngine().estimate(spec)})
         return spec.model_dump(exclude_none=True)
@@ -162,8 +161,9 @@ def register(mcp: FastMCP) -> None:
             ),
         ],
         providers: Annotated[
-            list[str],
+            list[ProviderComparisonTarget],
             Field(
+                max_length=MAX_COMPARISON_PROVIDERS,
                 description=(
                     "List of target provider slugs to compare against. Values: 'aws', "
                     "'gcp', 'azure', 'databricks'. Returns one result per target."
@@ -171,24 +171,27 @@ def register(mcp: FastMCP) -> None:
                 examples=[["gcp", "azure"], ["aws", "gcp"]],
             ),
         ],
+        require_known: Annotated[
+            bool, Field(description="Return an unknown total when pricing is incomplete.")
+        ] = False,
     ) -> list[dict]:
         """Compare an architecture's **service mapping** across cloud providers.
 
         Returns one translated ArchSpec per target provider, showing which
         services the original would become on each. Use this to understand
-        architectural portability and equivalent services.
+        architectural portability and equivalent services. The target uses the
+        matching catalog region where available, or the target's default region.
 
         When to use vs `compare_provider_costs`: This tool returns full
         alternative **architectures** (with components, connections, tiers).
         `compare_provider_costs` returns only numeric **cost totals** per
         provider — use that when you only care about the bill, not the shape.
 
-        Behavior: Calls an LLM to resolve ambiguous service mappings where the
-        static equivalence table is insufficient. Does not deploy.
+        Behavior: Uses the local service mappings and pricing catalog. Does not deploy.
         """
-        from cloudwright.architect import Architect
+        from cloudwright.cost import CostEngine
         from cloudwright.spec import ArchSpec
 
         spec = ArchSpec.model_validate(spec_json)
-        alternatives = Architect().compare(spec, providers)
-        return [a.model_dump(exclude_none=True) for a in alternatives]
+        alternatives = CostEngine().compare_providers(spec, providers, require_known=require_known)
+        return [a.model_dump(exclude_none=True) | {"monthly_total": a.monthly_total} for a in alternatives]

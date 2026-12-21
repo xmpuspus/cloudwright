@@ -18,12 +18,12 @@ from cloudwright import __version__
 from cloudwright.calm import CalmValidation
 from cloudwright.calm_review import CalmReviewInputs
 from cloudwright.calm_review import assess as assess_calm
-from cloudwright.cost import CostEngine
-from cloudwright.critique import CritiqueFinding, CritiqueReport, critique
+from cloudwright.cost import CostEngine, has_invalid_pricing_quantities
+from cloudwright.critique import CritiqueFinding, CritiqueReport
 from cloudwright.design_constraints import design_options
 from cloudwright.spec import ArchSpec, ComponentCost, CostEstimate
 from cloudwright.terraform_plan import TerraformPlanReview
-from cloudwright.validator import parallel_connection_subjects
+from cloudwright.validator import connection_review_scope
 
 log = logging.getLogger(__name__)
 _SEVERITY = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
@@ -32,6 +32,12 @@ _MISSING = object()
 _PRICING_ERRORS = (OSError, TypeError, ValueError, ArithmeticError, sqlite3.Error, RuntimeError)
 Scope = Literal["spec", "component", "boundary", "connection"]
 Decision = Literal["advisory", "satisfied", "violated", "missing-evidence"]
+_SKU_KEYS = frozenset({"instance_type", "machine_type", "vm_size", "instance_class", "node_type"})
+_TIER_SKU_SERVICES = frozenset({"rds", "aurora", "cloud_sql", "azure_sql", "elasticache", "memorystore", "azure_cache"})
+
+
+class InvalidReviewPricing(ValueError):
+    """A current quote needs valid configuration values."""
 
 
 class ChangeReviewOptions(BaseModel):
@@ -65,6 +71,25 @@ class ChangeReviewOptions(BaseModel):
         if self.saved and (self.pricing_tier != "on_demand" or self.workload_profile is not None):
             raise ValueError("Saved quotes cannot be combined with a different pricing tier or workload profile.")
         return self
+
+
+def validate_review_pricing(base: ArchSpec | None, head: ArchSpec, *, saved: bool) -> None:
+    """Validate caller input for a current quote before accessing the catalog."""
+    if saved:
+        return
+    for spec in (base, head):
+        if spec is None:
+            continue
+        if has_invalid_pricing_quantities(spec):
+            raise InvalidReviewPricing("Pricing quantities must be finite and non-negative.")
+        for component in spec.components:
+            keys = _SKU_KEYS | {"tier"} if component.service in _TIER_SKU_SERVICES else _SKU_KEYS
+            if any(
+                value is not None and not isinstance(value, str)
+                for key, value in component.config.items()
+                if key in keys
+            ):
+                raise InvalidReviewPricing("Pricing SKU values must be text.")
 
 
 class Revision(BaseModel):
@@ -300,6 +325,8 @@ def _finding_groups(findings: list[CritiqueFinding]) -> dict[tuple[str, str, str
             scope, subject = "connection", _canonical(finding.connection)
         elif finding.component:
             scope, subject = "component", finding.component
+        elif finding.region_provider:
+            scope, subject = "region", finding.region_provider
         else:
             scope, subject = "architecture", ""
         groups[finding.source, finding.rule_id or finding.code, scope, subject].append(finding)
@@ -433,14 +460,30 @@ def _omitted_edges(spec: ArchSpec, price: ReviewPrice) -> Counter | None:
     return exposure
 
 
+def _saved_pricing_inputs(spec: ArchSpec) -> tuple[object, object]:
+    estimate = spec.cost_estimate
+    if estimate is not None and estimate.pricing_tier is not None:
+        return estimate.pricing_tier, estimate.workload_profile
+    previous = spec.metadata.get("design_pricing")
+    hints = previous if isinstance(previous, dict) else {}
+    profile = estimate.workload_profile if estimate is not None else None
+    return hints.get("pricing_tier"), profile if profile is not None else hints.get("workload_profile")
+
+
 def _paired_cost(
-    base_spec: ArchSpec | None, head_spec: ArchSpec, base: ReviewPrice | None, head: ReviewPrice
+    base_spec: ArchSpec | None, head_spec: ArchSpec, base: ReviewPrice | None, head: ReviewPrice, *, saved: bool
 ) -> ReviewCosts:
     delta = None
     if base_spec and base and base.monthly_total is not None and head.monthly_total is not None:
         base_coverage = _omitted_edges(base_spec, base)
         head_coverage = _omitted_edges(head_spec, head)
-        if base.currency == head.currency and base_coverage is not None and base_coverage == head_coverage:
+        same_assumptions = not saved or _saved_pricing_inputs(base_spec) == _saved_pricing_inputs(head_spec)
+        if (
+            same_assumptions
+            and base.currency == head.currency
+            and base_coverage is not None
+            and base_coverage == head_coverage
+        ):
             delta = round(head.monthly_total - base.monthly_total, 2)
     return ReviewCosts(base=base, head=head, delta_monthly=delta)
 
@@ -587,6 +630,8 @@ def review_change(
     calm_inputs: CalmReviewInputs | None = None,
 ) -> ChangeReview:
     """Create paired evidence and leave the two source documents unchanged."""
+    from cloudwright.critique import critique
+
     options = options or ChangeReviewOptions()
     if not options.saved and options.workload_profile is None:
         workload = design_options(head).workload_profile
@@ -624,13 +669,10 @@ def review_change(
         catalog_digest, catalog_date = None, None
         base_priced, base_cost = _price(base, options, None) if base else (None, None)
         head_priced, head_cost = _price(head, options, None)
-    parallel = parallel_connection_subjects(head)
-    if base is not None:
-        parallel |= parallel_connection_subjects(base)
     critique_options = {
         "compliance": options.compliance,
         "well_architected": options.well_architected,
-        "parallel_connections": parallel,
+        "connection_scope": connection_review_scope(head, base),
     }
     base_critique = critique(base_priced, **critique_options) if base_priced else None
     head_critique = critique(head_priced, **critique_options)
@@ -647,7 +689,7 @@ def review_change(
     if calm:
         policy_inputs["calm"] = {"schema_digest": calm.schema_digest, **calm_identity}
     policy_digest = _digest(policy_inputs)
-    costs = _paired_cost(base, head, base_cost, head_cost)
+    costs = _paired_cost(base, head, base_cost, head_cost, saved=options.saved)
     preview = _preview_check(terraform_plan, head_git_sha)
     return ChangeReview(
         generated_at=datetime.now(UTC),

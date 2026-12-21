@@ -56,7 +56,8 @@ def test_workspace_has_a_standalone_migration_view():
 def test_migration_view_names_its_action_and_outcome_for_assistive_technology():
     source = MIGRATION.read_text()
 
-    assert "fetch(`${apiBase}/migration/demo`" in source
+    assert "`demo?scenario=${demoScenario}`" in source
+    assert "Missing subscriber reconciliation" in source
     assert '"X-API-Key"' in source
     assert "sessionStorage" in source
     assert "Server API key" in source

@@ -27,9 +27,8 @@ _REQUIRED_PROVIDERS: dict[str, dict] = {
 def _hcl_quote(value: object) -> str:
     """Return a safely-quoted HCL string literal for ``value``.
 
-    Escapes backslashes, double quotes, newlines, and carriage returns so that
-    user-controlled fields (component labels, ids, region, metadata, module
-    sources) cannot break out of the string and inject HCL/Terraform code.
+    Escapes quoted string characters and template sequences so that fields
+    supplied by the caller stay literal.
 
     The return value INCLUDES the surrounding double quotes — callers should
     use it directly in HCL like::
@@ -40,6 +39,7 @@ def _hcl_quote(value: object) -> str:
     # Order matters: escape backslash first so subsequent escapes are not
     # double-escaped.
     escaped = s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r")
+    escaped = escaped.replace("${", "$${").replace("%{", "%%{")
     return f'"{escaped}"'
 
 
@@ -80,7 +80,7 @@ def provider_block(provider: str, spec: "ArchSpec") -> str:
         return 'provider "azurerm" {\n  features {}\n}'
     if provider == "databricks":
         return 'provider "databricks" {\n  host  = var.databricks_host\n  token = var.databricks_token\n}'
-    return f"# Unknown provider: {provider}"
+    return "# Unsupported provider"
 
 
 def variable_block(name: str, description: str = "", default: str | None = None, sensitive: bool = False) -> str:

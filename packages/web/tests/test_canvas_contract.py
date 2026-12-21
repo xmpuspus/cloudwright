@@ -55,10 +55,13 @@ def test_workspace_has_a_standalone_migration_view():
 
 def test_migration_view_names_its_action_and_outcome_for_assistive_technology():
     source = MIGRATION.read_text()
+    authentication = (SRC / "lib" / "sessionApiKey.ts").read_text()
 
-    assert "fetch(`${apiBase}/migration/demo${query}`" in source
-    assert '"X-API-Key"' in source
-    assert "sessionStorage" in source
+    assert "`${apiBase}/migration/demo${query}`" in source
+    assert "fetch(endpoint," in source
+    assert "apiKeyRequest(endpoint, key)" in source
+    assert '"X-API-Key"' in authentication
+    assert "sessionStorage" in authentication
     assert "Server API key" in source
     assert "Run PH telco proof project" in source
     assert 'role="status"' in source

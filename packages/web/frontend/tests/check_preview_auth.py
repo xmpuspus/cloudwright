@@ -20,9 +20,11 @@ SPEC = {
 }
 
 
-def open_panel(browser, key, *, storage_fails=False):
+def open_panel(browser, key, *, storage_fails=False, protected_design=False, design_fallback=False):
     page = browser.new_page(viewport={"width": 1280, "height": 900})
     page.set_default_timeout(8_000)
+    if protected_design:
+        page.add_init_script(f'sessionStorage.setItem("cloudwright-api-key", {json.dumps(key)});')
     if storage_fails:
         page.add_init_script("""
             sessionStorage.setItem("cloudwright-api-key", "");
@@ -36,7 +38,7 @@ def open_panel(browser, key, *, storage_fails=False):
         """)
     requests = []
     other_requests = []
-    state = {"redirect": False}
+    state = {"redirect": False, "design_requests": [], "analysis_requests": []}
 
     def reply(route):
         request = route.request
@@ -46,9 +48,25 @@ def open_panel(browser, key, *, storage_fails=False):
         if not request.url.startswith(ORIGIN + "/"):
             return route.abort()
         path = request.url[len(ORIGIN) :]
-        if path == "/api/design/stream":
+        if path in ("/api/design/stream", "/api/design", "/api/modify/stream", "/api/modify"):
+            if protected_design:
+                accepted = request.header_value("x-api-key") == key
+                state["design_requests"].append((path, accepted))
+                if not accepted:
+                    return route.fulfill(status=401, json={"detail": "Invalid or missing API key"})
+                if design_fallback and path.endswith("/stream"):
+                    return route.fulfill(status=503, json={"detail": "Fixture stream unavailable"})
             event = {"stage": "done", "spec": SPEC, "yaml": "name: Plan fixture"}
-            return route.fulfill(content_type="text/event-stream", body=f"data: {json.dumps(event)}\n\n")
+            if path.endswith("/stream"):
+                return route.fulfill(content_type="text/event-stream", body=f"data: {json.dumps(event)}\n\n")
+            return route.fulfill(json=event)
+        if path in ("/api/cost", "/api/validate"):
+            if protected_design:
+                accepted = request.header_value("x-api-key") == key
+                state["analysis_requests"].append((path, accepted))
+                if not accepted:
+                    return route.fulfill(status=401, json={"detail": "Invalid or missing API key"})
+            return route.fulfill(json={"estimate": None} if path == "/api/cost" else {"results": []})
         if path == "/api/plan":
             data = request.post_data_json
             accepted = request.header_value("x-api-key") == key
@@ -88,6 +106,32 @@ def retry_stage(page, key, action, retry, outcome, screenshot=None):
     page.get_by_role("button", name=retry, exact=True).click()
     page.get_by_text(outcome, exact=True).wait_for()
     assert page.get_by_label("Server API key").count() == 0
+
+
+def check_protected_design(browser, key, *, fallback):
+    page, requests, _, state = open_panel(browser, key, protected_design=True, design_fallback=fallback)
+    page.get_by_role("button", name="Validate configuration", exact=True).click()
+    page.get_by_text("Preview skipped", exact=True).wait_for()
+    assert requests == [("terraform", False, True)]
+    expected_analysis = [("/api/cost", True), ("/api/validate", True)] if fallback else []
+    assert sorted(state["analysis_requests"]) == expected_analysis
+
+    instruction = page.get_by_label("Describe your architecture")
+    instruction.fill("Add a local backup")
+    response_path = "**/api/modify" if fallback else "**/api/modify/stream"
+    with page.expect_response(response_path) as response:
+        instruction.press("Enter")
+    assert response.value.ok
+    page.get_by_text("Modified", exact=False).wait_for()
+    expected = [("/api/design/stream", True)]
+    if fallback:
+        expected.append(("/api/design", True))
+    expected.append(("/api/modify/stream", True))
+    if fallback:
+        expected.append(("/api/modify", True))
+    assert state["design_requests"] == expected
+    assert sorted(state["analysis_requests"]) == sorted(expected_analysis * 2)
+    page.close()
 
 
 def main():
@@ -132,10 +176,13 @@ def main():
         page.get_by_role("button", name="Run preview", exact=True).click()
         page.get_by_text("Preview passed", exact=True).wait_for()
         assert requests == [("terraform", False, True), ("terraform", True, True)]
+        check_protected_design(browser, fixture_key, fallback=False)
+        check_protected_design(browser, fixture_key, fallback=True)
         browser.close()
     print(
         "Packaged Preview authentication, stage retry, target change, storage, redirect and open-server checks passed."
     )
+    print("Protected design, editing, and fallback analysis checks passed.")
 
 
 if __name__ == "__main__":

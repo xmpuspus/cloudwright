@@ -13,6 +13,7 @@ import ConfirmDialog from "./components/ConfirmDialog";
 import EmptyState from "./components/EmptyState";
 import Icon, { type IconName } from "./components/Icon";
 import { parseApiError, formatApiError } from "./lib/apiError";
+import { apiKeyRequest, savedApiKey } from "./lib/sessionApiKey";
 import { useTheme } from "./lib/theme";
 import { useToast } from "./lib/toast";
 
@@ -152,6 +153,14 @@ function renderMarkdown(text: string): React.ReactNode[] {
   });
 }
 
+function postArchitecture(path: string, payload: object, signal?: AbortSignal): Promise<Response> {
+  const endpoint = `${API_BASE}/${path}`;
+  const authentication = apiKeyRequest(endpoint, savedApiKey());
+  const headers = new Headers(authentication.headers);
+  headers.set("Content-Type", "application/json");
+  return fetch(endpoint, { ...authentication, method: "POST", headers, body: JSON.stringify(payload), signal });
+}
+
 async function enrichSpec(
   rawSpec: ArchSpec,
   setValidationSummary: (v: { passed: number; total: number } | null) => void,
@@ -159,18 +168,9 @@ async function enrichSpec(
 ): Promise<ArchSpec> {
   let spec = rawSpec;
   const [costResult, valResult] = await Promise.all([
-    fetch(`${API_BASE}/cost`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ spec }),
-      signal,
-    }).then(r => r.ok ? r.json() : null).catch(() => null),
-    fetch(`${API_BASE}/validate`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ spec, compliance: [], well_architected: true }),
-      signal,
-    }).then(r => r.ok ? r.json() : null).catch(() => null),
+    postArchitecture("cost", { spec }, signal).then(r => r.ok ? r.json() : null).catch(() => null),
+    postArchitecture("validate", { spec, compliance: [], well_architected: true }, signal)
+      .then(r => r.ok ? r.json() : null).catch(() => null),
   ]);
 
   if (costResult?.estimate) {
@@ -201,13 +201,7 @@ async function streamDesignOrModify(
   callbacks: StreamCallbacks,
   signal?: AbortSignal,
 ) {
-  const endpoint = isModify ? `${API_BASE}/modify/stream` : `${API_BASE}/design/stream`;
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    signal,
-  });
+  const response = await postArchitecture(isModify ? "modify/stream" : "design/stream", payload, signal);
 
   if (!response.ok) throw new Error(await parseApiError(response));
 
@@ -364,12 +358,7 @@ function App() {
 
         if (streamFailed) {
           setLoadingStage(isModify ? "modifying" : "generating");
-          const res = await fetch(`${API_BASE}/${isModify ? "modify" : "design"}`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-            signal: controller.signal,
-          });
+          const res = await postArchitecture(isModify ? "modify" : "design", payload, controller.signal);
           const data = await res.json();
           if (!res.ok) throw new Error(formatApiError(data));
           finalYaml = data.yaml;
@@ -442,11 +431,7 @@ function App() {
     async (format: string) => {
       if (!currentSpec) return;
       try {
-        const res = await fetch(`${API_BASE}/download`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ spec: currentSpec, format }),
-        });
+        const res = await postArchitecture("download", { spec: currentSpec, format });
         if (!res.ok) {
           notify(await parseApiError(res));
           return;

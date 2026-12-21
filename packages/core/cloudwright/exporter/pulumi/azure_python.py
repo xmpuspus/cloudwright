@@ -209,7 +209,6 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
 def render_azure_preamble() -> list[str]:
     return [
-        "import pulumi",
         "import pulumi_azure_native as azure_native",
         "",
         'resource_group = azure_native.resources.ResourceGroup("rg-cloudwright", location="eastus")',

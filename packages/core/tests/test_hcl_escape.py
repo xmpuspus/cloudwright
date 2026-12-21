@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from cloudwright.exporter.terraform import render
 from cloudwright.exporter.terraform.common import _hcl_quote
 from cloudwright.spec import ArchSpec, Component
@@ -27,6 +28,56 @@ def test_quote_escapes_backslash_first():
 def test_quote_escapes_newlines_and_carriage_returns():
     assert _hcl_quote("a\nb") == '"a\\nb"'
     assert _hcl_quote("a\rb") == '"a\\rb"'
+
+
+def test_terraform_storage_label_keeps_template_markers_literal():
+    spec = ArchSpec(
+        name="App",
+        provider="aws",
+        region="us-east-1",
+        components=[
+            Component(
+                id="archive",
+                service="s3",
+                provider="aws",
+                label="Template reference ${release} and %{draft}",
+                tier=3,
+            )
+        ],
+    )
+
+    assert '"Template reference $${release} and %%{draft}"' in render(spec)
+
+
+@pytest.mark.parametrize(
+    ("provider", "notice"),
+    [
+        ("aws", "Unsupported AWS service"),
+        ("azure", "Unsupported Azure service"),
+        ("gcp", "Unsupported GCP service"),
+        ("databricks", "Unsupported Databricks service"),
+        ("internal", "Unsupported provider"),
+    ],
+)
+def test_unsupported_terraform_resource_uses_a_fixed_notice(provider, notice):
+    spec = ArchSpec(
+        name="App",
+        provider="aws",
+        region="us-east-1",
+        components=[
+            Component(
+                id="archive",
+                service="legacy_storage",
+                provider=provider,
+                label="Archive label\nRetention details",
+                tier=3,
+            )
+        ],
+    )
+
+    output = render(spec)
+    assert [line for line in output.splitlines() if "Unsupported" in line] == [f"# {notice}"]
+    assert all(value not in output for value in ("legacy_storage", "Archive label", "Retention details", "archive"))
 
 
 def test_quote_handles_combination_of_specials():

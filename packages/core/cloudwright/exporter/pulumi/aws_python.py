@@ -329,7 +329,6 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
 def render_aws_preamble(*, needs_default_subnets: bool, needs_default_ami: bool) -> list[str]:
     lines = [
-        "import pulumi",
         "import pulumi_aws as aws",
         "",
         "config = pulumi.Config()",

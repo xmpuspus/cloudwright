@@ -541,7 +541,7 @@ class TestTerraformPlanParsing:
         monkeypatch.setenv("CLOUDWRIGHT_TF_LOCK_FILE", str(lock))
         with (
             mock.patch("cloudwright.planner._terraform_binary", return_value=("/usr/bin/terraform", "terraform")),
-            mock.patch("cloudwright.planner.shutil.copyfile", side_effect=OSError("File read failed")),
+            mock.patch("cloudwright.planner.Path.read_bytes", side_effect=OSError("File read failed")),
             mock.patch("cloudwright.planner._run") as runner,
         ):
             result = plan_terraform(_spec(), run_plan=False)
@@ -558,6 +558,32 @@ class TestTerraformPlanParsing:
         assert payload["output_tail"] == ""
         assert payload["validation"]["status"] == "blocked"
         assert payload["preview"]["reason"] == "validate_only"
+
+    @pytest.mark.parametrize(
+        ("file_operation", "error", "reason"),
+        [
+            ("expanduser", RuntimeError("unavailable home"), "provider_unavailable"),
+            ("write_bytes", OSError(errno.ENOSPC, "full workspace"), "workspace_setup_failed"),
+        ],
+    )
+    def test_validate_distinguishes_provider_path_and_workspace_failures(
+        self, monkeypatch, tmp_path, file_operation, error, reason
+    ):
+        lock = tmp_path / "provider.lock"
+        lock.touch()
+        monkeypatch.setenv("CLOUDWRIGHT_TF_LOCK_FILE", str(lock))
+        with (
+            mock.patch("cloudwright.planner._terraform_binary", return_value=("/usr/bin/terraform", "terraform")),
+            mock.patch.object(Path, file_operation, side_effect=error),
+            mock.patch("cloudwright.planner._run") as runner,
+        ):
+            result = plan_terraform(_spec(), run_plan=False)
+
+        runner.assert_not_called()
+        assert not result.ok
+        assert result.initialization.reason == reason
+        assert result.preview.reason == "validate_only"
+        assert not result.output_tail
 
     def test_validate_explains_missing_provider_lock_file(self, monkeypatch, tmp_path):
         monkeypatch.setenv("CLOUDWRIGHT_TF_LOCK_FILE", str(tmp_path / "missing.lock"))
@@ -648,13 +674,14 @@ def test_terraform_azure_operations_disable_provider_auto_registration(monkeypat
         name="Azure storage preview",
         provider="azure",
         region="eastus",
-        components=[Component(id="storage", service="azure_storage", provider="azure", label="Storage", tier=1)],
+        components=[Component(id="storage", service="blob_storage", provider="azure", label="Storage", tier=1)],
     )
     invoked = []
 
     def runner(cmd, cwd, timeout, env):
         invoked.append(cmd[1])
         assert env["ARM_RESOURCE_PROVIDER_REGISTRATIONS"] == "none"
+        assert 'resource "azurerm_storage_account" "storage"' in (Path(cwd) / "main.tf").read_text()
         output = "Plan: 1 to add, 0 to change, 0 to destroy." if cmd[1] == "plan" else ""
         return subprocess.CompletedProcess(cmd, 0, output, "")
 
@@ -691,6 +718,9 @@ def test_pulumi_checks_preview_exit_without_claiming_validation(target, preview_
     assert all(command[1] not in {"up", "apply", "destroy"} for command in commands)
     if target == "pulumi-python":
         assert [command[1:3] for command in commands[1:3]] == [["-m", "venv"], ["-m", "pip"]]
+        pip_call, preview_call = run.call_args_list[2], run.call_args_list[-1]
+        assert pip_call.args[0][0] == preview_call.args[3]["PULUMI_PYTHON_CMD"]
+        assert Path(pip_call.args[0][0]).is_relative_to(Path(preview_call.args[1]) / ".venv")
     else:
         assert commands[1][:2] == ["npm", "install"]
     assert result.validation.status == "unsupported" and not result.validated
@@ -741,7 +771,8 @@ def test_pulumi_dependency_failure_prevents_preview():
 def test_dependency_authentication_blocks_initialization_without_cloud_credential_guidance(target, command):
     def runner(cmd, cwd, timeout, env):
         if tuple(cmd[:2]) == command:
-            return subprocess.CompletedProcess(cmd, 1, "", "Registry returned HTTP 401")
+            detail = "" if "--silent" in cmd else "Registry returned HTTP 401"
+            return subprocess.CompletedProcess(cmd, 1, "", detail)
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     with (
@@ -755,6 +786,36 @@ def test_dependency_authentication_blocks_initialization_without_cloud_credentia
     assert result.initialization.reason == "setup_authentication"
     assert "provider credentials" not in result.initialization.message
     assert result.preview.status == "blocked" and result.preview.reason == "initialization_failed"
+
+
+@pytest.mark.parametrize("target", ["pulumi-python", "pulumi-ts"])
+def test_pulumi_blocks_preview_when_export_omits_a_component(target):
+    spec = _spec()
+    spec.components.append(Component(id="archive", service="legacy_storage", provider="aws", label="Archive"))
+    with (
+        mock.patch("cloudwright.planner.shutil.which", side_effect=lambda tool: tool),
+        mock.patch("cloudwright.planner._run") as runner,
+    ):
+        result = plan(spec, target)
+
+    runner.assert_not_called()
+    assert result.validation.status == "unsupported"
+    assert result.preview.status == "blocked"
+    assert result.preview.reason == "unsupported_components"
+    assert not result.ok and not result.plan_ran
+
+
+def test_preview_keeps_result_when_redaction_cannot_read_environment():
+    output = subprocess.CompletedProcess([], 0, "Resources ready after loading local configuration", "")
+    with (
+        mock.patch("cloudwright.planner.shutil.which", side_effect=lambda tool: tool),
+        mock.patch("cloudwright.planner._subprocess_env", side_effect=[{}, PermissionError("unavailable")]),
+        mock.patch("cloudwright.planner._run", return_value=output),
+    ):
+        result = plan(_spec(), "pulumi-ts")
+
+    assert result.ok and result.preview.status == "passed"
+    assert not result.output_tail
 
 
 @pytest.mark.parametrize(
@@ -785,7 +846,7 @@ def test_workspace_creation_failure_is_structured(target, run_plan, validation, 
 def test_pulumi_backend_workspace_failure_is_structured():
     with (
         mock.patch("cloudwright.planner.shutil.which", side_effect=lambda tool: tool),
-        mock.patch("cloudwright.exporter.export_spec"),
+        mock.patch("cloudwright.exporter.export_spec", return_value=""),
         mock.patch("cloudwright.planner.Path.mkdir", side_effect=PermissionError("/private/path")),
         mock.patch("cloudwright.planner._run") as run,
     ):
@@ -831,6 +892,7 @@ def test_workspace_cleanup_error_does_not_discard_completed_result(target, run_p
     def record_workspace(spec, target, *, output_dir):
         nonlocal workspace
         workspace = Path(output_dir)
+        return ""
 
     def finish_with_cleanup_error(path, *args, **kwargs):
         native_rmtree(path, *args, **kwargs)

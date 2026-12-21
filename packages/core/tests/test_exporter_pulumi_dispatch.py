@@ -14,6 +14,8 @@ from pathlib import Path
 import pytest
 import yaml
 from cloudwright.exporter import FORMATS, export_spec
+from cloudwright.exporter.pulumi import supports_all_components
+from cloudwright.registry import ServiceRegistry
 from cloudwright.spec import ArchSpec, Component
 
 
@@ -35,6 +37,28 @@ def test_pulumi_ts_in_supported_formats():
 
 def test_pulumi_python_in_supported_formats():
     assert "pulumi-python" in FORMATS
+
+
+@pytest.mark.parametrize(
+    ("target", "typescript", "notice"),
+    [
+        ("pulumi-python", False, "# Unsupported "),
+        ("pulumi-ts", True, "// Unsupported "),
+    ],
+)
+def test_pulumi_preview_support_matches_the_exported_catalog(target, typescript, notice):
+    registry = ServiceRegistry()
+    for provider in registry.list_providers():
+        services = [definition.service_key for definition in registry.list_services(provider)]
+        for service in [*services, "legacy_storage"]:
+            spec = ArchSpec(
+                name="Service preview",
+                provider=provider,
+                region="us-east-1",
+                components=[Component(id="workload", label="Workload", service=service, provider=provider)],
+            )
+            emitted = not any(line.startswith(notice) for line in export_spec(spec, target).splitlines())
+            assert supports_all_components(spec, typescript=typescript) == emitted, (provider, service)
 
 
 def test_pulumi_ts_returns_ts_string():
@@ -82,13 +106,19 @@ def test_unsupported_pulumi_resource_uses_a_fixed_notice(target, prefix, provide
 
 
 @pytest.mark.parametrize(("target", "runtime"), [("pulumi-python", "python"), ("pulumi-ts", "nodejs")])
-@pytest.mark.parametrize("name", ["Storage: Primary", "Storage: Primary\nRetention"])
-def test_pulumi_manifest_serializes_the_authored_description(tmp_path, target, runtime, name):
+@pytest.mark.parametrize(
+    ("name", "project_slug"),
+    [
+        ("Storage: Primary", "storage-primary"),
+        ("Storage: Primary\nRetention", "storage-primary-retention"),
+        ("existing_stack", "existing-stack"),
+    ],
+)
+def test_pulumi_manifest_serializes_the_authored_description(tmp_path, target, runtime, name, project_slug):
     spec = _demo_spec()
     spec.name = name
     export_spec(spec, target, output_dir=str(tmp_path))
 
-    project_slug = "storage-primary" if "\n" not in name else "storage-primary-retention"
     assert yaml.safe_load((tmp_path / "Pulumi.yaml").read_text()) == {
         "name": project_slug,
         "runtime": runtime,
@@ -96,6 +126,27 @@ def test_pulumi_manifest_serializes_the_authored_description(tmp_path, target, r
     }
     if target == "pulumi-ts":
         assert json.loads((tmp_path / "package.json").read_text())["name"] == project_slug
+
+
+@pytest.mark.parametrize("additional_providers", [[], [("aws", "s3"), ("azure", "blob_storage")]])
+def test_pulumi_imports_the_shared_sdk_once(additional_providers):
+    spec = ArchSpec(
+        name="Storage",
+        provider="gcp",
+        region="us-central1",
+        components=[
+            Component(id=f"{provider}_storage", service=service, provider=provider, label="Storage")
+            for provider, service in [("gcp", "cloud_storage"), *additional_providers]
+        ],
+    )
+
+    python = export_spec(spec, "pulumi-python")
+    assert python.splitlines().count("import pulumi") == 1
+    assert "pulumi.export(" in python
+    ast.parse(python)
+    ts = export_spec(spec, "pulumi-ts")
+    assert ts.splitlines().count('import * as pulumi from "@pulumi/pulumi";') == 1
+    assert ts.count("const dbUsername =") == bool(additional_providers)
 
 
 @pytest.mark.parametrize(

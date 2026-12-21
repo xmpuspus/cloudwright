@@ -355,7 +355,6 @@ def render_aws_preamble(*, needs_default_subnets: bool, needs_default_ami: bool)
     """Top-level AWS imports + lookups shared across the file."""
     lines = [
         'import * as aws from "@pulumi/aws";',
-        'import * as pulumi from "@pulumi/pulumi";',
         "",
         "const config = new pulumi.Config();",
         'const dbUsername = config.get("dbUsername") ?? "cloudwright_admin";',

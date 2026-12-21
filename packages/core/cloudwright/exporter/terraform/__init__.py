@@ -24,7 +24,7 @@ def _render_resource(c: "Component", spec: "ArchSpec") -> str:
         return azure.render_resource(c, spec)
     if provider == "databricks":
         return databricks.render_resource(c, spec)
-    return f"# Unsupported provider: {provider} (component: {c.id})"
+    return "# Unsupported provider"
 
 
 def _providers_in_spec(spec: "ArchSpec") -> set[str]:
@@ -136,7 +136,12 @@ def render(spec: "ArchSpec") -> str:
             parts.append('provider "databricks" {\n  host  = var.databricks_host\n  token = var.databricks_token\n}')
         parts.append("")
 
-    if "aws" in providers:
+    aws_services = {service for provider, service in standalone_services if provider == "aws"}
+    needs_default_subnets = bool(aws_services & {"ec2", "alb", "nlb", "eks"}) or any(
+        c.provider.lower() == "aws" and c.service == "ecs" and aws.ecs_uses_default_subnets(c)
+        for c in standalone_components
+    )
+    if needs_default_subnets:
         parts.append('data "aws_vpc" "default" {')
         parts.append("  default = true")
         parts.append("}")
@@ -148,15 +153,15 @@ def render(spec: "ArchSpec") -> str:
         parts.append("  }")
         parts.append("}")
         parts.append("")
+    if "ec2" in aws_services:
         parts.append('data "aws_ssm_parameter" "amazon_linux" {')
         parts.append('  name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"')
         parts.append("}")
         parts.append("")
+    if "ebs" in aws_services:
         parts.append('data "aws_availability_zones" "available" {')
         parts.append('  state = "available"')
         parts.append("}")
-        parts.append("")
-        parts.append('data "aws_caller_identity" "current" {}')
         parts.append("")
 
     if "azure" in providers:

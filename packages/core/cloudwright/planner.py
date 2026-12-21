@@ -154,7 +154,11 @@ class PlanResult:
 
 def _tail(text: str, n: int = 40) -> str:
     lines = (text or "").strip().splitlines()
-    return _scrub("\n".join(lines[-n:]))
+    try:
+        return _scrub("\n".join(lines[-n:]))
+    except (OSError, UnicodeError):
+        # Keep the structured result and omit output if secrets cannot be read.
+        return ""
 
 
 def _run(cmd: list[str], cwd: str, timeout: int, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -429,16 +433,20 @@ def _terraform_init_args(tmp: str, env: dict[str, str]) -> list[str]:
     lock = env.get("CLOUDWRIGHT_TF_LOCK_FILE")
     if mirror and not lock:
         raise ValueError("Set CLOUDWRIGHT_TF_LOCK_FILE to the provider lock file for the configured mirror.")
-    if lock:
-        lock_path = Path(lock).expanduser()
-        if not lock_path.is_file():
+    try:
+        lock_path = Path(lock).expanduser() if lock else None
+        mirror_path = Path(mirror).expanduser().resolve() if mirror else None
+        if lock_path is not None and not lock_path.is_file():
             raise ValueError("The provider lock file at CLOUDWRIGHT_TF_LOCK_FILE is unavailable.")
-        shutil.copyfile(lock_path, Path(tmp) / ".terraform.lock.hcl")
-        args.append("-lockfile=readonly")
-    if mirror:
-        mirror_path = Path(mirror).expanduser().resolve()
-        if not mirror_path.is_dir():
+        if mirror_path is not None and not mirror_path.is_dir():
             raise ValueError("The provider mirror at CLOUDWRIGHT_TF_MIRROR is unavailable.")
+        lock_data = lock_path.read_bytes() if lock_path is not None else None
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("Could not access the configured Terraform provider lock file or mirror.") from exc
+    if lock_data is not None:
+        (Path(tmp) / ".terraform.lock.hcl").write_bytes(lock_data)
+        args.append("-lockfile=readonly")
+    if mirror_path is not None:
         config = Path(tmp) / "cloudwright.tfrc"
         # Terraform quoted strings treat these as template openings.
         path = json.dumps(str(mirror_path).replace("${", "$${").replace("%{", "%%{"), ensure_ascii=False)
@@ -524,7 +532,7 @@ def plan_terraform(
         # AzureRM can register providers when it starts, including during a plan.
         env["ARM_RESOURCE_PROVIDER_REGISTRATIONS"] = "none"
         workspace = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-    except OSError:
+    except (OSError, UnicodeError):
         return _workspace_failure(tool, run_plan=run_plan)
     with workspace as tmp:
         try:
@@ -546,12 +554,7 @@ def plan_terraform(
             initialization = PlanStep("unavailable", str(exc), "provider_unavailable")
             init_output = ""
         except OSError:
-            initialization = PlanStep(
-                "unavailable",
-                "Could not access the configured Terraform provider lock file or mirror.",
-                "provider_unavailable",
-            )
-            init_output = ""
+            return _workspace_failure(tool, run_plan=run_plan)
         else:
             initialization, init_output = _run_step(
                 "terraform init",
@@ -630,6 +633,7 @@ def plan_pulumi(
 ) -> PlanResult:
     """Preview the exported Pulumi program against a temporary local backend."""
     from cloudwright.exporter import export_spec
+    from cloudwright.exporter.pulumi import supports_all_components
 
     tool = "pulumi-ts" if language in ("ts", "typescript") else "pulumi-python"
     pulumi = shutil.which("pulumi")
@@ -644,11 +648,18 @@ def plan_pulumi(
             available=False,
             run_plan=True,
         )
+    if not supports_all_components(spec, typescript=tool == "pulumi-ts"):
+        return _result(
+            tool,
+            validation,
+            PlanStep("blocked", "Pulumi preview cannot include all components.", "unsupported_components"),
+            run_plan=True,
+        )
 
     try:
         env = _subprocess_env()
         workspace = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-    except OSError:
+    except (OSError, UnicodeError):
         return _workspace_failure(tool, run_plan=True, validation=validation)
     with workspace as tmp:
         try:
@@ -693,7 +704,7 @@ def plan_pulumi(
                 ]
             )
         else:
-            setup.append(("Pulumi dependency install", [shutil.which("npm") or "npm", "install", "--silent"]))
+            setup.append(("Pulumi dependency install", [shutil.which("npm") or "npm", "install"]))
         setup.append(("pulumi stack init", [pulumi, "stack", "init", "dev", "--non-interactive"]))
 
         started = perf_counter()

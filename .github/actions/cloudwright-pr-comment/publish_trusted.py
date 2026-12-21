@@ -15,6 +15,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
+from typing import NamedTuple
 
 MARKER = "<!-- cloudwright-pr-comment -->"
 AUTHOR = "github-actions[bot]"
@@ -214,12 +215,14 @@ def count(value):
     return value
 
 
+def _bounded_price(value):
+    return type(value) in (int, float) and abs(value) <= 10**12 and math.isfinite(value)
+
+
 def price(value, currency, delta=False):
     if value is None:
         return "unknown"
-    require(
-        type(value) in (int, float) and abs(value) <= 10**12 and math.isfinite(value), "Unexpected published price."
-    )
+    require(_bounded_price(value), "Unexpected published price.")
     require(isinstance(currency, str) and re.fullmatch(r"[A-Z]{3}", currency), "Unexpected currency.")
     return f"{currency} {value:+,.2f}" if delta else f"{currency} {value:,.2f}"
 
@@ -252,6 +255,14 @@ def pricing_coverage(label, estimate, currency):
     return lines
 
 
+class ReportedPrice(NamedTuple):
+    monthly_total: int | float | None
+    subtotal: int | float | None
+    partial: bool
+    complete: bool
+    comparable_omissions: int | None
+
+
 def _reported_price(estimate, *, legacy):
     """Read the priced amount and coverage, including on pre-basis reports."""
     unpriced, omitted, priced, reported = (
@@ -260,21 +271,68 @@ def _reported_price(estimate, *, legacy):
     )
     has_row_counts = "priced_rows" in estimate or "reported_rows" in estimate
     complete_rows = priced is not None and priced == reported
-    partial = bool(unpriced or omitted or (has_row_counts and not complete_rows) or estimate.get("status") == "partial")
+    unknown_coverage = any(
+        field in estimate and estimate[field] is None for field in ("unpriced_count", "omitted_transfers")
+    )
+    partial = bool(
+        unpriced
+        or omitted
+        or unknown_coverage
+        or (has_row_counts and not complete_rows)
+        or estimate.get("status") == "partial"
+    )
     complete = complete_rows and unpriced == omitted == 0 and not partial
     comparable_rows = complete_rows or (legacy and not has_row_counts)
     comparable_omissions = omitted if omitted and unpriced == 0 and comparable_rows else None
-    amount = estimate.get("monthly_total")
-    if partial:
-        subtotal = estimate.get("priced_subtotal")
-        if subtotal is not None or not legacy:
-            amount = subtotal
-    return amount, partial, comparable_omissions, complete
+    total, subtotal = estimate.get("monthly_total"), estimate.get("priced_subtotal")
+    require(all(value is None or _bounded_price(value) for value in (total, subtotal)), "Unexpected published price.")
+    if complete and total is not None and subtotal is not None:
+        require(subtotal <= total, "Priced subtotal exceeds the complete monthly total.")
+    if subtotal is None and (legacy or not partial):
+        subtotal = total
+    return ReportedPrice(total, subtotal, partial, complete, comparable_omissions)
 
 
 def _matches_delta(delta, base, head):
-    bounded = all(type(value) in (int, float) and abs(value) <= 10**12 for value in (delta, base, head))
+    bounded = all(_bounded_price(value) for value in (delta, base, head))
     return bounded and delta == round(head - base, 2)
+
+
+def _paired_prices(cost, base_expense, head_expense):
+    basis = cost.get("delta_basis")
+    delta = cost.get("delta_monthly")
+    legacy = "delta_basis" not in cost
+    require(basis in (None, "monthly-total", "priced-subtotal"), "Unexpected price change basis.")
+    if not legacy:
+        require((basis is None) == (delta is None), "Price change and basis must appear together.")
+    base = _reported_price(base_expense, legacy=legacy)
+    head = _reported_price(head_expense, legacy=legacy)
+    comparable = base.comparable_omissions is not None and base.comparable_omissions == head.comparable_omissions
+    if basis == "priced-subtotal":
+        require(
+            base.monthly_total is None and head.monthly_total is None and comparable,
+            "Priced subtotal change requires comparable transfer coverage.",
+        )
+    elif basis == "monthly-total":
+        require(base.complete and head.complete, "Monthly total change requires complete pricing coverage.")
+
+    use_subtotals = basis == "priced-subtotal" or (basis is None and (base.partial or head.partial))
+    heading = "Priced monthly subtotals" if use_subtotals else "Monthly estimates"
+    base_amount = base.subtotal if use_subtotals else base.monthly_total
+    head_amount = head.subtotal if use_subtotals else head.monthly_total
+    if delta is not None:
+        matches = _matches_delta(delta, base_amount, head_amount)
+        if legacy and use_subtotals:
+            matches = comparable and matches
+            require(
+                matches or _matches_delta(delta, base.monthly_total, head.monthly_total),
+                "Published price change does not match the paired estimates.",
+            )
+            if not matches:
+                delta = None
+        else:
+            require(matches, "Published price change does not match the paired estimates.")
+    return heading, base_amount, head_amount, delta
 
 
 def render(report, repository, run_id, pair):
@@ -308,47 +366,10 @@ def render(report, repository, run_id, pair):
         currency = cost.get("currency")
         base_expense = {} if cost.get("base") is None else dictionary(cost["base"])
         head_expense = {} if cost.get("head") is None else dictionary(cost["head"])
-        base_total = base_expense.get("monthly_total")
-        head_total = head_expense.get("monthly_total")
-        delta_total = cost.get("delta_monthly")
-        basis = cost.get("delta_basis")
-        legacy = "delta_basis" not in cost
-        require(basis in (None, "monthly-total", "priced-subtotal"), "Unexpected price change basis.")
-        if not legacy:
-            require((basis is None) == (delta_total is None), "Price change and basis must appear together.")
-        heading = "Monthly estimates"
-        base_amount, base_partial, base_omitted, base_complete = _reported_price(base_expense, legacy=legacy)
-        head_amount, head_partial, head_omitted, head_complete = _reported_price(head_expense, legacy=legacy)
-        if basis is None and (base_partial or head_partial):
-            base_total, head_total = base_amount, head_amount
-            heading = "Priced monthly subtotals"
-            if base_omitted is None or base_omitted != head_omitted:
-                delta_total = None
-            elif not _matches_delta(delta_total, base_total, head_total) and _matches_delta(
-                delta_total, base_expense.get("monthly_total"), head_expense.get("monthly_total")
-            ):
-                delta_total = None
-        elif basis == "priced-subtotal":
-            require(
-                base_total is None and head_total is None and base_omitted is not None and base_omitted == head_omitted,
-                "Priced subtotal change requires comparable transfer coverage.",
-            )
-            base_total = base_expense.get("priced_subtotal")
-            head_total = head_expense.get("priced_subtotal")
-            heading = "Priced monthly subtotals"
-        elif basis == "monthly-total":
-            require(
-                base_complete and head_complete,
-                "Monthly total change requires complete pricing coverage.",
-            )
+        heading, base_total, head_total, delta_total = _paired_prices(cost, base_expense, head_expense)
         baseline = price(base_total, currency)
         proposal = price(head_total, currency)
         delta = price(delta_total, currency, delta=True)
-        if delta_total is not None:
-            require(
-                _matches_delta(delta_total, base_total, head_total),
-                "Published price change does not match the paired estimates.",
-            )
         lines.extend(("", f"### {heading}", "", f"{baseline} → {proposal} (change {delta})"))
         coverage = pricing_coverage("Base", base_expense, currency) + pricing_coverage("Head", head_expense, currency)
         if coverage:

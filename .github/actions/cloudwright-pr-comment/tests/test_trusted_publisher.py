@@ -92,6 +92,8 @@ def test_validated_archive_is_rendered_locally_and_never_repeats_candidate_free_
     checked = publisher.unpack_review(*archive(json.dumps(REPORT)))
     comment = publisher.render(checked, REPO, RUN, PAIR)
     assert comment.startswith(publisher.MARKER + "\n")
+    assert f"- Base commit `{PAIR[0]}`\n" in comment
+    assert f"- Head commit `{PAIR[1]}`\n" in comment
     assert "USD 575.59 → USD 715.75 (change USD +140.16)" in comment
     assert "`web.config.count` updated (2 → 4)" in comment
     assert "`SOC 2:access_controls`, high, existing" in comment and "Introduced blockers: 0" in comment
@@ -101,8 +103,11 @@ def test_validated_archive_is_rendered_locally_and_never_repeats_candidate_free_
         publisher.render(checked, REPO, RUN, tuple(reversed(PAIR)))
 
 
-def test_trusted_comment_keeps_the_complete_parallel_pci_dss_occurrence_code():
-    code = f"PCI-DSS:encryption_in_transit:parallel:{'a' * 64}"
+@pytest.mark.parametrize(
+    ("code", "length"),
+    [(f"PCI-DSS:encryption_in_transit:parallel:{'a' * 64}", 103), ("F" * 106, 106)],
+)
+def test_trusted_comment_keeps_the_complete_finding_code(code, length):
     review = {
         **REPORT["review"],
         "introduced_blockers": 1,
@@ -111,7 +116,7 @@ def test_trusted_comment_keeps_the_complete_parallel_pci_dss_occurrence_code():
     }
     checked = publisher.unpack_review(*archive(json.dumps({**REPORT, "review": review})))
 
-    assert len(code) == 103
+    assert len(code) == length
     assert f"`{code}`, critical, introduced" in publisher.render(checked, REPO, RUN, PAIR)
 
 
@@ -186,6 +191,8 @@ def test_trusted_comment_reports_pricing_coverage_from_the_redacted_archive():
         (3, 3, "Priced monthly subtotals", "USD +140.16"),
         (3, 2, "Priced monthly subtotals", "unknown"),
         (0, 3, "Priced monthly subtotals", "unknown"),
+        (0, None, "Priced monthly subtotals", "unknown"),
+        (None, 0, "Priced monthly subtotals", "unknown"),
     ],
 )
 def test_legacy_estimates_use_recorded_transfer_coverage(base_omitted, head_omitted, heading, change):
@@ -271,18 +278,20 @@ def test_explicit_null_basis_does_not_relabel_an_incomplete_monthly_amount_as_a_
     assert "USD 715.75" not in body
 
 
-def test_legacy_delta_based_on_different_monthly_amounts_does_not_hide_the_review():
+@pytest.mark.parametrize(("delta_monthly", "shown"), [(140.16, "unknown"), (100, "USD +100.00")])
+def test_legacy_delta_uses_comparable_subtotals_before_showing_a_change(delta_monthly, shown):
     review = REPORT["review"]
     coverage = {"unpriced_count": 0, "omitted_transfers": 3}
     cost = {
         **review["cost"],
         "base": {"monthly_total": 575.59, "priced_subtotal": 500, **coverage},
         "head": {"monthly_total": 715.75, "priced_subtotal": 600, **coverage},
+        "delta_monthly": delta_monthly,
     }
 
     body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
 
-    assert "USD 500.00 → USD 600.00 (change unknown)" in body
+    assert f"USD 500.00 → USD 600.00 (change {shown})" in body
     assert "SOC 2:access_controls" in body
 
 
@@ -291,6 +300,33 @@ def test_a_first_architecture_can_show_a_head_estimate_without_a_base():
     cost = {**review["cost"], "base": None, "head": {"monthly_total": 120}, "delta_monthly": None, "delta_basis": None}
     body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
     assert "unknown → USD 120.00 (change unknown)" in body
+
+
+def test_mixed_coverage_headline_uses_each_sides_explicit_subtotal():
+    review = REPORT["review"]
+    cost = {
+        **review["cost"],
+        "base": {"monthly_total": 150, "priced_subtotal": 100, "omitted_transfers": 0},
+        "head": {"monthly_total": None, "priced_subtotal": 120, "omitted_transfers": 1},
+        "delta_basis": None,
+        "delta_monthly": None,
+    }
+    body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
+
+    assert "### Priced monthly subtotals\n\nUSD 100.00 → USD 120.00 (change unknown)" in body
+    assert "USD 150.00" not in body
+
+
+def test_legacy_delta_with_unequal_coverage_still_checks_arithmetic():
+    review = REPORT["review"]
+    cost = {
+        **review["cost"],
+        "base": {"monthly_total": 100, "omitted_transfers": 0},
+        "head": {"monthly_total": 120, "omitted_transfers": 1},
+        "delta_monthly": -20,
+    }
+    with pytest.raises(publisher.PublishError, match="change does not match"):
+        publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
 
 
 def test_explicit_monthly_total_change_uses_complete_estimates():
@@ -306,6 +342,34 @@ def test_explicit_monthly_total_change_uses_complete_estimates():
 
     assert "### Monthly estimates" in body
     assert "USD 575.59 → USD 715.75 (change USD +140.16)" in body
+
+
+def test_explicit_monthly_total_cannot_be_smaller_than_the_priced_subtotal():
+    review = REPORT["review"]
+    coverage = {"priced_rows": 4, "reported_rows": 4, "unpriced_count": 0, "omitted_transfers": 0}
+    cost = {
+        **review["cost"],
+        "base": {**review["cost"]["base"], **coverage},
+        "head": {**review["cost"]["head"], **coverage, "priced_subtotal": 900},
+        "delta_basis": "monthly-total",
+    }
+    with pytest.raises(publisher.PublishError, match="Priced subtotal exceeds the complete monthly total"):
+        publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
+
+
+@pytest.mark.parametrize("basis", ["monthly-total", "priced-subtotal"])
+def test_explicit_price_basis_with_missing_delta_is_rejected(basis):
+    review = REPORT["review"]
+    coverage = {"priced_rows": 4, "reported_rows": 4, "unpriced_count": 0, "omitted_transfers": 0}
+    base = {**review["cost"]["base"], **coverage}
+    head = {**review["cost"]["head"], **coverage}
+    if basis == "priced-subtotal":
+        for estimate in (base, head):
+            estimate.update(monthly_total=None, priced_subtotal=estimate["monthly_total"], omitted_transfers=3)
+    cost = {**review["cost"], "base": base, "head": head, "delta_basis": basis, "delta_monthly": None}
+
+    with pytest.raises(publisher.PublishError, match="Price change and basis must appear together"):
+        publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
 
 
 @pytest.mark.parametrize("side", ["base", "head"])

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock
 
 from cloudwright.architect import ConversationSession
+from cloudwright.exporter.terraform import render
+from cloudwright.spec import ArchSpec, Component
 
 
 def _mock_llm(responses):
@@ -14,6 +17,41 @@ def _mock_llm(responses):
     llm.generate.side_effect = [(r, {"input_tokens": 10, "output_tokens": 20}) for r in responses]
     llm.estimate_tokens.side_effect = lambda text: len(text) // 4
     return llm
+
+
+def test_cloud_sql_modify_prompt_preserves_deployment_settings():
+    class RenameModel:
+        pricing = {"input": 0, "output": 0}
+
+        def generate(self, messages, system, max_tokens):
+            payload = messages[-1]["content"].removeprefix("Current architecture:\n").split("\n\nModification: ", 1)[0]
+            design = json.loads(payload)
+            design["name"] = "Renamed Cloud SQL design"
+            return json.dumps(design), {}
+
+    settings = {"tier": "db-n1-standard-4", "availability_type": "REGIONAL", "database_version": "MYSQL_8_0"}
+    session = ConversationSession(llm=RenameModel())
+    session.current_spec = ArchSpec(
+        name="Cloud SQL design",
+        provider="gcp",
+        region="us-central1",
+        components=[
+            Component(
+                id="db",
+                label="DB",
+                service="cloud_sql",
+                provider="gcp",
+                config={**settings, "password": "excluded"},
+            ),
+        ],
+    )
+    updated = session.modify("Rename the design")
+    assert updated.name == "Renamed Cloud SQL design"
+    config = updated.components[0].config
+    assert {key: config.get(key) for key in settings} == settings
+    assert "password" not in config
+    assert 'availability_type = "REGIONAL"' in render(updated)
+    assert "binary_log_enabled = true" in render(updated)
 
 
 def test_trim_does_nothing_below_limit():

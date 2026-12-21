@@ -630,8 +630,8 @@ class Catalog:
                         elif not is_cloud_sql and config.get("multi_az", False):
                             monthly = round(monthly + hourly * 730, 2)
                         return monthly, False
-                    if require_known_sku and (not is_cloud_sql or "tier" in config or "instance_class" in config):
-                        return None, False
+                if require_known_sku and (is_cloud_sql or instance_class):
+                    return None, False
                 # Fallback default pricing
                 fallback = _default_managed_price(service, config)
                 return fallback * 2 if regional_sql else fallback, False

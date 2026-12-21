@@ -754,7 +754,8 @@ class CostEngine:
                 comp.service in {"rds", "aurora", "cloud_sql", "azure_sql", "elasticache", "memorystore", "azure_cache"}
                 and any(config.get(key) for key in ("instance_class", "node_type", "tier"))
             )
-            if has_named_sku:
+            # Cloud SQL exports a concrete tier even when the design omits it.
+            if has_named_sku or (provider == "gcp" and comp.service == "cloud_sql"):
                 return None, "unknown", False
 
         if base is None:

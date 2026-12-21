@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-
 import pytest
 from cloudwright.catalog import Catalog
 from cloudwright.change_review import review_change
@@ -12,7 +10,6 @@ from cloudwright.design_constraints import DesignOptions, assess_design
 from cloudwright.exporter.pulumi import render_pulumi_python, render_pulumi_ts
 from cloudwright.exporter.terraform import render
 from cloudwright.parsing import _parse_arch_spec
-from cloudwright.session import ConversationSession
 from cloudwright.spec import ArchSpec, Component, Constraints
 from cloudwright.validator import Validator
 
@@ -268,26 +265,28 @@ def test_cloud_sql_precedence_and_storage_cost(regional_catalog, settings, month
     assert ('availabilityType: "REGIONAL"' in render_pulumi_ts(spec)) is regional
 
 
-def test_cloud_sql_modify_prompt_preserves_deployment_settings():
-    class RenameModel:
-        pricing = {"input": 0, "output": 0}
+def test_cloud_sql_prices_regional_fallback_when_the_default_tier_is_absent(regional_catalog):
+    with regional_catalog._connect() as connection:
+        connection.execute(
+            "DELETE FROM managed_services WHERE provider_id = 'gcp' AND service = 'cloud_sql' AND tier_name = ?",
+            ("db-f1-micro",),
+        )
+        connection.commit()
+    engine = CostEngine(catalog=regional_catalog)
+    zonal = engine.estimate(_cloud_sql_spec({"availability_type": "ZONAL"}))
+    regional_spec = _cloud_sql_spec({"availability_type": "REGIONAL"})
+    regional = engine.estimate(regional_spec)
+    assert regional.monthly_total == pytest.approx(2 * zonal.monthly_total)
+    assert zonal.monthly_total > 0
 
-        def generate(self, messages, system, max_tokens):
-            payload = messages[-1]["content"].removeprefix("Current architecture:\n").split("\n\nModification: ", 1)[0]
-            design = json.loads(payload)
-            design["name"] = "Renamed Cloud SQL design"
-            return json.dumps(design), {}
-
-    settings = {"tier": "db-n1-standard-4", "availability_type": "REGIONAL", "database_version": "MYSQL_8_0"}
-    session = ConversationSession(llm=RenameModel())
-    session.current_spec = _cloud_sql_spec({**settings, "password": "excluded"})
-    updated = session.modify("Rename the design")
-    assert updated.name == "Renamed Cloud SQL design"
-    config = updated.components[0].config
-    assert {key: config.get(key) for key in settings} == settings
-    assert "password" not in config
-    assert 'availability_type = "REGIONAL"' in render(updated)
-    assert "binary_log_enabled = true" in render(updated)
+    assert 'tier="db-f1-micro"' in render(regional_spec).replace(" ", "")
+    assert regional_catalog.get_service_pricing_with_match(
+        "cloud_sql", "gcp", regional_spec.components[0].config, require_known_sku=True
+    ) == (None, False)
+    strict = engine.estimate(regional_spec, require_known=True)
+    assert strict.unpriced_components == ["db"]
+    assert strict.breakdown == []
+    assert strict.pricing_confidence_detail.startswith("0/1 line items catalog-backed")
 
 
 def test_cloud_sql_defaults_stay_zonal_and_use_the_default_tier(regional_catalog):

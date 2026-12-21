@@ -253,6 +253,27 @@ class TestWrite:
         assert "[mcp_servers.other]" in text
         assert "[mcp_servers.cloudwright]" in text
 
+    def test_write_codex_toml_names_the_conflicting_table_and_preserves_neighbors(self, tmp_path: Path):
+        import tomllib
+
+        out = tmp_path / "config.toml"
+        original = '[mcp_servers.cloudwright]\ncommand = "custom"\n\n[mcp_servers.other]\ncommand = "other"\n'
+        out.write_text(original)
+        args = ["integrate", "--harness", "codex", "--write", "--output", str(out)]
+
+        refused = runner.invoke(app, args)
+        assert refused.exit_code != 0
+        message = " ".join(refused.output.split())
+        assert "the mcp_servers.cloudwright table" in message
+        assert "--force to overwrite" in message
+        assert out.read_text() == original
+
+        replaced = runner.invoke(app, [*args, "--force"])
+        assert replaced.exit_code == 0, replaced.output
+        entries = tomllib.loads(out.read_text())["mcp_servers"]
+        assert entries["cloudwright"]["command"] == "cloudwright"
+        assert entries["other"] == {"command": "other"}
+
     def test_write_rules_creates_agents_md(self, tmp_path: Path):
         out = tmp_path / "AGENTS.md"
         result = runner.invoke(app, ["integrate", "--rules", "--write", "--output", str(out)])

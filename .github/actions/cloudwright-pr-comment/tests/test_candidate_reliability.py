@@ -86,8 +86,34 @@ def test_head_only_advisory_checks_the_new_architecture(tmp_path, action, valid)
     outputs, report, body = flow.collect(action, CW_BASE_SHA=base, CW_HEAD_SHA=head)
     assert report["scope"] == "single head architecture" and report["review"] is None
     assert "Paired results are unavailable" in body and "PRIVATE_INVALID_SPEC" not in body
-    assert ("head architecture spec is readable" in body) == valid
+    assert ("Head-only validation:" in body) == valid
+    assert ("Head-only priced subtotal: USD 575.59." in body) == valid
+    assert outputs["cost_delta_monthly"] == "" and report["cost_delta_monthly"] is None
     assert flow.gate(action, outputs).returncode == (0 if valid else 2)
+
+
+@pytest.mark.parametrize(("fail_on", "expected"), [("error", 1), ("warning", 1), ("none", 0)])
+def test_head_only_hipaa_checks_failed_high_controls(tmp_path, fail_on, expected):
+    flow = ActionHarness(tmp_path, live=True)
+    base = flow.commit("Before the architecture was added")
+    flow.put(
+        "spec.yaml",
+        "name: Storage\nprovider: aws\nregion: us-east-1\n"
+        "components: [{id: store, label: Store, service: s3, provider: aws, config: {encryption: true}}]\n",
+    )
+    head = flow.commit("Add encrypted storage")
+    outputs, report, body = flow.collect(
+        "cloudwright",
+        CW_BASE_SHA=base,
+        CW_HEAD_SHA=head,
+        CW_CHECKS="validate",
+        CW_COMPLIANCE="hipaa",
+        CW_FAIL_ON=fail_on,
+    )
+    assert report["scope"] == "single head architecture" and report["review"] is None
+    assert "Head-only validation: 0 of 1 frameworks failed." in body
+    assert "Head-only validation controls: 2 failed, including 2 high or critical." in body
+    assert flow.gate("cloudwright", outputs).returncode == expected
 
 
 def test_dispatch_distinguishes_shallow_history_from_a_root_commit(tmp_path):

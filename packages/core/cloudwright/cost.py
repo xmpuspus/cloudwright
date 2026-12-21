@@ -33,6 +33,7 @@ _GCP_COMPARISON_ZONES = {
 _GCP_COMPARISON_LOCATION_FIELDS = {
     "compute_engine": "zone",
     "gke": "location",
+    "cloud_storage": "location",
     "cloud_functions": "location",
     "cloud_run": "location",
     "memorystore": "region",

@@ -214,11 +214,11 @@ def _post_validate(spec: ArchSpec, constraints: Constraints | None) -> ArchSpec:
                 cfg["auto_scaling"] = True
                 updated = True
 
-        provider = comp.provider or spec.provider
+        provider = (comp.provider or spec.provider).lower()
         defaults = DEFAULT_INSTANCE_TYPES.get(provider, DEFAULT_INSTANCE_TYPES["aws"])
 
         if provider == "gcp" and comp.service == "compute_engine":
-            if "machine_type" not in cfg and "instance_type" not in cfg:
+            if not {"machine_type", "instance_type", "vm_size"}.intersection(cfg):
                 cfg["machine_type"] = defaults["compute"]
                 updated = True
         elif provider == "azure" and comp.service == "virtual_machines":

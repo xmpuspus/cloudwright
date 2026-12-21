@@ -20,9 +20,13 @@ from __future__ import annotations
 
 import json
 import re
+from typing import TYPE_CHECKING
 
 from cloudwright.exporter.comments import line_comment as _safe_comment
 from cloudwright.exporter.replicas import ReplicaNames
+
+if TYPE_CHECKING:
+    from cloudwright.spec import ArchSpec
 
 # TypeScript identifier safety: must start with a letter/underscore/dollar and
 # may contain letters, digits, underscores, dollars. We additionally lowercase
@@ -53,7 +57,7 @@ def _py_string(value: object) -> str:
     return f'"{escaped}"'
 
 
-def _var_name(component_id: str) -> str:
+def _var_name(component_id: str, spec: "ArchSpec | None" = None) -> str:
     """Translate a component id into a safe TypeScript / Python identifier.
 
     Component ids match ``[a-zA-Z_][a-zA-Z0-9_-]*``; we just convert dashes to
@@ -64,6 +68,11 @@ def _var_name(component_id: str) -> str:
     name = _TS_PY_VAR.sub("_", component_id)
     if not name or not re.match(r"^[a-zA-Z_]", name):
         name = f"r_{name}"
+    if spec is not None and name in {"pulumi", "aws", "gcp", "azure", "azure_native"}:
+        used = {_var_name(component.id) for component in spec.components}
+        name = f"_cloudwright_{name}"
+        while name in used:
+            name = f"_{name}"
     return name
 
 

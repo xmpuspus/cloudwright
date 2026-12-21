@@ -259,9 +259,13 @@ def test_location_input_stays_in_the_user_messages(two_stage):
     assert all('"test-region\\nzone-b"' in prompt and "business-policy" in prompt for prompt in llm.user_prompts)
 
 
-def test_product_comparison_feature_does_not_override_template_intent():
+@pytest.mark.parametrize(
+    "product_feature",
+    ["compare plans", "compare AWS bills", "compare AWS vs GCP invoices", "view an AWS cost comparison"],
+)
+def test_product_comparison_feature_does_not_override_template_intent(product_feature):
     llm = ModelDouble()
-    spec = Architect(llm=llm, repair=False).design(f"{TEMPLATE_DESCRIPTION} where customers can compare plans")
+    spec = Architect(llm=llm, repair=False).design(f"{TEMPLATE_DESCRIPTION} where customers can {product_feature}")
     assert llm.calls == []
     assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
 
@@ -526,6 +530,9 @@ def test_selected_soc2_low_failure_is_a_violated_design_policy(with_pipeline):
         "RDS vs Aurora",
         "Comparing RDS and Aurora",
         "DynamoDB versus Cloud SQL",
+        "AWS vs Google Cloud for our workload",
+        "AWS EC2 vs GCP Compute Engine for batch processing",
+        "Review our web tier. Then compare AWS and Azure for deployment.",
     ],
 )
 def test_explicit_service_comparison_uses_the_single_comparison_model_call(instruction):

@@ -363,17 +363,18 @@ def test_candidate_artifact_identifies_its_run_attempt(tmp_path):
 
 
 @pytest.mark.parametrize("action", ADAPTERS)
-def test_discovery_keeps_the_root_default_architecture(tmp_path, action):
+@pytest.mark.parametrize("path", ["cloudwright.yaml", "cloudwright.yml", "services/api/cloudwright.yml"])
+def test_discovery_prefers_changed_cloudwright_files(tmp_path, action, path):
     flow = ActionHarness(tmp_path)
     _put_architecture(flow, "default.yaml", "with-controls")
-    _put_architecture(flow, "cloudwright.yaml", "base")
-    base = flow.commit("Set the root architecture")
-    _put_architecture(flow, "cloudwright.yaml", "head-saved")
-    head = flow.commit("Resize the root architecture")
+    _put_architecture(flow, path, "base")
+    base = flow.commit("Set the architecture")
+    _put_architecture(flow, path, "head-saved")
+    head = flow.commit("Resize the architecture")
     outputs, report, _ = flow.collect(
         action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_SPEC="default.yaml", CW_DISCOVER_SPEC="true"
     )
-    assert report["head_spec"] == "cloudwright.yaml"
+    assert report["head_spec"] == path
     assert report["cost_delta_monthly"] == pytest.approx(140.16)
     assert flow.gate(action, outputs).returncode == 0
 

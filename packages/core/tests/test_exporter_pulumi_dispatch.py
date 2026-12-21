@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -97,6 +99,70 @@ def test_vm_scaling_preserves_primary_names_and_reserves_new_replica_names(provi
         assert 'count.index == 0 ? "web" : format("%s%d", "web-replica-1-", count.index + 1)' in terraform
         if provider == "azure":
             assert 'count.index == 0 ? "web-nic" : format("%s%d", "web-nic-replica-", count.index + 1)' in terraform
+
+
+def test_gcp_long_vm_replica_names_are_bounded_and_unique_across_exporters():
+    names = ["a" * 63, "a" * 62 + "b"]
+    spec = ArchSpec(
+        name="Long Compute Engine names",
+        provider="gcp",
+        region="us-central1",
+        components=[
+            Component(id=name, provider="gcp", service="compute_engine", label=name, config={"count": 3})
+            for name in names
+        ],
+    )
+
+    def emitted_names():
+        hcl = export_spec(spec, "terraform")
+        pairs = re.findall(r'name\s*= count.index == 0 \? "([a-z-]+)" : format\("%s%d", "([a-z0-9-]+)",', hcl)
+        assert [name for name, _ in pairs] == names
+        python = export_spec(spec, "pulumi-python")
+        ts = export_spec(spec, "pulumi-ts")
+        for name, prefix in pairs:
+            assert f'name="{name}" if {name}_replica == 0 else "{prefix}"' in python
+            assert f'name: {name}_replica === 0 ? "{name}" : "{prefix}"' in ts
+        replicas = [f"{prefix}{index}" for _, prefix in pairs for index in (2, 3)]
+        assert len(set(replicas)) == len(replicas)
+        assert not set(replicas).intersection(names)
+        assert all(re.fullmatch(r"[a-z][a-z0-9-]{0,61}[a-z0-9]", name) for name in replicas)
+        return replicas
+
+    replicas = emitted_names()
+    spec.components.append(Component(id=replicas[0], provider="gcp", service="compute_engine", label="Existing VM"))
+    renamed = emitted_names()
+    assert replicas[0] not in renamed
+    assert renamed[2:] == replicas[2:]
+
+
+def test_scaled_aws_component_named_aws_keeps_the_python_sdk():
+    spec = ArchSpec(
+        name="AWS Python names",
+        provider="aws",
+        region="us-east-1",
+        components=[
+            Component(id="aws", provider="aws", service="ec2", label="First VM", config={"count": 2}),
+            Component(id="after", provider="aws", service="ec2", label="Later VM"),
+        ],
+    )
+    program = ast.parse(export_spec(spec, "pulumi-python"))
+    loop_index = next(index for index, statement in enumerate(program.body) if isinstance(statement, ast.While))
+    constructed = []
+
+    def instance(name, **kwargs):
+        constructed.append(name)
+        return object()
+
+    ec2 = SimpleNamespace(
+        Instance=instance,
+        InstanceMetadataOptionsArgs=dict,
+        InstanceRootBlockDeviceArgs=dict,
+    )
+    resources = ast.Module(body=program.body[loop_index - 1 : loop_index + 2], type_ignores=[])
+    scope = {"aws": SimpleNamespace(ec2=ec2), "amazon_linux_ami": SimpleNamespace(value="mock-ami")}
+    exec(compile(resources, "<aws resource declarations>", "exec"), scope)
+    assert constructed == ["aws", "aws-replica-2", "after"]
+    assert "const _cloudwright_aws = new aws.ec2.Instance(" in export_spec(spec, "pulumi-ts")
 
 
 def test_pulumi_python_in_supported_formats():

@@ -409,11 +409,107 @@ def test_comparison_falls_back_to_a_supported_target_region():
     assert alternative.spec.components[0].config["zone"] == "us-central1-a"
 
 
+def test_gcp_comparison_places_mapped_storage_in_the_target_region():
+    from cloudwright.exporter.pulumi import render_pulumi_python, render_pulumi_ts
+    from cloudwright.exporter.terraform import render
+
+    source = ArchSpec(
+        name="European storage",
+        provider="aws",
+        region="eu-west-1",
+        components=[
+            Component(id="mapped", provider="aws", service="s3", label="Mapped", config={"location": "eu-west-1"}),
+            Component(
+                id="existing", provider="gcp", service="cloud_storage", label="Existing", config={"location": "EU"}
+            ),
+        ],
+    )
+    [alternative] = CostEngine().compare_providers(source, ["gcp"], require_known=True)
+    assert alternative.spec.region == "europe-west1"
+    assert alternative.total_complete
+    assert [component.config["location"] for component in alternative.spec.components] == ["europe-west1", "EU"]
+    assert 'location="europe-west1"' in render(alternative.spec).replace(" ", "")
+    assert 'location="europe-west1"' in render_pulumi_python(alternative.spec)
+    assert 'location: "europe-west1"' in render_pulumi_ts(alternative.spec)
+    assert source.components[0].config["location"] == "eu-west-1"
+
+
 @pytest.fixture
 def bundled_engine(tmp_path):
     db_path = tmp_path / "catalog.db"
     copyfile(_BUNDLED_DB, db_path)
     return CostEngine(Catalog(db_path))
+
+
+def test_strict_estimate_rejects_a_negative_non_vm_quantity(bundled_engine):
+    spec = ArchSpec(
+        name="Negative storage",
+        provider="aws",
+        region="us-east-1",
+        components=[
+            Component(id="database", provider="aws", service="rds", label="DB", config={"storage_gb": -1}),
+        ],
+    )
+    with pytest.raises(ValueError, match="Pricing quantities must be finite and non-negative"):
+        bundled_engine.estimate(spec, require_known=True)
+
+
+def test_strict_comparison_keeps_explicitly_null_source_vm_size_unpriced(bundled_engine):
+    spec = ArchSpec(
+        name="Unknown Azure VM",
+        provider="azure",
+        region="eastus",
+        components=[
+            Component(id="vm", provider="azure", service="virtual_machines", label="VM", config={"size": None}),
+        ],
+    )
+    [unknown] = bundled_engine.compare_providers(spec, ["gcp"], require_known=True)
+    assert unknown.monthly_total is None
+    assert not unknown.total_complete
+    assert unknown.spec.cost_estimate.unpriced_components == ["vm"]
+    spec.components[0].config.clear()
+    [default] = bundled_engine.compare_providers(spec, ["gcp"], require_known=True)
+    assert default.total_complete
+    assert default.spec.components[0].service == "compute_engine"
+
+
+@pytest.mark.parametrize(
+    ("provider", "key"),
+    [
+        ("gcp", "machine_type"),
+        ("gcp", "instance_type"),
+        ("gcp", "vm_size"),
+        ("GCP", "vm_size"),
+    ],
+)
+def test_gcp_compute_engine_prices_and_exports_legacy_vm_selectors(bundled_engine, provider, key):
+    from cloudwright.exporter.pulumi import render_pulumi_python, render_pulumi_ts
+    from cloudwright.exporter.terraform import render
+    from cloudwright.parsing import _parse_arch_spec
+
+    spec = ArchSpec(
+        name="GCP VM",
+        provider=provider,
+        region="us-central1",
+        components=[
+            Component(
+                id="vm",
+                provider=provider,
+                service="compute_engine",
+                label="VM",
+                config={key: "n2-standard-8", "count": 1},
+            ),
+        ],
+    )
+    quote = bundled_engine.estimate(spec, require_known=True)
+    parsed = _parse_arch_spec(spec.model_dump(), None)
+    assert bundled_engine.estimate(parsed, require_known=True).monthly_total == quote.monthly_total
+    assert quote.monthly_total == pytest.approx(283.53)
+    assert not quote.unpriced_components
+    assert quote.breakdown[0].notes.startswith("n2-standard-8")
+    assert 'machine_type="n2-standard-8"' in render(spec).replace(" ", "")
+    assert 'machine_type="n2-standard-8"' in render_pulumi_python(spec)
+    assert 'machineType: "n2-standard-8"' in render_pulumi_ts(spec)
 
 
 def test_provider_comparison_materializes_profile_sizing_in_the_exportable_design(bundled_engine):

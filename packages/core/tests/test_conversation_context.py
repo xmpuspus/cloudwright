@@ -56,25 +56,26 @@ def test_cloud_sql_modify_prompt_preserves_deployment_settings():
     assert "binary_log_enabled = true" in render(updated)
 
 
+class _CopyArchitectureWithNewName:
+    model_name = "fixture"
+    pricing = {"input": 0, "output": 0}
+
+    def generate(self, messages, system, max_tokens):
+        prompt = messages[-1]["content"]
+        if prompt.startswith("Current architecture:\n"):
+            payload = prompt.removeprefix("Current architecture:\n").split("\n\nModification: ", 1)[0]
+            design = json.loads(payload)
+        else:
+            design = json.loads(prompt)["architecture"]
+        design["name"] = "Renamed " + design["name"]
+        return json.dumps(design), {}
+
+    generate_fast = generate
+
+
 @pytest.mark.parametrize("entry_point", ["architect", "session"])
 @pytest.mark.parametrize("selector", ["size", "vm_size", "instance_type", "machine_type"])
 def test_a_rename_preserves_the_azure_vm_sku(entry_point, selector):
-    class RenameModel:
-        model_name = "fixture"
-        pricing = {"input": 0, "output": 0}
-
-        def generate(self, messages, system, max_tokens):
-            prompt = messages[-1]["content"]
-            if prompt.startswith("Current architecture:\n"):
-                payload = prompt.removeprefix("Current architecture:\n").split("\n\nModification: ", 1)[0]
-                design = json.loads(payload)
-            else:
-                design = json.loads(prompt)["architecture"]
-            design["name"] = "Renamed Azure design"
-            return json.dumps(design), {}
-
-        generate_fast = generate
-
     size = "Standard_D2s_v5"
     spec = ArchSpec(
         name="Azure design",
@@ -91,15 +92,59 @@ def test_a_rename_preserves_the_azure_vm_sku(entry_point, selector):
         ],
     )
     if entry_point == "architect":
-        updated = Architect(llm=RenameModel(), repair=False).modify(spec, "Rename the design")
+        updated = Architect(llm=_CopyArchitectureWithNewName(), repair=False).modify(spec, "Rename the design")
     else:
-        session = ConversationSession(llm=RenameModel())
+        session = ConversationSession(llm=_CopyArchitectureWithNewName())
         session.current_spec = spec
         updated = session.modify("Rename the design")
     assert updated.name == "Renamed Azure design"
     assert updated.components[0].config[selector] == size
     assert "password" not in updated.components[0].config
     assert f'size="{size}"' in render(updated).replace(" ", "")
+
+
+@pytest.mark.parametrize("entry_point", ["architect", "architect-two-stage", "session"])
+@pytest.mark.parametrize("selector", ["machine_type", "instance_type", "vm_size"])
+def test_a_rename_preserves_gcp_component_locations_and_vm_sku(entry_point, selector):
+    spec = ArchSpec(
+        name="GCP design",
+        provider="gcp",
+        region="europe-west1",
+        components=[
+            Component(
+                id="web",
+                label="Web",
+                service="compute_engine",
+                provider="gcp",
+                config={"zone": "europe-west1-b", selector: "n2-standard-8", "count": 1, "private_note": "test"},
+            ),
+            Component(id="bucket", label="Bucket", service="cloud_storage", provider="gcp", config={"location": "EU"}),
+            Component(
+                id="cache", label="Cache", service="memorystore", provider="gcp", config={"region": "europe-west1"}
+            ),
+        ],
+    )
+    llm = _CopyArchitectureWithNewName()
+    if entry_point == "session":
+        session = ConversationSession(llm=llm)
+        session.current_spec = spec
+        updated = session.modify("Rename the design")
+    else:
+        two_stage = entry_point == "architect-two-stage"
+        instruction = "Redesign the architecture name only" if two_stage else "Rename the design"
+        updated = Architect(llm=llm, repair=False, two_stage=two_stage).modify(spec, instruction)
+    assert updated.name == "Renamed GCP design"
+    components = {component.id: component.config for component in updated.components}
+    assert components["web"]["zone"] == "europe-west1-b"
+    assert components["web"][selector] == "n2-standard-8"
+    assert "private_note" not in components["web"]
+    assert components["bucket"]["location"] == "EU"
+    assert components["cache"]["region"] == "europe-west1"
+    terraform = render(updated).replace(" ", "")
+    assert 'machine_type="n2-standard-8"' in terraform
+    assert 'zone="europe-west1-b"' in terraform
+    assert 'location="EU"' in terraform
+    assert 'region="europe-west1"' in terraform
 
 
 def test_trim_does_nothing_below_limit():

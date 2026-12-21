@@ -152,9 +152,9 @@ GCP_SERVICES = {
 
 
 def compute_machine_type(config: dict) -> object:
-    """Use the Terraform machine type and accept the older instance type alias."""
+    """Read the machine type before older instance type and VM size aliases."""
     default = GCP_SERVICES["compute_engine"]["default_config"]["instance_type"]
-    return config.get("machine_type", config.get("instance_type", default))
+    return config.get("machine_type", config.get("instance_type", config.get("vm_size", default)))
 
 
 def cloud_sql_tier(config: dict) -> str:

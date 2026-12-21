@@ -189,7 +189,7 @@ def test_trusted_comment_reports_pricing_coverage_from_the_redacted_archive():
     ("base_omitted", "head_omitted", "heading", "change"),
     [
         (0, 0, "Monthly estimates", "USD +140.16"),
-        (3, 3, "Priced monthly subtotals", "USD +140.16"),
+        (3, 3, "Priced monthly subtotals", "unknown"),
         (3, 2, "Priced monthly subtotals", "unknown"),
         (0, 3, "Priced monthly subtotals", "unknown"),
         (0, None, "Priced monthly subtotals", "unknown"),
@@ -290,7 +290,7 @@ def test_explicit_null_basis_does_not_relabel_an_incomplete_monthly_amount_as_a_
     ("delta_monthly", "base_scope", "head_scope", "shown"),
     [
         (140.16, None, None, "unknown"),
-        (100, None, None, "USD +100.00"),
+        (100, None, None, "unknown"),
         (100, OMITTED_SCOPE, OMITTED_SCOPE, "USD +100.00"),
         (100, None, OMITTED_SCOPE, "unknown"),
         (100, OMITTED_SCOPE, "e" * 64, "unknown"),
@@ -328,17 +328,24 @@ def test_a_first_architecture_can_show_a_head_estimate_without_a_base(base):
     cost = {**review["cost"], "base": base, "head": head, "delta_monthly": None, "delta_basis": None}
     body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)
     assert "### Monthly estimates\n\nunknown → USD 120.00 (change unknown)" in body
+    assert "Base unpriced components" not in body
+    assert "Base omitted transfer estimates" not in body
 
 
 @pytest.mark.parametrize("status", ["missing", "failed"])
-def test_no_change_from_an_unavailable_price(status):
+@pytest.mark.parametrize("amount_field", ["monthly_total", "priced_subtotal"])
+def test_no_change_from_an_unavailable_price(status, amount_field):
     review = REPORT["review"]
-    cost = {**review["cost"], "base": {"status": status}, "delta_monthly": None, "delta_basis": None}
+    base = {"status": status, "priced_rows": 0, "reported_rows": 0, "unpriced_count": 0, "omitted_transfers": 0}
+    cost = {**review["cost"], "base": base, "delta_monthly": None, "delta_basis": None}
     report = {**REPORT, "review": {**review, "cost": cost}}
     body = publisher.render(report, REPO, RUN, PAIR)
     assert "unknown → USD 715.75 (change unknown)" in body
+    assert "Base pricing coverage is unavailable." in body
+    assert "Base priced rows" not in body
+    assert "Base omitted transfer estimates" not in body
 
-    cost["base"]["monthly_total"] = 575.59
+    base[amount_field] = 575.59
     with pytest.raises(publisher.PublishError, match="Unavailable pricing cannot include amounts"):
         publisher.render(report, REPO, RUN, PAIR)
 
@@ -371,16 +378,17 @@ def test_legacy_delta_with_unequal_coverage_still_checks_arithmetic():
 
 
 @pytest.mark.parametrize("status", [None, "estimated", "saved"])
-def test_explicit_monthly_total_change_uses_complete_estimates(status):
+@pytest.mark.parametrize("transfer_in_total", [(0, 0), (40, 60)])
+def test_explicit_monthly_total_change_uses_complete_estimates(status, transfer_in_total):
     review = REPORT["review"]
     coverage = {"priced_rows": 4, "reported_rows": 4, "unpriced_count": 0, "omitted_transfers": 0}
     cost = {
         **review["cost"],
         "delta_basis": "monthly-total",
     }
-    for side in ("base", "head"):
+    for side, transfer in zip(("base", "head"), transfer_in_total, strict=True):
         amount = review["cost"][side]["monthly_total"]
-        cost[side] = dict(coverage, monthly_total=amount, priced_subtotal=amount)
+        cost[side] = dict(coverage, monthly_total=amount, priced_subtotal=amount - transfer)
         if status is not None:
             cost[side]["status"] = status
     body = publisher.render({**REPORT, "review": {**review, "cost": cost}}, REPO, RUN, PAIR)

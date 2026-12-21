@@ -16,6 +16,8 @@ FIXTURES = ROOT / "examples/change-review"
 
 def _run(directory, *args):
     env = dict(os.environ, NO_COLOR="1", COLUMNS="140", PYTHON_DOTENV_DISABLED="1")
+    if python_path := env.get("PYTHONPATH"):
+        env["PYTHONPATH"] = os.pathsep.join(str(Path(path).resolve()) for path in python_path.split(os.pathsep))
     for key in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLOUDWRIGHT_LLM_PROVIDER"):
         env.pop(key, None)
     result = subprocess.run(
@@ -135,6 +137,27 @@ def test_multicloud_comparison_discloses_incomplete_totals(tmp_path, missing_sku
         assert any("Priced subtotal" in line and "$435.43" in line for line in output.splitlines())
     else:
         assert "$575.59" in total
+
+
+def test_cost_comparison_keeps_subtotals_under_the_correct_provider(monkeypatch):
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    compare = CostEngine.compare_providers
+
+    def without_azure(engine, spec, providers, *args, **kwargs):
+        assert providers == ["azure", "gcp"]
+        return compare(engine, spec, ["gcp"], *args, **kwargs)
+
+    monkeypatch.setattr(CostEngine, "compare_providers", without_azure)
+    result = CliRunner().invoke(
+        app, ["cost", str(FIXTURES / "base.yaml"), "--compare", "azure,gcp"], env={"COLUMNS": "140"}
+    )
+    assert result.exit_code == 0, result.output
+    row = next(line for line in result.output.splitlines() if "Priced subtotal" in line)
+    _, label, baseline, azure, gcp, _ = map(str.strip, row.split("│"))
+    assert label == "Priced subtotal" and baseline.startswith("$")
+    assert azure == "-" and gcp.startswith("$")
 
 
 def test_named_gcp_design_uses_the_bundled_template_without_repeating_the_provider(tmp_path):

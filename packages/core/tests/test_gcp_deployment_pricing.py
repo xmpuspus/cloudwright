@@ -278,6 +278,9 @@ def test_cloud_sql_prices_regional_fallback_when_the_default_tier_is_absent(regi
     regional = engine.estimate(regional_spec)
     assert regional.monthly_total == pytest.approx(2 * zonal.monthly_total)
     assert zonal.monthly_total > 0
+    assert regional.breakdown[0].estimated
+    assert regional.pricing_confidence == "low"
+    assert regional.pricing_confidence_detail == "0/1 line items catalog-backed"
 
     assert 'tier="db-f1-micro"' in render(regional_spec).replace(" ", "")
     assert regional_catalog.get_service_pricing_with_match(

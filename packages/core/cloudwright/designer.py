@@ -52,7 +52,8 @@ _COMPARISON_REQUEST = re.compile(
     r"(?:^|[.!?]\s+)\s*(?:then\s+)?(?:please\s+)?"
     r"(?:(?:help (?:me|us)|(?:can|could|should|would) (?:you|we)|how (?:can|could|do|should) (?:i|we|you)|"
     r"(?:i|we) (?:want|need|would like)(?: to)?|(?:give|show) (?:me|us))\s+)?"
-    r"(?:compar(?:e|ing)|(?:calculate|estimate) the tco|(?:an?\s+)?cost comparison|tco)\b"
+    r"(?:compar(?:e|ing)|(?:an?\s+)?cost comparison|"
+    r"(?:(?:calculate|estimate|what is|what would(?: be)?|what's) the )?(?:tco|total cost of ownership))\b"
 )
 _IMPORT_REQUEST = re.compile(
     r"^\s*(?:(?:please|help me|can you|could you|i want to|we need to)\s+)?import(?:ing)?\b"
@@ -218,6 +219,9 @@ class Architect:
             repaired = self._repair_once(spec, description, constraints, report)
             iters += 1
             if repaired is None:
+                break
+            repaired_ids = {component.id for component in repaired.components}
+            if any(component.id not in repaired_ids for component in spec.components):
                 break
             try:
                 repaired = assess_design(repaired, options)

@@ -122,12 +122,33 @@ class TestCostAPI:
         assert len(data["estimate"]["breakdown"]) == 2
 
     def test_cost_with_comparison(self, client, sample_spec):
-        resp = client.post("/api/cost", json={"spec": sample_spec, "compare_providers": ["gcp"]})
+        resp = client.post("/api/cost", json={"spec": sample_spec, "compare_providers": ["GCP"]})
         assert resp.status_code == 200
         data = resp.json()
         assert "estimate" in data
         assert "alternatives" in data
-        assert len(data["alternatives"]) >= 1
+        assert data["alternatives"][0]["provider"] == "gcp"
+
+    def test_cost_rejects_an_unsupported_comparison_provider(self, client, sample_spec):
+        response = client.post("/api/cost", json={"spec": sample_spec, "compare_providers": ["other"]})
+        assert response.status_code == 422
+
+    def test_cost_returns_a_structured_error_for_an_overflowing_quote(self, client, sample_spec):
+        sample_spec["components"][0]["config"]["count"] = 1e308
+        for _ in range(2):
+            response = client.post("/api/cost", json={"spec": sample_spec})
+            assert response.status_code == 422
+            assert "supported estimate range" in response.json()["detail"]
+
+    def test_cost_cache_uses_the_pricing_location_from_metadata(self, client, sample_spec):
+        sample_spec.update(provider="gcp", region="us-central1", components=[], connections=[])
+        sample_spec["metadata"] = {"gcp_region": "europe-west1"}
+        first = client.post("/api/cost", json={"spec": sample_spec})
+        sample_spec["metadata"] = {"gcp_region": "europe-west2"}
+        second = client.post("/api/cost", json={"spec": sample_spec})
+        assert first.status_code == second.status_code == 200
+        assert first.json()["estimate"]["region"] == "europe-west1"
+        assert second.json()["estimate"]["region"] == "europe-west2"
 
     def test_cost_serverless(self, client, serverless_spec):
         resp = client.post("/api/cost", json={"spec": serverless_spec})

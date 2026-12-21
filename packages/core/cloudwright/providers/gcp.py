@@ -162,6 +162,19 @@ def cloud_sql_tier(config: dict) -> str:
     return config.get("tier", config.get("instance_class", "db-f1-micro"))
 
 
+def cloud_sql_storage_gb(config: dict) -> int:
+    """Resolve Cloud SQL sizing, including an explicit compute-only quote."""
+    value = config.get("storage_gb", 20)
+    if (
+        not isinstance(value, (int, float))
+        or isinstance(value, bool)
+        or (value != 0 and value < 10)
+        or (isinstance(value, float) and not value.is_integer())
+    ):
+        raise ValueError("Cloud SQL storage must be zero or a whole number of at least 10 GB.")
+    return int(value)
+
+
 def cloud_sql_availability(config: dict) -> str | None:
     """Resolve an explicit availability mode before the legacy HA flag."""
     availability = config.get("availability_type")

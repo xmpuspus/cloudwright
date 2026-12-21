@@ -68,7 +68,7 @@ def test_vm_scaling_preserves_primary_names_and_reserves_new_replica_names(provi
     existing_instances = [
         statement.value.args[0].value
         for statement in program.body
-        if isinstance(statement, ast.Assign)
+        if isinstance(statement, (ast.Assign, ast.Expr))
         and isinstance(statement.value, ast.Call)
         and isinstance(statement.value.func, ast.Attribute)
         and statement.value.func.attr == instance.func.attr
@@ -135,13 +135,14 @@ def test_gcp_long_vm_replica_names_are_bounded_and_unique_across_exporters():
     assert renamed[2:] == replicas[2:]
 
 
-def test_scaled_aws_component_named_aws_keeps_the_python_sdk():
+@pytest.mark.parametrize("component_id", ["aws", "amazon_linux_ami"])
+def test_scaled_aws_components_do_not_rebind_shared_lookups(component_id):
     spec = ArchSpec(
         name="AWS Python names",
         provider="aws",
         region="us-east-1",
         components=[
-            Component(id="aws", provider="aws", service="ec2", label="First VM", config={"count": 2}),
+            Component(id=component_id, provider="aws", service="ec2", label="First VM", config={"count": 2}),
             Component(id="after", provider="aws", service="ec2", label="Later VM"),
         ],
     )
@@ -161,8 +162,8 @@ def test_scaled_aws_component_named_aws_keeps_the_python_sdk():
     resources = ast.Module(body=program.body[loop_index - 1 : loop_index + 2], type_ignores=[])
     scope = {"aws": SimpleNamespace(ec2=ec2), "amazon_linux_ami": SimpleNamespace(value="mock-ami")}
     exec(compile(resources, "<aws resource declarations>", "exec"), scope)
-    assert constructed == ["aws", "aws-replica-2", "after"]
-    assert "const _cloudwright_aws = new aws.ec2.Instance(" in export_spec(spec, "pulumi-ts")
+    assert constructed == [component_id, f"{component_id}-replica-2", "after"]
+    assert "new aws.ec2.Instance(" in export_spec(spec, "pulumi-ts")
 
 
 def test_pulumi_python_in_supported_formats():

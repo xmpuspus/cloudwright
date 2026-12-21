@@ -100,6 +100,28 @@ def test_validated_archive_is_rendered_locally_and_never_repeats_candidate_free_
         publisher.render(checked, REPO, RUN, tuple(reversed(PAIR)))
 
 
+def test_trusted_comment_keeps_the_complete_parallel_pci_dss_occurrence_code():
+    code = f"PCI-DSS:encryption_in_transit:parallel:{'a' * 64}"
+    review = {
+        **REPORT["review"],
+        "introduced_blockers": 1,
+        "findings": [{"code": code, "severity": "critical", "disposition": "introduced"}],
+        "decision": "violated",
+    }
+    checked = publisher.unpack_review(*archive(json.dumps({**REPORT, "review": review})))
+
+    assert len(code) == 103
+    assert f"`{code}`, critical, introduced" in publisher.render(checked, REPO, RUN, PAIR)
+
+
+@pytest.mark.parametrize("code", ["A" * 107, "PCI-DSS: encr\tyption"])
+def test_trusted_comment_rejects_invalid_finding_codes(code):
+    review = {**REPORT["review"], "findings": [{"code": code, "severity": "high", "disposition": "existing"}]}
+
+    with pytest.raises(publisher.PublishError, match="Unexpected published finding code"):
+        publisher.render({**REPORT, "review": review}, REPO, RUN, PAIR)
+
+
 def test_trusted_comment_reports_pricing_coverage_from_the_redacted_archive():
     review = REPORT["review"]
     result = {

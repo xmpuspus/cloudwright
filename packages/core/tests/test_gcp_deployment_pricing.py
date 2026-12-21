@@ -14,6 +14,36 @@ from cloudwright.spec import ArchSpec, Component, Constraints
 from cloudwright.validator import Validator
 
 
+@pytest.mark.parametrize("storage_gb", [0, 20, 1000])
+def test_cloud_sql_prices_and_exports_initial_disk_storage(storage_gb):
+    config = {"tier": "db-f1-micro", "storage_gb": storage_gb}
+    spec = ArchSpec(
+        name="Cloud SQL storage",
+        provider="gcp",
+        region="us-central1",
+        components=[Component(id="db", provider="gcp", service="cloud_sql", label="Database", config=config)],
+    )
+    engine = CostEngine()
+    quote = engine.estimate(spec, require_known=True)
+    spec.components[0].config = {**config, "storage_gb": 0}
+    compute_only = engine.estimate(spec, require_known=True)
+    assert quote.monthly_total - compute_only.monthly_total == pytest.approx(storage_gb * 0.17)
+    spec.components[0].config = config
+    terraform = render(spec)
+    python = render_pulumi_python(spec)
+    typescript = render_pulumi_ts(spec)
+    if storage_gb:
+        assert f"disk_size = {storage_gb}" in terraform
+        assert "ignore_changes = [settings[0].disk_size]" in terraform
+        assert f"disk_size={storage_gb}" in python
+        assert 'ignore_changes=["settings.diskSize"]' in python
+        assert f"diskSize: {storage_gb}" in typescript
+        assert 'ignoreChanges: ["settings.diskSize"]' in typescript
+    else:
+        assert "disk_size" not in terraform + python
+        assert "diskSize" not in typescript
+
+
 def test_export_treats_instance_sku_as_a_literal_string():
     spec = ArchSpec(
         name="Quoted input",

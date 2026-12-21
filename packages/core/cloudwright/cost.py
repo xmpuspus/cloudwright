@@ -11,6 +11,7 @@ from cloudwright.catalog import _PRICING_MULTIPLIERS, REGION_MAP, Catalog
 from cloudwright.catalog.formula import PRICING_FORMULAS, default_managed_price, has_managed_fallback
 from cloudwright.deployment_regions import gcp_deployment_region, gcp_provider_region
 from cloudwright.providers import get_equivalent
+from cloudwright.providers.azure import virtual_machine_size
 from cloudwright.providers.gcp import compute_machine_type
 from cloudwright.registry import ServiceRegistry, get_registry
 from cloudwright.spec import Alternative, ArchSpec, Component, ComponentCost, CostEstimate
@@ -37,6 +38,9 @@ _GCP_COMPARISON_LOCATION_FIELDS = {
     "bigquery": "location",
 }
 _COMPONENT_LOCATION_KEYS = {"region", "zone", "location", "availability_zone"}
+_VM_SERVICES = {"aws": "ec2", "gcp": "compute_engine", "azure": "virtual_machines"}
+_VM_TARGET_KEYS = {"aws": "instance_type", "gcp": "machine_type", "azure": "vm_size"}
+_VM_SKU_KEYS = {"instance_type", "machine_type", "vm_size", "size"}
 
 _CONTAINER_ORCHESTRATION = {"eks", "gke", "aks", "ecs", "databricks_cluster"}
 
@@ -566,7 +570,11 @@ class CostEngine:
                 service = equivalent or comp.service
                 config = {key: value for key, value in comp.config.items() if key not in _COMPONENT_LOCATION_KEYS}
                 if equivalent:
-                    config = self._map_instance_config(config, source_provider, target_provider)
+                    vm = (
+                        _VM_SERVICES.get(source_provider) == comp.service
+                        and _VM_SERVICES.get(target_provider) == service
+                    )
+                    config = self._map_instance_config(config, source_provider, target_provider, vm=vm)
                     if equivalent != comp.service:
                         differences.append(f"{equivalent} instead of {comp.service}")
                 else:
@@ -613,15 +621,23 @@ class CostEngine:
 
         return alternatives
 
-    def _map_instance_config(self, config: dict, from_provider: str, to_provider: str) -> dict:
+    def _map_instance_config(self, config: dict, from_provider: str, to_provider: str, *, vm: bool = False) -> dict:
         """Map instance type names across clouds using catalog equivalences."""
         instance_key = None
         instance_name = None
-        for key in ("instance_type", "machine_type", "vm_size", "instance_class", "node_type"):
-            if key in config:
-                instance_key = key
-                instance_name = config[key]
-                break
+        if vm:
+            if from_provider == "gcp":
+                instance_name = compute_machine_type(config)
+            elif from_provider == "azure":
+                instance_name = virtual_machine_size(config)
+            else:
+                instance_name = config.get("instance_type", "t3.medium")
+        else:
+            for key in ("instance_type", "machine_type", "vm_size", "instance_class", "node_type"):
+                if key in config:
+                    instance_key = key
+                    instance_name = config[key]
+                    break
 
         if not instance_name:
             return config
@@ -638,6 +654,9 @@ class CostEngine:
                 ).fetchone()
                 if row:
                     equiv_name = row["equiv_id"].split(":", 1)[1] if ":" in row["equiv_id"] else row["equiv_id"]
+                    if vm:
+                        new_config = {key: value for key, value in config.items() if key not in _VM_SKU_KEYS}
+                        return {**new_config, _VM_TARGET_KEYS[to_provider]: equiv_name}
                     target_key = instance_key
                     if to_provider == "gcp":
                         target_key = "machine_type" if instance_key == "instance_type" else instance_key
@@ -712,8 +731,11 @@ class CostEngine:
 
         if base is None and require_known:
             has_named_sku = (
-                comp.service in {"ec2", "compute_engine", "virtual_machines"}
-                and any(config.get(key) for key in ("instance_type", "machine_type", "vm_size"))
+                (provider == "azure" and comp.service == "virtual_machines" and virtual_machine_size(config))
+                or (
+                    comp.service in {"ec2", "compute_engine", "virtual_machines"}
+                    and any(config.get(key) for key in ("instance_type", "machine_type", "vm_size"))
+                )
             ) or (
                 comp.service in {"rds", "aurora", "cloud_sql", "azure_sql", "elasticache", "memorystore", "azure_cache"}
                 and any(config.get(key) for key in ("instance_class", "node_type", "tier"))
@@ -812,6 +834,10 @@ class CostEngine:
             machine_type = compute_machine_type(config)
             if isinstance(machine_type, str):
                 parts.append(machine_type)
+        elif comp.provider == "azure" and comp.service == "virtual_machines":
+            vm_size = virtual_machine_size(config)
+            if isinstance(vm_size, str):
+                parts.append(vm_size)
         elif "instance_type" in config:
             parts.append(config["instance_type"])
         elif "instance_class" in config:

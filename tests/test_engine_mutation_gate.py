@@ -32,6 +32,8 @@ TESTS = {
         "test_exporter_pulumi_dispatch",
         "test_hcl_escape",
         "test_gcp_deployment_pricing",
+        "test_cost_honesty::test_vm_comparison_prices_the_sku_exported_by_the_target",
+        "test_cost_honesty::test_azure_vm_pricing_and_export_share_the_legacy_size_selectors",
     ),
     "core-policy": (
         "test_change_review",

@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cloudwright.exporter.pulumi.common import _dns_name, _safe_comment, _ts_string, _var_name
+from cloudwright.providers.azure import virtual_machine_size
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -34,7 +35,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
     lines: list[str] = []
 
     if svc == "virtual_machines":
-        size = cfg.get("size", "Standard_B2s")
+        size = virtual_machine_size(cfg)
         lines += [
             f"const {var}Nic = new azure.network.NetworkInterface({_ts_string(c.id + '-nic')}, {{",
             "  resourceGroupName: resourceGroup.name,",

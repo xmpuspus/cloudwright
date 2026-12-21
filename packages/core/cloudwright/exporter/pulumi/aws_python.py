@@ -16,6 +16,7 @@ from cloudwright.exporter.pulumi.common import (
     python_replica_name,
     python_replicas,
 )
+from cloudwright.exporter.replicas import ReplicaNames
 from cloudwright.providers import vm_count
 from cloudwright.providers.aws import ec2_instance_type
 
@@ -43,7 +44,7 @@ SUPPORTED: set[str] = {
 }
 
 
-def render_resource(c: "Component", spec: "ArchSpec") -> str:
+def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | None = None) -> str:
     svc = c.service
     cfg = c.config
     var = _var_name(c.id)
@@ -66,10 +67,11 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
     elif svc == "ec2":
         instance_type = ec2_instance_type(cfg)
         count = vm_count(cfg)
+        replicas = replicas or ReplicaNames(spec)
         index = f"{var}_replica"
         lines += [
             f"{var} = aws.ec2.Instance(",
-            f"    {python_replica_name(c.id, count, index, spec)},",
+            f"    {python_replica_name(c.id, count, index, replicas)},",
             f"    instance_type={_py_string(instance_type)},",
             "    ami=amazon_linux_ami.value,",
             "    metadata_options=aws.ec2.InstanceMetadataOptionsArgs(",
@@ -344,7 +346,6 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
 def render_aws_preamble() -> list[str]:
     return [
-        "import pulumi",
         "import pulumi_aws as aws",
         "",
         "config = pulumi.Config()",

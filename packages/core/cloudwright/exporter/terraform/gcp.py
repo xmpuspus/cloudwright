@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from cloudwright.deployment_regions import gcp_resource_location
 from cloudwright.exporter.comments import line_comment
+from cloudwright.exporter.replicas import ReplicaNames
 from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote, replica_name
 from cloudwright.providers import vm_count
 from cloudwright.providers.gcp import (
@@ -43,7 +44,7 @@ def _label_value(label: str) -> str:
     return label.lower().replace(" ", "-")
 
 
-def render_resource(c: "Component", spec: "ArchSpec") -> str:
+def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | None = None) -> str:
     svc = c.service
     cfg = c.config
     lines: list[str] = []
@@ -52,10 +53,11 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
     if svc == "compute_engine":
         machine_type = compute_machine_type(cfg)
         count = vm_count(cfg)
+        replicas = replicas or ReplicaNames(spec)
         lines += [
             f'resource "google_compute_instance" "{c.id}" {{',
             *([f"  count        = {count}"] if count != 1 else []),
-            f"  name         = {replica_name(safe_id, count, spec)}",
+            f"  name         = {replica_name(safe_id, count, replicas)}",
             f"  machine_type = {_hcl_quote(machine_type)}",
             f"  zone         = {_hcl_quote(gcp_resource_location(c, spec))}",
             "  boot_disk {",

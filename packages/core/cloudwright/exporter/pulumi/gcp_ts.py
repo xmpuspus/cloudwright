@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from cloudwright.deployment_regions import gcp_provider_region, gcp_resource_location
 from cloudwright.exporter.pulumi.common import (
     _dns_name,
     _safe_comment,
@@ -12,6 +13,7 @@ from cloudwright.exporter.pulumi.common import (
     ts_replica_name,
     ts_replicas,
 )
+from cloudwright.exporter.replicas import ReplicaNames
 from cloudwright.providers import vm_count
 from cloudwright.providers.gcp import (
     cloud_sql_availability,
@@ -35,7 +37,7 @@ SUPPORTED: set[str] = {
 }
 
 
-def render_resource(c: "Component", spec: "ArchSpec") -> str:
+def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | None = None) -> str:
     svc = c.service
     cfg = c.config
     var = _var_name(c.id)
@@ -45,12 +47,13 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
     if svc == "compute_engine":
         machine_type = compute_machine_type(cfg)
-        zone = cfg.get("zone", "us-central1-a")
+        zone = gcp_resource_location(c, spec)
         count = vm_count(cfg)
+        replicas = replicas or ReplicaNames(spec)
         index = f"{var}_replica"
         lines += [
-            f"const {var} = new gcp.compute.Instance({ts_replica_name(c.id, count, index, spec)}, {{",
-            f"  name: {ts_replica_name(name, count, index, spec)},",
+            f"const {var} = new gcp.compute.Instance({ts_replica_name(c.id, count, index, replicas)}, {{",
+            f"  name: {ts_replica_name(name, count, index, replicas)},",
             f"  machineType: {_ts_string(machine_type)},",
             f"  zone: {_ts_string(zone)},",
             "  bootDisk: {",
@@ -89,6 +92,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             f"const {var} = new gcp.sql.DatabaseInstance({_ts_string(c.id)}, {{",
             f"  name: {_ts_string(name)},",
             f"  databaseVersion: {_ts_string(db_version)},",
+            f"  region: {_ts_string(gcp_resource_location(c, spec))},",
             "  settings: {",
             *settings,
             "  },",
@@ -97,7 +101,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     elif svc == "cloud_storage":
-        location = cfg.get("location", "US")
+        location = gcp_resource_location(c, spec)
         lines += [
             f"const {var} = new gcp.storage.Bucket({_ts_string(c.id)}, {{",
             f"  name: {_ts_string(name)},",
@@ -112,7 +116,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     elif svc == "gke":
-        location = cfg.get("location", "us-central1")
+        location = gcp_resource_location(c, spec)
         machine_type = cfg.get("machine_type", "e2-medium")
         node_count = int(cfg.get("initial_node_count", 1))
         lines += [
@@ -127,7 +131,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     elif svc == "cloud_run":
-        location = cfg.get("location", "us-central1")
+        location = gcp_resource_location(c, spec)
         image = cfg.get("image", "gcr.io/cloudrun/hello")
         lines += [
             f"const {var} = new gcp.cloudrunv2.Service({_ts_string(c.id)}, {{",
@@ -152,7 +156,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     elif svc == "bigquery":
-        location = cfg.get("location", "US")
+        location = gcp_resource_location(c, spec)
         lines += [
             f"const {var} = new gcp.bigquery.Dataset({_ts_string(c.id)}, {{",
             f"  datasetId: {_ts_string(c.id)},",
@@ -174,7 +178,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
 def render_gcp_preamble(spec: "ArchSpec") -> list[str]:
     project = (spec.metadata or {}).get("gcp_project", "my-gcp-project")
-    region = (spec.metadata or {}).get("gcp_region", spec.region)
+    region = gcp_provider_region(spec)
     return [
         'import * as gcp from "@pulumi/gcp";',
         "",

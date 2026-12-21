@@ -88,6 +88,9 @@ def test_shipped_aws_template_runs_offline_and_reports_its_own_budget_overrun():
     [
         (f"Compare this {TEMPLATE_DESCRIPTION} against GCP", COMPARISON_SYSTEM),
         (f"Please compare this {TEMPLATE_DESCRIPTION} to a second design", COMPARISON_SYSTEM),
+        ("How can we compare RDS and Aurora?", COMPARISON_SYSTEM),
+        ("How should I compare Cloud Run and App Engine?", COMPARISON_SYSTEM),
+        ("How do you compare ECS and Fargate?", COMPARISON_SYSTEM),
         (f"Estimate the TCO of this {TEMPLATE_DESCRIPTION}", COMPARISON_SYSTEM),
         (f"I need a cost comparison for this {TEMPLATE_DESCRIPTION}", COMPARISON_SYSTEM),
         (f"Migrate this {TEMPLATE_DESCRIPTION} to GCP", MIGRATION_SYSTEM),
@@ -100,6 +103,8 @@ def test_shipped_aws_template_runs_offline_and_reports_its_own_budget_overrun():
         ("Migrate our existing infrastructure to GCP", MIGRATION_SYSTEM),
         ("We are migrating the payment service", MIGRATION_SYSTEM),
         ("Plan a migration from our current setup to Azure", MIGRATION_SYSTEM),
+        ("Can you help me plan a migration from AWS to Azure?", MIGRATION_SYSTEM),
+        ("Please explain how to migrate our legacy workloads from Azure to GCP", MIGRATION_SYSTEM),
         ("I need to compare an RDS instance versus Aurora", COMPARISON_SYSTEM),
         ("I need to import our VPC definition", IMPORT_SYSTEM),
         ("How do I import an existing AWS VPC definition?", IMPORT_SYSTEM),
@@ -123,9 +128,18 @@ def test_a_word_that_contains_import_does_not_override_design_intent():
     assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
 
 
-def test_migration_as_a_product_feature_keeps_the_offline_template():
+@pytest.mark.parametrize(
+    "product_feature",
+    [
+        "migrate saved layouts between accounts",
+        "migrate their saved layouts from Azure",
+        "start a migration of saved layouts from Azure",
+        "move to Azure billing settings",
+    ],
+)
+def test_migration_as_a_product_feature_keeps_the_offline_template(product_feature):
     llm = ModelDouble()
-    request = f"{TEMPLATE_DESCRIPTION} where customers migrate saved layouts between accounts"
+    request = f"{TEMPLATE_DESCRIPTION} where customers {product_feature}"
     spec = Architect(llm=llm, repair=False).design(request)
     assert llm.calls == []
     assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"

@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useCallback, useEffect, useRef } from "react";
+import React, { useMemo, useState, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import {
   ReactFlow,
   Background,
@@ -431,7 +431,7 @@ function buildNodes(
       const colors = getBoundaryColors(b.id, b.kind);
       const isVpc = b.kind === "vpc";
       nodes.push({
-        id: `boundary-${b.id}`,
+        id: `boundary:${b.id}`,
         type: "boundaryGroup",
         position: { x: rect.x, y: rect.y },
         data: {
@@ -595,6 +595,7 @@ function ArchitectureDiagram({
   revision,
   isRevisionCurrent,
   onSpecChange,
+  onLayoutChange,
   reviewMode = false,
   reviewComponent,
   reviewEdge,
@@ -604,6 +605,7 @@ function ArchitectureDiagram({
   revision: number;
   isRevisionCurrent: (revision: number) => boolean;
   onSpecChange: (spec: ArchSpec) => void | Promise<void>;
+  onLayoutChange?: (spec: ArchSpec) => void | Promise<void>;
   reviewMode?: boolean;
   reviewComponent?: string;
   reviewEdge?: string;
@@ -613,12 +615,18 @@ function ArchitectureDiagram({
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
   const [standardsReport, setStandardsReport] = useState<{ revision: number; check: StandardsCheck } | null>(null);
   const standardsRequest = useRef<{ revision: number; controller: AbortController } | null>(null);
+  const moduleRequestRevision = useRef<number | null>(null);
+  const latestSpec = useRef(spec);
   const [deleteRequest, setDeleteRequest] = useState<(
     { kind: "component"; id: string; label: string } | { kind: "edges"; ids: string[] }
   ) & { revision: number } | null>(null);
   const pendingDelete = deleteRequest?.revision === revision ? deleteRequest : null;
   const { notify } = useToast();
   const reviewEdgeBack = useRef<HTMLButtonElement>(null);
+
+  useLayoutEffect(() => {
+    latestSpec.current = spec;
+  }, [spec]);
 
   useEffect(() => () => {
     const request = standardsRequest.current;
@@ -666,10 +674,12 @@ function ArchitectureDiagram({
         body: JSON.stringify({ spec, format }),
       });
       if (!res.ok) {
-        notify(await parseApiError(res));
+        const error = await parseApiError(res);
+        if (isRevisionCurrent(revision)) notify(error);
         return;
       }
       const blob = await res.blob();
+      if (!isRevisionCurrent(revision)) return;
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -677,9 +687,11 @@ function ArchitectureDiagram({
       a.click();
       URL.revokeObjectURL(url);
     } catch {
-      notify(`The ${format.toUpperCase()} export failed. Check that the server is still running.`);
+      if (isRevisionCurrent(revision)) {
+        notify(`The ${format.toUpperCase()} export failed. Check that the server is still running.`);
+      }
     }
-  }, [notify, spec]);
+  }, [isRevisionCurrent, notify, revision, spec]);
 
   const costMap = useMemo<Record<string, number>>(() => {
     const m: Record<string, number> = {};
@@ -723,7 +735,7 @@ function ArchitectureDiagram({
   }, [spec, showBoundaries, costMap, reviewComponent, reviewEdge, setNodes, setEdges]);
 
   const onNodeClick = useCallback((_event: React.MouseEvent, node: Node) => {
-    if (!node.id.startsWith("boundary-")) {
+    if (node.type === "cloudService") {
       setSelectedNode(node.id);
     }
   }, []);
@@ -731,14 +743,14 @@ function ArchitectureDiagram({
   // Every node now carries an absolute position, so there is no parent origin to
   // add back on. Boundaries are not draggable; the guard stays as a backstop.
   const handleNodeDragStop = useCallback((_event: React.MouseEvent, node: Node) => {
-    if (node.id.startsWith("boundary-")) return;
+    if (node.type !== "cloudService" || !onLayoutChange) return;
     const metadata = cloneMetadata(spec.metadata);
     const canvas = metadata.canvas ?? {};
     const canvasNodes = { ...(canvas.nodes ?? {}) };
     canvasNodes[node.id] = { x: node.position.x, y: node.position.y };
     metadata.canvas = { ...canvas, nodes: canvasNodes };
-    applySpec({ ...spec, metadata });
-  }, [applySpec, spec]);
+    void onLayoutChange({ ...spec, metadata });
+  }, [onLayoutChange, spec]);
 
   const handleConnect = useCallback((connection: FlowConnection) => {
     if (!connection.source || !connection.target || connection.source === connection.target) return;
@@ -857,6 +869,12 @@ function ArchitectureDiagram({
   }, [applySpec, spec]);
 
   const handleAddModule = useCallback(async (moduleId: string) => {
+    if (!isRevisionCurrent(revision)) return;
+    if (moduleRequestRevision.current === revision) {
+      notify("A module is being added. Retry after the current addition finishes.");
+      return;
+    }
+    moduleRequestRevision.current = revision;
     try {
       const response = await fetch(`${API_BASE}/modules/${encodeURIComponent(moduleId)}`);
       if (!response.ok) {
@@ -867,8 +885,9 @@ function ArchitectureDiagram({
       const data = (await response.json()) as { module: ModuleDetail };
       if (!isRevisionCurrent(revision)) return;
       const module = data.module;
-      const usedComponents = new Set(spec.components.map((component) => component.id));
-      const metadata = cloneMetadata(spec.metadata);
+      const currentSpec = latestSpec.current;
+      const usedComponents = new Set(currentSpec.components.map((component) => component.id));
+      const metadata = cloneMetadata(currentSpec.metadata);
       const modules = metadata.modules ?? {};
       const instances = { ...(modules.instances ?? {}) };
       const usedInstances = new Set(Object.keys(instances));
@@ -916,16 +935,18 @@ function ArchitectureDiagram({
       metadata.modules = { ...modules, instances };
 
       applySpec({
-        ...spec,
-        components: [...spec.components, ...addedComponents],
-        connections: [...spec.connections, ...addedConnections],
+        ...currentSpec,
+        components: [...currentSpec.components, ...addedComponents],
+        connections: [...currentSpec.connections, ...addedConnections],
         metadata,
       });
       setSelectedNode(addedComponents[0]?.id ?? null);
     } catch {
       if (isRevisionCurrent(revision)) notify("That module could not be added. Check that the server is still running.");
+    } finally {
+      if (moduleRequestRevision.current === revision) moduleRequestRevision.current = null;
     }
-  }, [applySpec, isRevisionCurrent, notify, revision, spec]);
+  }, [applySpec, isRevisionCurrent, notify, revision]);
 
   const handleCheckStandards = useCallback(async () => {
     standardsRequest.current?.controller.abort();

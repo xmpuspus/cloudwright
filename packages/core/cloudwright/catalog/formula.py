@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from cloudwright.providers.gcp import gke_node_count
+
 log = logging.getLogger(__name__)
 
 
@@ -295,12 +297,12 @@ def default_managed_price(service: str, config: dict) -> float:
             count = int(count)
         except ValueError:
             count = 1
-    if count > 1:
+    if service != "gke" and count > 1:
         base = base * count
     storage_gb = config.get("storage_gb", 0)
     if storage_gb > 0:
         base += storage_gb * 0.10
-    node_count = config.get("node_count", config.get("num_nodes", 0))
-    if node_count > 1:
+    node_count = gke_node_count(config) if service == "gke" else config.get("node_count", config.get("num_nodes", 0))
+    if service == "gke" or node_count > 1:
         base = base * node_count
     return round(base, 2)

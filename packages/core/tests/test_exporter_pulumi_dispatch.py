@@ -16,6 +16,8 @@ from types import SimpleNamespace
 import pytest
 import yaml
 from cloudwright.exporter import FORMATS, export_spec
+from cloudwright.exporter.pulumi import supports_all_components
+from cloudwright.registry import ServiceRegistry
 from cloudwright.spec import ArchSpec, Component
 
 
@@ -170,6 +172,28 @@ def test_pulumi_python_in_supported_formats():
     assert "pulumi-python" in FORMATS
 
 
+@pytest.mark.parametrize(
+    ("target", "typescript", "notice"),
+    [
+        ("pulumi-python", False, "# Unsupported "),
+        ("pulumi-ts", True, "// Unsupported "),
+    ],
+)
+def test_pulumi_preview_support_matches_the_exported_catalog(target, typescript, notice):
+    registry = ServiceRegistry()
+    for provider in registry.list_providers():
+        services = [definition.service_key for definition in registry.list_services(provider)]
+        for service in [*services, "legacy_storage"]:
+            spec = ArchSpec(
+                name="Service preview",
+                provider=provider,
+                region="us-east-1",
+                components=[Component(id="workload", label="Workload", service=service, provider=provider)],
+            )
+            emitted = not any(line.startswith(notice) for line in export_spec(spec, target).splitlines())
+            assert supports_all_components(spec, typescript=typescript) == emitted, (provider, service)
+
+
 def test_pulumi_ts_returns_ts_string():
     spec = _demo_spec()
     out = export_spec(spec, "pulumi-ts")
@@ -182,6 +206,43 @@ def test_pulumi_python_returns_python_string():
     out = export_spec(spec, "pulumi-python")
     assert "import pulumi_aws as aws" in out
     assert "aws.s3.Bucket(" in out
+
+
+@pytest.mark.parametrize(
+    ("target", "secret_call"),
+    [("pulumi-python", 'require_secret("dbPassword")'), ("pulumi-ts", 'requireSecret("dbPassword")')],
+)
+def test_aws_pulumi_only_requires_db_password_for_rds(target, secret_call):
+    spec = _demo_spec()
+    mixed_output = export_spec(spec, target)
+    assert "aws.rds.Instance(" in mixed_output
+    assert mixed_output.count(secret_call) == 1
+
+    spec.components = spec.components[:1]
+    bucket_output = export_spec(spec, target)
+    assert "aws.s3.Bucket(" in bucket_output
+    assert secret_call not in bucket_output
+
+
+@pytest.mark.parametrize(
+    ("target", "secret_call"),
+    [("pulumi-python", 'require_secret("dbPassword")'), ("pulumi-ts", 'requireSecret("dbPassword")')],
+)
+@pytest.mark.parametrize(
+    ("service", "uses_password"), [("blob_storage", False), ("virtual_machines", True), ("azure_sql", True)]
+)
+def test_azure_pulumi_needs_db_password_only_for_resources_that_use_it(target, secret_call, service, uses_password):
+    spec = ArchSpec(
+        name="Azure fixture",
+        provider="azure",
+        region="eastus",
+        components=[Component(id="fixture", provider="azure", service=service, label="Fixture")],
+    )
+
+    output = export_spec(spec, target)
+
+    assert output.count(secret_call) == int(uses_password)
+    assert "Unsupported Azure service" not in output
 
 
 def test_pulumi_ts_typescript_alias_works():
@@ -257,6 +318,8 @@ def test_pulumi_ts_multi_provider_renders_all_three(tmp_path: Path):
     assert "@pulumi/aws" in out
     assert "@pulumi/gcp" in out
     assert "@pulumi/azure-native" in out
+    assert out.count('import * as pulumi from "@pulumi/pulumi";') == 1
+    assert out.count("const dbUsername =") == 1
 
 
 def test_pulumi_python_multi_provider_renders_all_three(tmp_path: Path):
@@ -274,51 +337,142 @@ def test_pulumi_python_multi_provider_renders_all_three(tmp_path: Path):
     assert "pulumi_aws" in out
     assert "pulumi_gcp" in out
     assert "pulumi_azure_native" in out
+    assert out.splitlines().count("import pulumi") == 1
+    ast.parse(out)
 
 
-@pytest.mark.parametrize("target", ["pulumi-python", "pulumi-ts", "terraform"])
-def test_unsupported_provider_is_written_as_one_comment(target):
+@pytest.mark.parametrize(("target", "prefix"), [("pulumi-python", "#"), ("pulumi-ts", "//")])
+@pytest.mark.parametrize(
+    ("provider", "notice"),
+    [
+        ("aws", "Unsupported AWS service"),
+        ("azure", "Unsupported Azure service"),
+        ("gcp", "Unsupported GCP service"),
+        ("internal", "Unsupported provider"),
+    ],
+)
+def test_unsupported_pulumi_resource_uses_a_fixed_notice(target, prefix, provider, notice):
     spec = _demo_spec()
-    spec.components = [
-        Component(id="resource", service="bucket", provider="example\r\n(\u2028)", label="Demonstration")
-    ]
-    source = export_spec(spec, target)
-    matching = [line for line in source.splitlines() if "Unsupported provider" in line]
-    assert len(matching) == 1
-    assert "example ( )" in matching[0]
-    assert "component: resource" in matching[0]
+    spec.components.append(
+        Component(
+            id="archive",
+            service="legacy_storage",
+            provider=provider,
+            label="Archive label\nRetention details",
+        )
+    )
+
+    output = export_spec(spec, target)
+
+    assert [line for line in output.splitlines() if "Unsupported" in line] == [f"{prefix} {notice}"]
+    assert all(value not in output for value in ("legacy_storage", "Archive label", "Retention details"))
+    assert "aws.s3.Bucket(" in output
     if target == "pulumi-python":
-        ast.parse(source)
+        ast.parse(output)
 
 
 @pytest.mark.parametrize(
-    ("target", "provider"),
+    ("target", "vpc_lookup", "subnet_lookup", "subnet_reference", "ami_lookup", "ami_reference"),
     [
-        (target, provider)
-        for target in ("pulumi-python", "pulumi-ts", "terraform")
-        for provider in ("aws", "gcp", "azure")
-    ]
-    + [("terraform", "databricks")],
+        (
+            "pulumi-python",
+            "get_vpc_output",
+            "get_subnets_output",
+            "default_subnets.ids",
+            "get_parameter_output",
+            "amazon_linux_ami.value",
+        ),
+        (
+            "pulumi-ts",
+            "getVpcOutput",
+            "getSubnetsOutput",
+            "defaultSubnets.ids",
+            "getParameterOutput",
+            "amazonLinuxAmi.value",
+        ),
+    ],
 )
-def test_unsupported_service_and_label_are_comment_text(target, provider):
+@pytest.mark.parametrize(
+    ("service", "config", "needs_subnets", "needs_ami"),
+    [
+        ("s3", {}, False, False),
+        ("ec2", {}, False, True),
+        ("ec2", {"count": 0}, False, False),
+        ("ec2", {"count": 3}, False, True),
+        ("alb", {}, True, False),
+        ("nlb", {}, True, False),
+        ("eks", {}, True, False),
+        ("ecs", {}, True, False),
+        ("ecs", {"launch_type": "EC2"}, False, False),
+    ],
+)
+def test_aws_pulumi_only_emits_lookups_used_by_resources(
+    target,
+    vpc_lookup,
+    subnet_lookup,
+    subnet_reference,
+    ami_lookup,
+    ami_reference,
+    service,
+    config,
+    needs_subnets,
+    needs_ami,
+):
+    spec = _demo_spec()
+    spec.components = [Component(id="fixture", service=service, provider="aws", label="Fixture", config=config)]
+
+    output = export_spec(spec, target)
+
+    assert (vpc_lookup in output) == needs_subnets
+    assert (subnet_lookup in output) == needs_subnets
+    assert (subnet_reference in output) == needs_subnets
+    if needs_subnets:
+        assert output.index(subnet_lookup) < output.index(subnet_reference)
+    assert (ami_lookup in output) == needs_ami
+    assert (ami_reference in output) == needs_ami
+    if target == "pulumi-python":
+        ast.parse(output)
+
+
+def test_unsupported_terraform_provider_uses_a_fixed_notice():
+    spec = _demo_spec()
+    spec.components = [
+        Component(id="resource", service="bucket", provider="legacy-archive\r\n(\u2028)", label="Demonstration")
+    ]
+    source = export_spec(spec, "terraform")
+    matching = [line for line in source.splitlines() if "Unsupported provider" in line]
+    assert matching == ["# Unsupported provider"]
+    assert "legacy-archive" not in source
+    assert "component: resource" not in source
+
+
+@pytest.mark.parametrize(
+    ("provider", "display"),
+    [("aws", "AWS"), ("gcp", "GCP"), ("azure", "Azure"), ("databricks", "Databricks")],
+)
+def test_unsupported_terraform_service_uses_a_fixed_notice(provider, display):
     spec = _demo_spec()
     spec.name = "Architecture\u2028(\u2029)"
     spec.components = [
         Component(id="resource", service="unsupported\n(\u2028)", provider=provider, label="Label\u2029(\n)")
     ]
-    source = export_spec(spec, target)
+    source = export_spec(spec, "terraform")
     lines = source.splitlines()
-    prefix = "//" if target == "pulumi-ts" else "#"
-    assert f"{prefix} Architecture: Architecture ( )" in lines
-    display = {"aws": "AWS", "gcp": "GCP", "azure": "Azure", "databricks": "Databricks"}[provider]
-    assert f"{prefix} Unsupported {display} service: unsupported ( )" in lines
-    assert f"{prefix} component: resource (Label ( ))" in lines
-    if target == "pulumi-python":
-        ast.parse(source)
+    assert "# Architecture: Architecture ( )" in lines
+    assert [line for line in lines if "Unsupported" in line] == [f"# Unsupported {display} service"]
+    assert all(value not in source for value in ("unsupported ( )", "Label ( )", "component: resource"))
 
 
 @pytest.mark.parametrize(("target", "runtime"), [("pulumi-python", "python"), ("pulumi-ts", "nodejs")])
-@pytest.mark.parametrize(("name", "slug"), [('Billing: "review"', "billing-review"), ("2026", "2026")])
+@pytest.mark.parametrize(
+    ("name", "slug"),
+    [
+        ('Billing: "review"', "billing-review"),
+        ("2026", "2026"),
+        ("legacy_stack", "legacy-stack"),
+        ("Storage: Primary\nRetention", "storage-primary-retention"),
+    ],
+)
 def test_pulumi_project_uses_a_project_slug_and_preserves_the_description(tmp_path, target, runtime, name, slug):
     spec = _demo_spec()
     spec.name = name

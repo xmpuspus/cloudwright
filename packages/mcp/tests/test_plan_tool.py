@@ -7,6 +7,13 @@ import pytest
 from cloudwright.spec import ArchSpec, Component
 
 
+@pytest.fixture(autouse=True)
+def _local_planner_settings(monkeypatch):
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    for setting in ("CLOUDWRIGHT_TF_BINARY", "CLOUDWRIGHT_TF_MIRROR", "CLOUDWRIGHT_TF_LOCK_FILE"):
+        monkeypatch.delenv(setting, raising=False)
+
+
 def _spec_dict() -> dict:
     spec = ArchSpec(
         name="PlanMcpTest",
@@ -32,7 +39,18 @@ class TestPlanInfrastructure:
         import cloudwright_mcp.tools.plan as mod
 
         spec = _spec_dict()
-        spec["metadata"] = {"modules": {"instances": {"fixture": {}}}}
+        spec["metadata"] = {
+            "modules": {
+                "instances": {
+                    "fixture": {
+                        "approved": True,
+                        "component_ids": ["db"],
+                        "expected_component_count": 1,
+                        "terraform": {"source": "./local-module"},
+                    }
+                }
+            }
+        }
         with mock.patch("cloudwright.planner._terraform_binary") as executable:
             result = register_tools(mod)["plan_infrastructure"](spec_json=spec, run_plan=run_plan)
 

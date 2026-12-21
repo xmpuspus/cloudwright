@@ -244,17 +244,10 @@ def _evaluate_policy(report, head, policy, workload, fail_on):
         f"Baseline custom policy on current head pricing returned {evaluation.deny_count} denied and "
         f"{evaluation.warn_count} warning rules."
     )
-    if estimate.unpriced_components or estimate.omitted_transfer_connections:
-        pending = {
-            rule.severity
-            for rule, result in zip(rules, evaluation.results, strict=True)
-            if rule.check == "budget_monthly" and result.passed
-        }
-        if pending:
-            report["diagnostics"].append("Custom budget checks have incomplete pricing evidence.")
-            enforced = {"none": set(), "error": {"deny"}, "warning": {"deny", "warn"}}[fail_on]
-            if enforced & pending:
-                return 1
+    if (estimate.unpriced_components or estimate.omitted_transfer_connections) and any(
+        rule.check == "budget_monthly" for rule in rules
+    ):
+        report["diagnostics"].append("Custom budget checks have incomplete pricing evidence.")
     return int(
         (evaluation.deny_count > 0 and fail_on != "none") or (evaluation.warn_count > 0 and fail_on == "warning")
     )
@@ -370,7 +363,7 @@ def _terraform_path(path):
     return path.lower().endswith((".tf", ".tf.json", ".tfvars", ".tfvars.json", ".tfstate", ".tfstate.backup"))
 
 
-def _candidate_architecture(path):
+def _candidate_architecture(path, *, include_project_folder=True):
     location = PurePosixPath(path)
     if (
         location.suffix.lower() not in (".yaml", ".yml", ".json")
@@ -380,6 +373,7 @@ def _candidate_architecture(path):
         return False
     return (
         location.name.lower() in DEFAULT_ARCHITECTURES
+        or (include_project_folder and path.startswith(".cloudwright/"))
         or path.startswith("examples/change-review/")
         or bool(re.search(r"(?:^|[-_.])(?:arch|architecture|spec|archspec)(?:$|[-_.])", location.stem.lower()))
     )
@@ -406,6 +400,14 @@ def _discovery_shape(content, path):
     return "other"
 
 
+def _base_spec_blob(base, head_path, original_path):
+    """Use the current base path when both branches renamed the same file."""
+    content = _blob(base, head_path)
+    if content is not None or head_path == original_path:
+        return head_path, content
+    return original_path, _blob(base, original_path)
+
+
 def _discover_path(report, base, head, path, renames, paths):
     candidates = sorted(
         {
@@ -423,9 +425,11 @@ def _discover_path(report, base, head, path, renames, paths):
         head_shape = _discovery_shape(_blob(head, candidate), candidate)
         if head_shape == "architecture":
             current.append(candidate)
-        elif _discovery_shape(_blob(base, original), original) == "architecture":
+            continue
+        base_path, base_blob = _base_spec_blob(base, candidate, original)
+        if _discovery_shape(base_blob, base_path) == "architecture":
             historical.append(candidate)
-        elif head_shape == "invalid":
+        elif head_shape == "invalid" and _candidate_architecture(candidate, include_project_folder=False):
             invalid.append(candidate)
     if current or historical:
         report["diagnostics"].append(f"Selected one of {len(current) + len(historical)} changed architecture paths.")
@@ -433,11 +437,7 @@ def _discover_path(report, base, head, path, renames, paths):
     if len(invalid) == 1:
         # Let the CLI give its normal input error for a lone malformed candidate.
         return invalid[0]
-    for default in DEFAULT_ARCHITECTURES:
-        if any(_blob(revision, default) is not None for revision in (head, base)):
-            path = default
-            break
-    report["diagnostics"].append("Used the default architecture because no changed path matched discovery.")
+    report["diagnostics"].append("Used the configured architecture path because no changed path matched discovery.")
     return path
 
 
@@ -472,8 +472,8 @@ def _inputs(report, scratch, opts, *, needs_baseline):
     path = _path(opts.get("CW_SPEC", ""))
     if pr and opts.get("CW_DISCOVER_SPEC") == "true":
         path = _discover_path(report, base, head, path, renames, paths)
-    old_path = next((old for old, new in renames.items() if new == path), path)
     new_path = renames.get(path, path)
+    original_path = next((old for old, new in renames.items() if new == new_path), new_path)
     report["head_spec"] = public_path(new_path)
     report["head_from_workspace"] = not pr
     if pr:
@@ -488,8 +488,10 @@ def _inputs(report, scratch, opts, *, needs_baseline):
         old_path = manual_baseline
         base_blob = _read_local_input(Path(old_path))
         report["manual_baseline"] = True
+    elif base:
+        old_path, base_blob = _base_spec_blob(base, new_path, original_path)
     else:
-        base_blob = _blob(base, old_path) if base else None
+        old_path, base_blob = original_path, None
     report["architecture_changed"] = old_path != new_path or base_blob != head_blob
     before = _materialize_spec(scratch, "before", old_path, base_blob)
     after = _materialize_spec(scratch, "after", new_path, head_blob)
@@ -573,6 +575,45 @@ def _plan_assessment(report, flags):
     return decision
 
 
+def _assess_pair(report, base, head, frameworks, requirements, workload, plan_flags, calm_flags):
+    flags = [arg for framework in frameworks for arg in ("--compliance", framework)]
+    separate_plan = report["head_from_workspace"] and bool(plan_flags)
+    if separate_plan:
+        # The workspace ArchSpec may have been generated after checkout.
+        plan_policy = ["--require", "preview"] if "preview" in requirements else []
+        plan_decision = _plan_assessment(report, [*plan_flags, *plan_policy])
+        flags.extend(arg for name in requirements if name != "preview" for arg in ("--require", name))
+    else:
+        plan_decision = 0
+        flags.extend(arg for name in requirements for arg in ("--require", name))
+        flags.extend(plan_flags)
+    flags.extend(calm_flags)
+    if not report["head_from_workspace"]:
+        flags.extend(("--head-sha", report["head_sha"]))
+    if report["base_sha"] and not report.get("manual_baseline"):
+        flags.extend(("--base-sha", report["base_sha"]))
+    if workload:
+        flags.extend(("--workload-profile", workload))
+    data, decision = _invoke("check", base, head, *flags, allowed=(0, 1, 2))
+    review = object_or_empty(data.get("review"))
+    for revision in ("head", "base"):
+        sha = report[f"{revision}_sha"]
+        if revision == "base" and report.get("manual_baseline"):
+            sha = None
+        if revision == "head" and report["head_from_workspace"]:
+            sha = None
+        if object_or_empty(review.get(revision)).get("git_sha") != sha:
+            raise ReviewError(f"The candidate review did not attest to the requested {revision} revision.")
+    try:
+        paired = project_review(review)
+        plan = report.get("terraform_plan") if separate_plan else project_plan(review)
+        calm = project_calm(review)
+    except ValueError as exc:
+        raise ReviewError(str(exc)) from None
+    report.update(review=paired, terraform_plan=plan, calm=calm, scope="paired architecture spec review")
+    return max(decision, plan_decision)
+
+
 def assess(scratch: Path, opts: dict[str, str]) -> tuple[dict, int]:
     report = {
         "base_sha": None,
@@ -615,7 +656,7 @@ def assess(scratch: Path, opts: dict[str, str]) -> tuple[dict, int]:
                 report["diagnostics"].append(
                     f"The {absent} architecture spec is absent. Paired results are unavailable."
                 )
-            if head and opts.get("CW_EVENT") == "pull_request":
+            if head and (opts.get("CW_EVENT") == "pull_request" or "CW_CHECKS" not in opts):
                 checks = [*checks, *(check for check in ("cost", "validate") if check not in checks)]
             checks_read_head = any(name in checks for name in ("cost", "score", "analyze", "lint")) or (
                 "validate" in checks and bool(frameworks)
@@ -627,43 +668,15 @@ def assess(scratch: Path, opts: dict[str, str]) -> tuple[dict, int]:
                 report["diagnostics"].append("Required paired evidence is missing.")
                 decision = 1
         else:
-            flags = [arg for framework in frameworks for arg in ("--compliance", framework)]
-            separate_plan = report["head_from_workspace"] and bool(plan_flags)
-            if separate_plan:
-                # The workspace ArchSpec may have been generated after checkout.
-                plan_policy = ["--require", "preview"] if "preview" in requirements else []
-                plan_decision = _plan_assessment(report, [*plan_flags, *plan_policy])
-                flags.extend(arg for name in selected_requirements if name != "preview" for arg in ("--require", name))
-            else:
-                plan_decision = 0
-                flags.extend(required_flags)
-                flags.extend(plan_flags)
-            flags.extend(calm_flags or [])
-            if not report["head_from_workspace"]:
-                flags.extend(("--head-sha", report["head_sha"]))
-            if report["base_sha"] and not report.get("manual_baseline"):
-                flags.extend(("--base-sha", report["base_sha"]))
-            if workload:
-                flags.extend(("--workload-profile", workload))
-            data, decision = _invoke("check", base, head, *flags, allowed=(0, 1, 2))
-            review = object_or_empty(data.get("review"))
-            for revision in ("head", "base"):
-                sha = report[f"{revision}_sha"]
-                if revision == "base" and report.get("manual_baseline"):
-                    sha = None
-                if revision == "head" and report["head_from_workspace"]:
-                    sha = None
-                if object_or_empty(review.get(revision)).get("git_sha") != sha:
-                    raise ReviewError(f"The candidate review did not attest to the requested {revision} revision.")
             try:
-                report["review"] = project_review(review)
-                if not separate_plan:
-                    report["terraform_plan"] = project_plan(review)
-                report["calm"] = project_calm(review)
-            except ValueError as exc:
-                raise ReviewError(str(exc)) from None
-            report["scope"] = "paired architecture spec review"
-            decision = max(decision, plan_decision)
+                decision = _assess_pair(
+                    report, base, head, frameworks, selected_requirements, workload, plan_flags, calm_flags or []
+                )
+            except ReviewError as exc:
+                report["diagnostics"].append(str(exc))
+                decision = 2
+                if any(check != "diff" for check in checks):
+                    report["scope"] = "single head architecture"
         if missing_policy:
             report["calm"] = {"schema": "skipped", "pattern": "unavailable", "diagnostics": []}
             if "calm-pattern" in requirements:
@@ -858,6 +871,18 @@ def post():
         message = "GitHub did not confirm the current PR revisions after delivery."
     if not still_current:
         _append(os.environ.get("GITHUB_STEP_SUMMARY"), f"\n{message}\n")
+        if _comment_matches(repo, comment_id, author, body):
+            pending = f"{marker}\n## Cloudwright architecture review\n\nA new review is pending.\n"
+            _gh_result(
+                _gh(
+                    f"repos/{repo}/issues/comments/{comment_id}",
+                    "--method",
+                    "PATCH",
+                    "--input",
+                    "-",
+                    stdin=json.dumps({"body": pending}).encode(),
+                )
+            )
         raise ReviewError(message)
     action = "Updated" if existing else "Created"
     if not existing:

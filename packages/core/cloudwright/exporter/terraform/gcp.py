@@ -10,7 +10,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cloudwright.deployment_regions import gcp_resource_location
-from cloudwright.exporter.comments import line_comment
 from cloudwright.exporter.replicas import ReplicaNames
 from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote, replica_name
 from cloudwright.providers import vm_count
@@ -20,6 +19,7 @@ from cloudwright.providers.gcp import (
     cloud_sql_storage_gb,
     cloud_sql_tier,
     compute_machine_type,
+    gke_node_count,
 )
 
 if TYPE_CHECKING:
@@ -117,7 +117,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
             f'resource "google_container_cluster" "{c.id}" {{',
             f"  name     = {_hcl_quote(safe_id)}",
             f"  location = {_hcl_quote(gcp_resource_location(c, spec))}",
-            f"  initial_node_count = {_hcl_num(cfg.get('initial_node_count', 1), 1)}",
+            f"  initial_node_count = {gke_node_count(cfg)}",
             "  node_config {",
             f"    machine_type = {_hcl_quote(cfg.get('machine_type', 'e2-medium'))}",
             "  }",
@@ -197,9 +197,6 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
         ]
 
     else:
-        lines += [
-            "# " + line_comment(f"Unsupported GCP service: {svc}"),
-            "# " + line_comment(f"component: {c.id} ({c.label})"),
-        ]
+        return "# Unsupported GCP service"
 
     return "\n".join(lines)

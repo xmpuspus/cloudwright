@@ -130,8 +130,8 @@ def test_gcp_terraform_only_service_does_not_get_a_pulumi_location(service):
         components=[Component(id="workload", label="Workload", provider="gcp", service=service)],
     )
     assert '= "us-central1"' in render(spec)
-    assert f"Unsupported GCP service: {service}" in render_pulumi_python(spec)
-    assert f"Unsupported GCP service: {service}" in render_pulumi_ts(spec)
+    assert "# Unsupported GCP service" in render_pulumi_python(spec).splitlines()
+    assert "// Unsupported GCP service" in render_pulumi_ts(spec).splitlines()
 
 
 @pytest.mark.parametrize(

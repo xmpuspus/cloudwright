@@ -6,10 +6,25 @@ import pytest
 from fastapi.testclient import TestClient
 
 
-@pytest.mark.parametrize("run_plan", [True, False])
-def test_plan_route_refuses_module_declarations_before_export(monkeypatch, run_plan):
-    from cloudwright_web.app import app
+@pytest.fixture
+def plan_client(monkeypatch):
+    from cloudwright_web import middleware
 
+    key = "preview-fixture-api-key"
+    monkeypatch.setenv("CLOUDWRIGHT_API_KEY", key)
+    monkeypatch.setattr(middleware, "_API_KEY", key)
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    for setting in ("CLOUDWRIGHT_TF_BINARY", "CLOUDWRIGHT_TF_MIRROR", "CLOUDWRIGHT_TF_LOCK_FILE"):
+        monkeypatch.delenv(setting, raising=False)
+
+    from cloudwright_web.app import create_app
+
+    with TestClient(create_app(), headers={"X-API-Key": key}) as client:
+        yield client
+
+
+@pytest.mark.parametrize("run_plan", [True, False])
+def test_plan_route_refuses_module_declarations_before_export(monkeypatch, plan_client, run_plan):
     def unexpected_runner(*args, **kwargs):
         pytest.fail("The planner must stop before resolving a Terraform executable")
 
@@ -19,17 +34,26 @@ def test_plan_route_refuses_module_declarations_before_export(monkeypatch, run_p
         "provider": "aws",
         "region": "us-east-1",
         "components": [{"id": "store", "service": "s3", "provider": "aws", "label": "Store", "tier": 4}],
-        "metadata": {"modules": {"instances": {"fixture": {}}}},
+        "metadata": {
+            "modules": {
+                "instances": {
+                    "fixture": {
+                        "approved": True,
+                        "component_ids": ["store"],
+                        "expected_component_count": 1,
+                        "terraform": {"source": "./local-module"},
+                    }
+                }
+            }
+        },
     }
-    response = TestClient(app).post("/api/plan", json={"spec": spec, "target": "tf", "run_plan": run_plan})
+    response = plan_client.post("/api/plan", json={"spec": spec, "target": "tf", "run_plan": run_plan})
     assert response.status_code == 400
     assert response.json()["detail"] == "Terraform module declarations require planning from a trusted local file."
 
 
 @pytest.mark.parametrize("run_plan", [True, False])
-def test_plan_route_keeps_failed_preview_separate(monkeypatch, run_plan):
-    from cloudwright_web.app import app
-
+def test_plan_route_keeps_failed_preview_separate(monkeypatch, plan_client, run_plan):
     calls = []
 
     def runner(cmd, cwd, timeout, env):
@@ -46,8 +70,9 @@ def test_plan_route_keeps_failed_preview_separate(monkeypatch, run_plan):
         "provider": "aws",
         "region": "us-east-1",
         "components": [{"id": "store", "service": "s3", "provider": "aws", "label": "Store", "tier": 4}],
+        "metadata": {"modules": {"instances": {"unused": {"partial": True}}}},
     }
-    response = TestClient(app).post("/api/plan", json={"spec": spec, "run_plan": run_plan})
+    response = plan_client.post("/api/plan", json={"spec": spec, "run_plan": run_plan})
     assert response.status_code == 200
     result = response.json()
     assert result["ok"] == (not run_plan)
@@ -55,3 +80,13 @@ def test_plan_route_keeps_failed_preview_separate(monkeypatch, run_plan):
     assert result["validation"]["status"] == "passed"
     assert result["preview"]["reason"] == ("credentials" if run_plan else "validate_only")
     assert calls == ["init", "validate"] + (["plan"] if run_plan else [])
+
+
+def test_plan_route_requires_the_configured_key(monkeypatch, plan_client):
+    monkeypatch.setattr(
+        "cloudwright.planner._terraform_binary",
+        lambda: pytest.fail("Unauthenticated requests must stop before planning"),
+    )
+    response = plan_client.post("/api/plan", json={"spec": {}}, headers={"X-API-Key": ""})
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid or missing API key"

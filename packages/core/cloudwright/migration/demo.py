@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from importlib.resources import files
+from typing import Literal
 
 from cloudwright.migration.evidence import EvidenceEvaluator
 from cloudwright.migration.models import EvidenceInput, EvidencePack, MigrationAssessment, MigrationProject, YamlModel
 from cloudwright.migration.planner import MigrationPlanner
+
+DemoScenario = Literal["complete", "missing-evidence"]
 
 
 class MigrationDemoResult(YamlModel):
@@ -30,9 +33,15 @@ def load_demo(name: str = "ph_telco") -> tuple[MigrationProject, EvidenceInput]:
     return project, evidence
 
 
-def run_demo(name: str = "ph_telco") -> MigrationDemoResult:
+def run_demo(name: str = "ph_telco", *, scenario: DemoScenario = "complete") -> MigrationDemoResult:
     """Plan and check one packaged proof project without network access."""
     project, evidence = load_demo(name)
+    if scenario == "missing-evidence":
+        evidence.observations = [
+            observation
+            for observation in evidence.observations
+            if observation.criterion_id != "subscriber-record-parity"
+        ]
     assessment = MigrationPlanner().plan(project)
     evidence_pack = EvidenceEvaluator().evaluate(assessment, evidence)
     return MigrationDemoResult(

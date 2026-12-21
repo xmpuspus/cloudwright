@@ -49,8 +49,8 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         count = vm_count(cfg)
         index = f"{var}_replica"
         lines += [
-            f"const {var} = new gcp.compute.Instance({ts_replica_name(c.id, count, index)}, {{",
-            f"  name: {ts_replica_name(name, count, index)},",
+            f"const {var} = new gcp.compute.Instance({ts_replica_name(c.id, count, index, spec)}, {{",
+            f"  name: {ts_replica_name(name, count, index, spec)},",
             f"  machineType: {_ts_string(machine_type)},",
             f"  zone: {_ts_string(zone)},",
             "  bootDisk: {",

@@ -52,6 +52,14 @@ _IMPORT_REQUEST = re.compile(
     r"|\bimport(?:ing)?\s+(?:(?:our|my|your|the|an?|this|existing|current|aws|gcp|azure)\s+){0,5}"
     r"(?:vpc|infrastructure|architectures?|deployments?|topolog(?:y|ies)|terraform|cloudformation)\b"
 )
+_MIGRATION_REQUEST = re.compile(
+    r"^\s*(?:(?:please|help me|(?:can|could|should|would) (?:you|we)|i want to|we need to)\s+)?"
+    r"(?:migrat(?:e|ing)|re-architect(?:ing)?|moderniz(?:e|ing))\b"
+    r"|\b(?:i|we)\s+(?:am|are|will|plan to|intend to|have to)\s+"
+    r"(?:migrat(?:e|ing)|re-architect(?:ing)?|moderniz(?:e|ing))\b"
+    r"|\b(?:migrat(?:e|ing)|re-architect(?:ing)?|moderniz(?:e|ing))\b[^.!?\n]{0,80}\b(?:to|from)\s+"
+    r"(?:aws|amazon web services|gcp|google cloud|azure|microsoft azure|databricks)\b"
+)
 _MIGRATION_MOVE = re.compile(
     r"^\s*(?:(?:please|help me|(?:can|could|should|would) (?:you|we)|i want to|we need to)\s+)?"
     r"(?:move|transition)\s+to\b"
@@ -398,7 +406,6 @@ class Architect:
             "existing infrastructure",
             "current setup",
         }
-        migrate_keywords = {"migrate", "migrating", "re-architect", "modernize"}
 
         def has_intent(phrases: set[str]) -> bool:
             return any(re.search(rf"\b{re.escape(phrase)}\b", desc_lower) for phrase in phrases)
@@ -406,7 +413,7 @@ class Architect:
         if _IMPORT_REQUEST.search(desc_lower):
             return IMPORT_SYSTEM
         if (
-            has_intent(migrate_keywords)
+            _MIGRATION_REQUEST.search(desc_lower)
             or _MIGRATION_MOVE.search(desc_lower)
             or re.search(r"\bmigration\b.{0,100}\b(?:to|from)\b", desc_lower)
         ):

@@ -46,7 +46,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         lines += [
             f'resource "azurerm_network_interface" "{c.id}_nic" {{',
             *count_line,
-            f"  name                = {replica_name(f'{safe_id}-nic', count)}",
+            f"  name                = {replica_name(f'{safe_id}-nic', count, spec)}",
             f"  location            = {_LOCATION}",
             f"  resource_group_name = {_RG}",
             "  ip_configuration {",
@@ -58,7 +58,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             "",
             f'resource "azurerm_linux_virtual_machine" "{c.id}" {{',
             *count_line,
-            f"  name                = {replica_name(safe_id, count)}",
+            f"  name                = {replica_name(safe_id, count, spec)}",
             f"  resource_group_name = {_RG}",
             f"  location            = {_LOCATION}",
             f"  size                = {_hcl_quote(virtual_machine_size(cfg))}",

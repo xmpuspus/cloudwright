@@ -123,6 +123,14 @@ def test_a_word_that_contains_import_does_not_override_design_intent():
     assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
 
 
+def test_migration_as_a_product_feature_keeps_the_offline_template():
+    llm = ModelDouble()
+    request = f"{TEMPLATE_DESCRIPTION} where customers migrate saved layouts between accounts"
+    spec = Architect(llm=llm, repair=False).design(request)
+    assert llm.calls == []
+    assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
+
+
 def test_csv_import_feature_keeps_the_offline_template():
     llm = ModelDouble()
     spec = Architect(llm=llm, repair=False).design(f"{TEMPLATE_DESCRIPTION} where users can import a CSV file")

@@ -10,7 +10,7 @@ from typing import Any, Literal
 from cloudwright.catalog import _PRICING_MULTIPLIERS, REGION_MAP, Catalog
 from cloudwright.catalog.formula import PRICING_FORMULAS, default_managed_price, has_managed_fallback
 from cloudwright.deployment_regions import azure_resource_group_region, gcp_deployment_region, gcp_provider_region
-from cloudwright.providers import get_equivalent, valid_vm_count
+from cloudwright.providers import VM_SERVICES, get_equivalent, valid_vm_count
 from cloudwright.providers.aws import ec2_instance_type
 from cloudwright.providers.azure import virtual_machine_size
 from cloudwright.providers.gcp import compute_machine_type
@@ -39,7 +39,6 @@ _GCP_COMPARISON_LOCATION_FIELDS = {
     "bigquery": "location",
 }
 _COMPONENT_LOCATION_KEYS = {"region", "zone", "location", "availability_zone"}
-_VM_SERVICES = {"aws": "ec2", "gcp": "compute_engine", "azure": "virtual_machines"}
 _VM_TARGET_KEYS = {"aws": "instance_type", "gcp": "machine_type", "azure": "vm_size"}
 _VM_SKU_KEYS = {"instance_type", "machine_type", "vm_size", "size"}
 
@@ -359,7 +358,7 @@ def has_invalid_pricing_quantities(spec: ArchSpec) -> bool:
     """Detect invalid quantities before they can appear as a negative or nonfinite charge."""
     return any(
         not _valid_pricing_quantity(value)
-        or (key == "count" and component.service in _VM_SERVICES.values() and not valid_vm_count(value))
+        or (key == "count" and component.service in VM_SERVICES.values() and not valid_vm_count(value))
         for component in spec.components
         for key, value in component.config.items()
         if key in _PRICING_QUANTITIES
@@ -386,6 +385,25 @@ def _apply_profile(comp: Component, profile: str) -> Component:
     merged = dict(svc_defaults)
     merged.update(comp.config or {})
     return comp.model_copy(update={"config": merged})
+
+
+def _materialize_workload(spec: ArchSpec, profile: str, estimate: CostEstimate) -> ArchSpec:
+    """Keep the sizing and transfer assumptions used in the alternative quote."""
+    unpriced = set(estimate.unpriced_components)
+    defaulted = set(estimate.defaulted_transfer_connections)
+    return spec.model_copy(
+        update={
+            "components": [
+                _apply_profile(comp, profile) if comp.id not in unpriced else comp for comp in spec.components
+            ],
+            "connections": [
+                conn.model_copy(update={"estimated_monthly_gb": _PROFILE_TRANSFER_DEFAULTS[profile]})
+                if index in defaulted
+                else conn
+                for index, conn in enumerate(spec.connections)
+            ],
+        }
+    )
 
 
 def _comparison_region(spec: ArchSpec, target_provider: str) -> str:
@@ -453,8 +471,7 @@ class CostEngine:
         unsupported_vms = {
             comp.id
             for comp in spec.components
-            if comp.service in _VM_SERVICES.values()
-            and _VM_SERVICES.get(comp.provider or spec.provider) != comp.service
+            if comp.service in VM_SERVICES.values() and VM_SERVICES.get(comp.provider or spec.provider) != comp.service
         }
         unmapped = _unmapped | unsupported_vms
 
@@ -598,8 +615,7 @@ class CostEngine:
                 config = {key: value for key, value in comp.config.items() if key not in _COMPONENT_LOCATION_KEYS}
                 if equivalent:
                     vm = (
-                        _VM_SERVICES.get(source_provider) == comp.service
-                        and _VM_SERVICES.get(target_provider) == service
+                        VM_SERVICES.get(source_provider) == comp.service and VM_SERVICES.get(target_provider) == service
                     )
                     mapped_config = self._map_instance_config(config, source_provider, target_provider, vm=vm)
                     if mapped_config is None:
@@ -639,6 +655,8 @@ class CostEngine:
                 require_known=require_known,
                 _unmapped=frozenset(unmapped),
             )
+            if workload_profile:
+                alt_spec = _materialize_workload(alt_spec, workload_profile, alt_estimate)
             complete = not (alt_estimate.unpriced_components or alt_estimate.omitted_transfer_connections)
 
             alternatives.append(

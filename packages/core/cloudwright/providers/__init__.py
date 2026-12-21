@@ -12,6 +12,8 @@ PROVIDERS = {
     "databricks": DATABRICKS_SERVICES,
 }
 
+VM_SERVICES = {"aws": "ec2", "gcp": "compute_engine", "azure": "virtual_machines"}
+
 # Cross-cloud service equivalence map: aws_key -> {gcp: key, azure: key}
 EQUIVALENCES = {
     "ec2": {"gcp": "compute_engine", "azure": "virtual_machines"},

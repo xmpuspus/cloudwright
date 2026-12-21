@@ -55,7 +55,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         lines += [
             f'resource "google_compute_instance" "{c.id}" {{',
             *([f"  count        = {count}"] if count != 1 else []),
-            f"  name         = {replica_name(safe_id, count)}",
+            f"  name         = {replica_name(safe_id, count, spec)}",
             f"  machine_type = {_hcl_quote(machine_type)}",
             f"  zone         = {_hcl_quote(gcp_resource_location(c, spec))}",
             "  boot_disk {",

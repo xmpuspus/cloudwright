@@ -274,8 +274,10 @@ def _reported_price(estimate, *, legacy):
     has_row_counts = "priced_rows" in estimate or "reported_rows" in estimate
     complete_rows = priced is not None and priced == reported
     status = estimate.get("status")
-    price_available = status in (None, "estimated", "saved", "partial")
+    require(status in (None, "estimated", "saved", "partial", "missing", "failed"), "Unexpected price status.")
+    price_available = status not in ("missing", "failed")
     total, subtotal = estimate.get("monthly_total"), estimate.get("priced_subtotal")
+    require(price_available or (total is None and subtotal is None), "Unavailable pricing cannot include amounts.")
     has_estimate = any(value is not None for value in (priced, reported, total, subtotal))
     unknown_coverage = has_estimate and any(
         field in estimate and estimate[field] is None for field in ("unpriced_count", "omitted_transfers")

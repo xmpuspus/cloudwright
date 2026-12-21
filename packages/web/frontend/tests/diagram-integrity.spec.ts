@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 test.beforeEach(async ({ context, page }, testInfo) => {
-  await context.setExtraHTTPHeaders({ "X-Forwarded-For": `192.0.2.${(testInfo.line % 250) + 1}` });
+  await context.setExtraHTTPHeaders({ "X-Forwarded-For": `198.51.100.${(testInfo.line % 250) + 1}` });
   await page.setViewportSize({ width: 1440, height: 900 });
 });
 

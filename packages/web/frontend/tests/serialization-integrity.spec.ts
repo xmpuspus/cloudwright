@@ -1,6 +1,10 @@
 import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 
+test.beforeEach(async ({ context }, testInfo) => {
+  await context.setExtraHTTPHeaders({ "X-Forwarded-For": `203.0.113.${(testInfo.line % 250) + 1}` });
+});
+
 test("reject out-of-range configuration numbers and accept quoted text", async ({ page, request }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Open example", exact: true }).click();

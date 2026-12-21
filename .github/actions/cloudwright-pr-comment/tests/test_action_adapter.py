@@ -9,6 +9,10 @@ from action_harness import ACTIONS, CANARY, MARKER, ActionHarness
 ADAPTERS = ("cloudwright", "cloudwright-pr-comment")
 
 
+def _put_architecture(flow, path, fixture):
+    flow.put(path, f"fixture: {fixture}\nname: Service architecture\ncomponents: []\n")
+
+
 @pytest.mark.parametrize("action", ADAPTERS)
 def test_actual_composite_steps_create_and_update_once(tmp_path, action):
     flow = ActionHarness(tmp_path)
@@ -135,6 +139,12 @@ def test_stale_concurrent_create_cannot_remove_current_comment(tmp_path, action)
     assert result.returncode == 0 and "Created Cloudwright comment 12" in result.stdout
     assert flow.service()["writes"] == ["POST"]
     assert flow.service()["comments"][-1]["body"] == markdown
+    result = flow.guarded_post(action, outputs)
+    assert result.returncode == 0 and "Updated Cloudwright comment 12" in result.stdout
+    state = flow.service()
+    assert state["writes"] == ["POST", "PATCH"]
+    assert [comment["id"] for comment in state["comments"] if comment["body"] == markdown] == [12]
+    assert "Head commit `" + "0" * 40 + "`" in next(row["body"] for row in state["comments"] if row["id"] == 11)
 
 
 @pytest.mark.parametrize(("revision", "existing"), [("sha", False), ("base_sha", True)])
@@ -151,10 +161,8 @@ def test_comment_delivery_detects_advancement_during_write(tmp_path, revision, e
     assert result.returncode == 2 and "advanced during delivery" in result.stderr
     assert "current comment could not be verified" in flow.summary.read_text()
     state = flow.service()
-    assert state["writes"] == (["POST", "PATCH", "PATCH"] if existing else ["POST", "DELETE"])
-    if existing:
-        body = state["comments"][-1]["body"]
-        assert "current revisions is pending" in body and "Base commit" not in body
+    assert state["writes"] == (["POST", "PATCH"] if existing else ["POST"])
+    assert "Base commit" in state["comments"][-1]["body"]
 
 
 def test_stale_update_leaves_the_current_comment_intact(tmp_path):
@@ -184,7 +192,7 @@ def test_comment_write_requires_matching_acknowledgment(tmp_path):
 
 
 @pytest.mark.parametrize("action", ADAPTERS)
-def test_comment_search_stops_at_first_match_in_large_discussion(tmp_path, action):
+def test_comment_search_checks_bounded_pages_for_the_current_pair(tmp_path, action):
     flow = ActionHarness(tmp_path)
     flow.pair()
     flow.seed_service()
@@ -199,7 +207,7 @@ def test_comment_search_stops_at_first_match_in_large_discussion(tmp_path, actio
     outputs, _, _ = flow.collect(action)
     result = flow.guarded_post(action, outputs)
     assert result.returncode == 0, result.stderr
-    assert flow.service()["writes"] == ["PATCH"] and flow.service()["pages"] == [1]
+    assert flow.service()["writes"] == ["PATCH"] and flow.service()["pages"] == [1, 2, 1]
 
 
 @pytest.mark.parametrize("action", ADAPTERS)
@@ -269,7 +277,7 @@ def test_missing_head_cannot_pass_selected_enforcement(tmp_path, checks, fail_on
 
 
 @pytest.mark.parametrize("action", ADAPTERS)
-@pytest.mark.parametrize("filename", ["main.tf", "terraform.tfstate.backup"])
+@pytest.mark.parametrize("filename", ["main.tf", "main.tf.json", "terraform.tfstate.backup"])
 def test_terraform_change_is_visible_without_preview_evidence(tmp_path, action, filename):
     flow = ActionHarness(tmp_path)
     base, _ = flow.pair("with-controls", "with-controls")
@@ -326,10 +334,13 @@ def test_candidate_workflows_assess_json_with_read_only_tokens():
 @pytest.mark.parametrize("action", ADAPTERS)
 def test_discovery_prefers_a_changed_architecture_over_the_fallback(tmp_path, action):
     flow = ActionHarness(tmp_path)
-    flow.put("default.yaml", "fixture: with-controls\n")
-    flow.put("service-spec.yaml", "fixture: base\n")
+    _put_architecture(flow, "default.yaml", "with-controls")
+    _put_architecture(flow, "service-spec.yaml", "base")
+    flow.put("api-spec.yaml", "openapi: 3.0.0\ninfo: {title: API, version: 1}\npaths: {}\n")
     base = flow.commit("Create default and service architecture")
-    flow.put("service-spec.yaml", "fixture: head-saved\n")
+    _put_architecture(flow, "service-spec.yaml", "head-saved")
+    flow.put("api-spec.yaml", "openapi: 3.0.0\ninfo: {title: Updated API, version: 2}\npaths: {}\n")
+    flow.put("other-spec.json", '{"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"}')
     flow.put(".github/config-spec.yaml", "unrelated: true\n")
     head = flow.commit("Resize the service architecture")
     outputs, report, body = flow.collect(
@@ -347,3 +358,65 @@ def test_candidate_artifact_identifies_its_run_attempt(tmp_path):
     _, report, body = flow.collect("cloudwright-pr-comment", GITHUB_RUN_ID="987", GITHUB_RUN_ATTEMPT="2")
     assert report["source_run_id"] == 987 and report["source_run_attempt"] == 2
     assert "source_run_id" not in body
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+def test_discovery_keeps_the_root_default_architecture(tmp_path, action):
+    flow = ActionHarness(tmp_path)
+    _put_architecture(flow, "default.yaml", "with-controls")
+    _put_architecture(flow, "cloudwright.yaml", "base")
+    base = flow.commit("Set the root architecture")
+    _put_architecture(flow, "cloudwright.yaml", "head-saved")
+    head = flow.commit("Resize the root architecture")
+    outputs, report, _ = flow.collect(
+        action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_SPEC="default.yaml", CW_DISCOVER_SPEC="true"
+    )
+    assert report["head_spec"] == "cloudwright.yaml"
+    assert report["cost_delta_monthly"] == pytest.approx(140.16)
+    assert flow.gate(action, outputs).returncode == 0
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+@pytest.mark.parametrize("legacy_default", [True, False])
+def test_discovery_distinguishes_terraform_json_from_architecture_json(tmp_path, action, legacy_default):
+    flow = ActionHarness(tmp_path)
+    flow.put("default.yaml", "fixture: base\n")
+    if legacy_default:
+        flow.put("cloudwright.yaml", "fixture: with-controls\n")
+    flow.put("infra/architecture.tf.json", '{"resource": {}}\n')
+    base = flow.commit("Add the default architecture and Terraform JSON")
+    flow.put("infra/architecture.tf.json", '{"resource": {"aws_s3_bucket": {"store": {}}}}\n')
+    head = flow.commit("Update Terraform without editing an architecture")
+    outputs, report, body = flow.collect(
+        action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_SPEC="default.yaml", CW_DISCOVER_SPEC="true", CW_CALM="true"
+    )
+    assert report["head_spec"] == ("cloudwright.yaml" if legacy_default else "default.yaml")
+    assert report["review"] is not None
+    assert report["terraform_changes"] == 1
+    assert "Terraform coverage is unavailable" in body
+    assert flow.gate(action, outputs).returncode == 0
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+def test_discovery_uses_only_changes_made_on_the_pr_branch(tmp_path, action):
+    flow = ActionHarness(tmp_path)
+    for name in ("default.yaml", "a-spec.yaml", "z-spec.yaml"):
+        _put_architecture(flow, name, "base")
+    shared = flow.commit("Add shared architectures")
+    _put_architecture(flow, "a-spec.yaml", "with-controls")
+    flow.put("base-only.tf", "locals { added_on_base = true }\n")
+    base = flow.commit("Change only the base branch")
+    flow.git("checkout", "-qb", "proposal", shared)
+    _put_architecture(flow, "z-spec.yaml", "head-saved")
+    head = flow.commit("Resize only the proposed architecture")
+    outputs, report, body = flow.collect(
+        action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_SPEC="default.yaml", CW_DISCOVER_SPEC="true"
+    )
+    assert report["head_spec"] == "z-spec.yaml" and report["terraform_changes"] == 0
+    assert "Selected one of 1 changed architecture paths" in body
+    assert report["base_sha"] == base and report["head_sha"] == head
+    assert report["cost_delta_monthly"] == pytest.approx(140.16)
+    (call,) = flow.calls()
+    assert call[call.index("--base-sha") + 1] == base
+    assert call[call.index("--head-sha") + 1] == head
+    assert flow.gate(action, outputs).returncode == 0

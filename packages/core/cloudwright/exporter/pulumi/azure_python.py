@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cloudwright.exporter.pulumi.common import _dns_name, _py_string, _safe_comment, _var_name
+from cloudwright.providers.azure import virtual_machine_size
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -29,7 +30,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
     lines: list[str] = []
 
     if svc == "virtual_machines":
-        size = cfg.get("size", "Standard_B2s")
+        size = virtual_machine_size(cfg)
         lines += [
             f"{var}_nic = azure_native.network.NetworkInterface(",
             f"    {_py_string(c.id + '-nic')},",
@@ -203,8 +204,8 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
     else:
         lines += [
-            f"# Unsupported Azure service: {svc}",
-            f"# component: {c.id} ({_safe_comment(label)})",
+            "# " + _safe_comment(f"Unsupported Azure service: {svc}"),
+            "# " + _safe_comment(f"component: {c.id} ({label})"),
         ]
 
     return "\n".join(lines)

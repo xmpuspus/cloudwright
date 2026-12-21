@@ -5,6 +5,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cloudwright.exporter.pulumi.common import _dns_name, _py_string, _safe_comment, _var_name
+from cloudwright.providers.gcp import (
+    cloud_sql_availability,
+    cloud_sql_recovery_setting,
+    cloud_sql_tier,
+    compute_machine_type,
+)
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -30,7 +36,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
     lines: list[str] = []
 
     if svc == "compute_engine":
-        machine_type = cfg.get("machine_type", "e2-medium")
+        machine_type = compute_machine_type(cfg)
         zone = cfg.get("zone", "us-central1-a")
         lines += [
             f"{var} = gcp.compute.Instance(",
@@ -52,14 +58,25 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
     elif svc == "cloud_sql":
         db_version = cfg.get("database_version", "POSTGRES_15")
-        tier = cfg.get("tier", "db-f1-micro")
+        settings = [f"        tier={_py_string(cloud_sql_tier(cfg))},"]
+        availability = cloud_sql_availability(cfg)
+        if availability is not None:
+            settings.append(f"        availability_type={_py_string(availability)},")
+        if availability == "REGIONAL":
+            recovery = cloud_sql_recovery_setting(db_version)
+            settings += [
+                "        backup_configuration=gcp.sql.DatabaseInstanceSettingsBackupConfigurationArgs(",
+                "            enabled=True,",
+                f"            {recovery}=True,",
+                "        ),",
+            ]
         lines += [
             f"{var} = gcp.sql.DatabaseInstance(",
             f"    {_py_string(c.id)},",
             f"    name={_py_string(name)},",
             f"    database_version={_py_string(db_version)},",
             "    settings=gcp.sql.DatabaseInstanceSettingsArgs(",
-            f"        tier={_py_string(tier)},",
+            *settings,
             "    ),",
             "    deletion_protection=True,",
             ")",
@@ -133,8 +150,8 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
     else:
         lines += [
-            f"# Unsupported GCP service: {svc}",
-            f"# component: {c.id} ({_safe_comment(label)})",
+            "# " + _safe_comment(f"Unsupported GCP service: {svc}"),
+            "# " + _safe_comment(f"component: {c.id} ({label})"),
         ]
 
     return "\n".join(lines)

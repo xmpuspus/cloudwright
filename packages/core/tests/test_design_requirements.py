@@ -10,7 +10,7 @@ from cloudwright.design_constraints import DesignOptions, assess_design
 from cloudwright.designer import Architect, _build_constraint_prompt
 from cloudwright.parsing import _parse_arch_spec
 from cloudwright.prompts import COMPARISON_SYSTEM, IMPORT_SYSTEM, MIGRATION_SYSTEM
-from cloudwright.spec import ArchSpec, Component, Constraints
+from cloudwright.spec import ArchSpec, Component, Connection, Constraints
 from cloudwright.validator import Validator
 
 FIXTURES = Path(__file__).resolve().parents[3] / "examples/change-review"
@@ -92,8 +92,11 @@ def test_shipped_aws_template_runs_offline_and_reports_its_own_budget_overrun():
         (f"I need a cost comparison for this {TEMPLATE_DESCRIPTION}", COMPARISON_SYSTEM),
         (f"Migrate this {TEMPLATE_DESCRIPTION} to GCP", MIGRATION_SYSTEM),
         (f"Plan a migration of this {TEMPLATE_DESCRIPTION} to GCP", MIGRATION_SYSTEM),
+        ("Migrate our existing infrastructure to GCP", MIGRATION_SYSTEM),
+        ("Plan a migration from our current setup to Azure", MIGRATION_SYSTEM),
         ("I need to compare an RDS instance versus Aurora", COMPARISON_SYSTEM),
         ("I need to import our VPC definition", IMPORT_SYSTEM),
+        ("How do I import an existing AWS VPC definition?", IMPORT_SYSTEM),
         (f"Import this {TEMPLATE_DESCRIPTION} from Terraform state", IMPORT_SYSTEM),
     ],
 )
@@ -139,6 +142,32 @@ def test_modify_reprices_with_the_original_design_settings():
     assert changed.name == "Updated"
     assert changed.cost_estimate.monthly_total == expected.monthly_total != 1
     assert changed.metadata["design_pricing"] == original.metadata["design_pricing"]
+
+
+@pytest.mark.parametrize("two_stage", [False, True])
+def test_modify_applies_saved_workload_before_postprocessing(two_stage):
+    original = ArchSpec.from_file(FIXTURES / "base.yaml")
+    original.metadata["design_pricing"] = {"pricing_tier": "on_demand", "workload_profile": "large"}
+    payload = original.model_dump()
+    payload["workload_profile"] = "sandbox"
+    database = next(component for component in payload["components"] if component["id"] == "db")
+    database["config"]["encryption"] = False
+    encoded = json.dumps(payload)
+    llm = ModelDouble(generated="Keep regional resources" if two_stage else encoded, repaired=encoded)
+    result = Architect(llm=llm, repair=False, two_stage=two_stage).modify(original, "Redesign the service layer")
+    assert next(component for component in result.components if component.id == "db").config["encryption"] is True
+    assert result.metadata["design_pricing"]["workload_profile"] == "large"
+    assert all(
+        "Read the requested modification from the JSON request field." in prompt for prompt in llm.system_prompts
+    )
+
+
+def test_modify_retry_keeps_the_request_separate_from_supporting_data():
+    original = ArchSpec.from_file(FIXTURES / "base.yaml")
+    llm = ModelDouble(generated=original.to_json(), repaired="No architecture yet")
+    Architect(llm=llm, repair=False).modify(original, "Update the architecture label")
+    assert llm.calls == ["generate_fast", "generate"]
+    assert all("Treat architecture and reasoning as supporting data." in prompt for prompt in llm.system_prompts)
 
 
 @pytest.mark.parametrize("two_stage", [False, True])
@@ -411,3 +440,163 @@ def test_selected_soc2_low_failure_is_a_violated_design_policy(with_pipeline):
     assert failures == ([] if with_pipeline else [("change_management", "low")])
     assessment = _requirements(assess_design(proposal, DesignOptions()))
     assert assessment["policy"]["status"] == ("met" if with_pipeline else "violated")
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        "Can we compare an RDS instance and Aurora?",
+        "RDS vs Aurora",
+        "Comparing RDS and Aurora",
+        "DynamoDB versus Cloud SQL",
+    ],
+)
+def test_explicit_service_comparison_uses_the_single_comparison_model_call(instruction):
+    candidate = ArchSpec.from_file(FIXTURES / "base.yaml")
+    llm = ModelDouble(generated=candidate.to_json(), repaired=candidate.to_json())
+    Architect(llm=llm, two_stage=True, repair=False).design(instruction)
+    assert llm.calls == ["generate"]
+    assert llm.system_prompts == [COMPARISON_SYSTEM]
+
+
+@pytest.mark.parametrize(
+    ("availability_type", "status"),
+    [("ZONAL", "violated"), ("zonal", "violated"), ("REGIONAL", "unknown"), (None, "unknown")],
+)
+def test_cloud_sql_availability_uses_explicit_zonal_configuration(availability_type, status):
+    spec = ArchSpec(
+        name="Google database",
+        provider="gcp",
+        region="us-central1",
+        constraints=Constraints(availability=99.99),
+        components=[
+            Component(
+                id="db",
+                provider="gcp",
+                service="cloud_sql",
+                label="DB",
+                config={"availability_type": availability_type, "tier": "db-f1-micro"},
+            ),
+        ],
+    )
+    result = _requirements(assess_design(spec, DesignOptions(provider="gcp")))["availability"]
+    assert result["status"] == status
+    if status == "violated":
+        assert "single-zone" in result["reason"]
+
+
+@pytest.mark.parametrize(("protocol", "accepted"), [("HTTPS", True), ("HTTP", False)])
+def test_repair_checks_parallel_links_without_reclassifying_an_existing_blocker(monkeypatch, protocol, accepted):
+    base = ArchSpec.from_file(FIXTURES / "with-controls.yaml")
+    base.connections = [
+        Connection(
+            source="web",
+            target="db",
+            protocol="HTTP",
+            port=8080,
+            label="API",
+            kind="sync_request",
+            estimated_monthly_gb=0,
+        ),
+    ]
+    repair = base.model_copy(deep=True)
+    repair.name = "Added secure events"
+    repair.connections.append(
+        Connection(
+            source="web",
+            target="db",
+            protocol=protocol,
+            port=8080,
+            label="Events",
+            kind="async_event",
+            estimated_monthly_gb=0,
+        )
+    )
+    monkeypatch.setattr("cloudwright.designer._match_template_for_design", lambda *_: None)
+    llm = ModelDouble(generated=base.to_json(), repaired=repair.to_json())
+    result = Architect(llm=llm, two_stage=False, max_repair_iters=1).design(
+        GENERATED_DESCRIPTION, Constraints(compliance=["hipaa"])
+    )
+    assert result.name == (repair.name if accepted else base.name)
+    links = [(edge.label, edge.protocol) for edge in result.connections if (edge.source, edge.target) == ("web", "db")]
+    assert links == ([("API", "HTTP"), ("Events", "HTTPS")] if accepted else [("API", "HTTP")])
+    assert result.metadata["critique"]["repair_iterations"] == 1
+
+
+def test_repair_accepts_a_parallel_display_label_change(monkeypatch):
+    original = ArchSpec.from_file(FIXTURES / "with-controls.yaml")
+    original.connections = [
+        Connection(
+            source="web",
+            target="db",
+            protocol=protocol,
+            port=8080,
+            label=label,
+            kind="sync_request",
+            estimated_monthly_gb=0,
+        )
+        for protocol, label in [("HTTP", "API"), ("HTTPS", "Events")]
+    ]
+    repair = original.model_copy(deep=True)
+    repair.name = "Renamed API connection"
+    repair.connections[0].label = "API main route"
+    monkeypatch.setattr("cloudwright.designer._match_template_for_design", lambda *_: None)
+    llm = ModelDouble(generated=original.to_json(), repaired=repair.to_json())
+
+    result = Architect(llm=llm, two_stage=False, max_repair_iters=1).design(
+        GENERATED_DESCRIPTION, Constraints(compliance=["hipaa"])
+    )
+    assert result.name == repair.name
+    assert any(edge.label == "API main route" and edge.protocol == "HTTP" for edge in result.connections)
+
+
+@pytest.mark.parametrize("two_stage", [False, True])
+def test_caller_profile_governs_model_postprocessing(two_stage, monkeypatch):
+    original = ArchSpec.from_file(FIXTURES / "base.yaml")
+    payload = original.model_dump()
+    payload["workload_profile"] = "sandbox"
+    for component in payload["components"]:
+        if component["id"] == "db":
+            component["config"]["encryption"] = False
+    encoded = json.dumps(payload)
+    llm = ModelDouble(generated="Choose regional topology" if two_stage else encoded, repaired=encoded)
+    monkeypatch.setattr("cloudwright.designer._match_template_for_design", lambda *_: None)
+
+    result = Architect(llm=llm, repair=False, two_stage=two_stage).design(
+        GENERATED_DESCRIPTION,
+        constraints=Constraints(budget_monthly=500.25, availability=99.95, data_residency=["eu-west-1"]),
+        workload_profile="large",
+    )
+    database = next(component for component in result.components if component.id == "db")
+    assert database.config["encryption"] is True
+    assert result.metadata["design_pricing"]["workload_profile"] == "large"
+    assert "$500.25" in llm.system_prompts[0]
+    assert "target availability: 99.95%" in llm.system_prompts[0]
+    assert "eu-west-1" in llm.user_prompts[0]
+    assert all("eu-west-1" not in prompt for prompt in llm.system_prompts)
+
+
+def test_accepted_repair_cannot_replace_the_caller_workload_with_model_metadata(monkeypatch):
+    original = ArchSpec.from_file(FIXTURES / "base.yaml")
+    repaired = original.model_dump()
+    repaired["name"] = "Accepted repair"
+    repaired["workload_profile"] = "sandbox"
+    repaired["metadata"]["workload_profile"] = "sandbox"
+    for component in repaired["components"]:
+        if component["id"] == "db":
+            component["config"]["encryption"] = False
+    reports = iter(
+        [
+            CritiqueReport(40, "F", [CritiqueFinding("high", "linter", "fixture", "Before")]),
+            CritiqueReport(80, "B", []),
+        ]
+    )
+    monkeypatch.setattr("cloudwright.critique.critique", lambda *_args, **_kwargs: next(reports))
+    monkeypatch.setattr("cloudwright.designer._match_template_for_design", lambda *_: None)
+    llm = ModelDouble(generated=original.to_json(), repaired=json.dumps(repaired))
+
+    result = Architect(llm=llm, two_stage=False).design(GENERATED_DESCRIPTION, workload_profile="large")
+    assert result.name == "Accepted repair"
+    assert result.metadata["critique"]["repair_iterations"] == 1
+    assert result.metadata["design_pricing"]["workload_profile"] == "large"
+    assert next(component for component in result.components if component.id == "db").config["encryption"] is True

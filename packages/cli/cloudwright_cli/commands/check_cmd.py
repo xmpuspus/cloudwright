@@ -11,7 +11,14 @@ import typer
 import yaml
 from cloudwright import ArchSpec
 from cloudwright.calm_review import CalmReviewInputs
-from cloudwright.change_review import ChangeReview, ChangeReviewOptions, review_change, review_plan_only
+from cloudwright.change_review import (
+    ChangeReview,
+    ChangeReviewOptions,
+    InvalidReviewPricing,
+    review_change,
+    review_plan_only,
+    validate_review_pricing,
+)
 from cloudwright.terraform_plan import MAX_METADATA_BYTES, MAX_PLAN_BYTES, TerraformPlanReview, review_saved_plan
 
 from cloudwright_cli.output import emit_error, emit_success, is_json_mode
@@ -85,6 +92,7 @@ def check(
         else:
             baseline = ArchSpec.from_file(base)
             proposal = ArchSpec.from_file(head)
+            validate_review_pricing(baseline, proposal, saved=options.saved)
             result = review_change(
                 baseline,
                 proposal,
@@ -94,6 +102,9 @@ def check(
                 calm_inputs=calm_inputs,
                 terraform_plan=plan,
             )
+    except InvalidReviewPricing as exc:
+        emit_error(ctx, exc, code="invalid_configuration", exit_code=2)
+        return
     except (TypeError, ArithmeticError):
         emit_error(
             ctx,

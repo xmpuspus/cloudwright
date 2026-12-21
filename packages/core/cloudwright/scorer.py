@@ -248,11 +248,16 @@ class Scorer:
         score = 60.0  # base score
 
         if spec.cost_estimate and spec.cost_estimate.breakdown:
-            total = spec.cost_estimate.monthly_total
+            estimate = spec.cost_estimate
+            total = estimate.monthly_total
+            incomplete = bool(estimate.unpriced_components or estimate.omitted_transfer_connections)
             n_comps = len(spec.components)
 
-            avg = total / n_comps if n_comps > 0 else 0
-            details.append(f"${total:,.2f}/mo across {n_comps} components (avg ${avg:,.2f}/component)")
+            if incomplete:
+                details.append(f"Priced subtotal: ${total:,.2f}/mo. The full cost is unknown.")
+            else:
+                avg = total / n_comps if n_comps > 0 else 0
+                details.append(f"${total:,.2f}/mo across {n_comps} components (avg ${avg:,.2f}/component)")
 
             # Flag components consuming >40% of budget
             for item in spec.cost_estimate.breakdown:
@@ -261,20 +266,24 @@ class Scorer:
                         (
                             "cost-share",
                             item.component_id,
-                            f"{item.component_id} is {item.monthly / total:.0%} of total cost — consider optimization",
+                            f"{item.component_id} is {item.monthly / total:.0%} of "
+                            f"{'the priced subtotal' if incomplete else 'total cost'} — consider optimization",
                         )
                     )
                     score -= 10
 
             # Budget check
-            if spec.constraints and spec.constraints.budget_monthly:
+            if spec.constraints and spec.constraints.budget_monthly is not None:
                 budget = spec.constraints.budget_monthly
-                if total <= budget:
+                if total > budget:
+                    score -= 20
+                    qualification = "at least " if incomplete else ""
+                    recs.append(("over-budget", None, f"Over budget by {qualification}${total - budget:,.2f}"))
+                elif incomplete:
+                    details.append("Budget status is unknown until the full cost is available.")
+                else:
                     score += 20
                     details.append(f"Under budget (${total:,.2f} / ${budget:,.2f})")
-                else:
-                    score -= 20
-                    recs.append(("over-budget", None, f"Over budget by ${total - budget:,.2f}"))
 
             # Free-tier services boost
             free_count = sum(1 for item in spec.cost_estimate.breakdown if item.monthly == 0)

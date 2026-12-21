@@ -108,6 +108,8 @@ class CostEstimate(BaseModel):
     breakdown: list[ComponentCost] = Field(default_factory=list)
     data_transfer_monthly: float = 0.0
     currency: str = "USD"
+    pricing_tier: str | None = None
+    workload_profile: str | None = None
     # Historically stamped with date.today(), which claimed same-day freshness
     # for pricing data that may be months stale. Now set from the catalog's own
     # refresh timestamp when available (see CostEngine.estimate), falling back
@@ -176,6 +178,7 @@ class ValidationCheck(BaseModel):
     recommendation: str = ""
     subjects: list[str] = Field(default_factory=list, exclude=True)
     subject_kind: Literal["component", "region"] = Field(default="component", exclude=True)
+    region_subjects: list[tuple[str, str]] = Field(default_factory=list, exclude=True)
     connection_subjects: list[tuple[str, str, int | None]] = Field(default_factory=list, exclude=True)
     connection_qualifiers: list[tuple[ConnectionKind, str]] = Field(default_factory=list, exclude=True)
 

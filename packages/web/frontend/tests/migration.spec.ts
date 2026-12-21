@@ -41,6 +41,33 @@ async function save(page: Page, name: string) {
   return { filename: file.suggestedFilename(), buffer: await readFile(await file.path()) };
 }
 
+test("the packaged demo shows complete and missing subscriber evidence", async ({ page }, info) => {
+  await openMigration(page);
+  const scenario = page.getByLabel("Example evidence");
+  const runDemo = page.getByRole("button", { name: "Run PH telco proof project" });
+  const counts = page.getByLabel("Migration result counts");
+  await expect(scenario).toHaveValue("complete");
+  await runDemo.click();
+  await expect(page.getByRole("heading", { name: "Ready to close" })).toBeVisible();
+  await expect(counts).toContainText("22 passed");
+  await page.getByLabel("Example evidence").selectOption("missing-evidence");
+  await expect(page.getByRole("heading", { name: "Ready to close" })).toHaveCount(0);
+  await runDemo.click();
+  await expect(page.getByRole("heading", { name: "Blocked from closing" })).toBeVisible();
+  await expect(counts).toContainText("21 passed");
+  await expect(counts).toContainText("1 missing");
+  await expect(counts).toContainText("1 blocking");
+  const blockers = page.getByRole("region", { name: "Closure blockers" });
+  await expect(blockers).toContainText("Required from");
+  await page.getByRole("status").filter({ hasText: "Blocked from closing" })
+    .screenshot({ path: info.outputPath("demo-blocked.png"), animations: "disabled" });
+  await blockers.screenshot({ path: info.outputPath("demo-blockers.png"), animations: "disabled" });
+  await scenario.selectOption("complete");
+  await runDemo.click();
+  await expect(page.getByRole("heading", { name: "Ready to close" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Closure blockers" })).toHaveCount(0);
+});
+
 test("edit and round-trip the five-wave PH telecommunications assessment and evidence", async ({ page }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openMigration(page);

@@ -432,5 +432,7 @@ def _slim_for_modify(spec: ArchSpec) -> str:
             "min_instances",
             "max_instances",
         }
+        if comp.get("provider") == "gcp" and comp.get("service") == "cloud_sql":
+            keep_keys.update({"tier", "availability_type", "database_version", "multi_az"})
         comp["config"] = {k: v for k, v in cfg.items() if k in keep_keys}
     return json.dumps(data, indent=2)

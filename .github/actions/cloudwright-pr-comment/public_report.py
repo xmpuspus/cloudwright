@@ -67,7 +67,7 @@ def _hash(value):
     return value if isinstance(value, str) and SAFE_HASH.fullmatch(value) else None
 
 
-def _expense(cost):
+def project_expense(cost):
     estimate = object_or_empty(cost)
     rows = list_or_empty(estimate.get("breakdown"))
     priced = sum(
@@ -88,6 +88,14 @@ def _expense(cost):
     }
 
 
+def _visible_scalar(value):
+    if type(value) in (int, bool) and abs(value) <= 10**9:
+        return value
+    if type(value) is float and abs(value) <= 10**9 and value.is_integer():
+        return int(value)
+    return None
+
+
 def _change(row):
     path = tuple(list_or_empty(row.get("path")))
     if path and path[0] == row.get("subject"):
@@ -101,8 +109,8 @@ def _change(row):
         "subject": safe_id(row.get("subject")),
         "operation": operation if isinstance(operation, str) and operation in OPERATION_STATES else "change",
         "field": ".".join(path) if scalar_field else None,
-        "before": before if scalar_field and type(before) in (int, bool) and abs(before) <= 10**9 else None,
-        "after": after if scalar_field and type(after) in (int, bool) and abs(after) <= 10**9 else None,
+        "before": _visible_scalar(before) if scalar_field else None,
+        "after": _visible_scalar(after) if scalar_field else None,
     }
 
 
@@ -222,8 +230,8 @@ def project_review(review: dict) -> dict:
     decision = review.get("decision")
     if isinstance(decision, dict):
         decision = decision.get("verdict", decision.get("status"))
-    base = _expense(cost.get("base"))
-    head = _expense(cost.get("head"))
+    base = project_expense(cost.get("base"))
+    head = project_expense(cost.get("head"))
     currency = object_or_empty(cost.get("head")).get("currency") or object_or_empty(cost.get("base")).get("currency")
     return {
         "fingerprint": _hash(review.get("fingerprint")),

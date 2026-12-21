@@ -59,6 +59,10 @@ def _load_yaml(path: str | os.PathLike) -> dict[str, Any] | None:
 class CostSummary:
     monthly_total: float | None
     breakdown: dict[str, float]  # component_id -> monthly cost
+    currency: str
+    priced_subtotal: float | None
+    pricing_tier: str | None
+    workload_profile: str | None
 
 
 def _summarize_cost(env: dict[str, Any] | None) -> CostSummary | None:
@@ -67,7 +71,13 @@ def _summarize_cost(env: dict[str, Any] | None) -> CostSummary | None:
     if not isinstance(estimate, dict):
         return None
     value = estimate.get("monthly_total")
-    total = float(value) if value is not None else None
+    incomplete = (
+        estimate.get("total_complete") is False
+        or bool(estimate.get("omitted_transfer_connections"))
+        or bool(estimate.get("unpriced_components"))
+    )
+    total = float(value) if value is not None and not incomplete else None
+    subtotal = estimate.get("priced_subtotal", value if incomplete else None)
     bd_list = estimate.get("breakdown") or []
     bd: dict[str, float] = {}
     for row in bd_list:
@@ -76,7 +86,14 @@ def _summarize_cost(env: dict[str, Any] | None) -> CostSummary | None:
         cid = str(row.get("component_id") or row.get("service") or "")
         if cid:
             bd[cid] = float(row.get("monthly") or 0.0)
-    return CostSummary(monthly_total=total, breakdown=bd)
+    return CostSummary(
+        monthly_total=total,
+        breakdown=bd,
+        currency=estimate.get("currency", "USD"),
+        priced_subtotal=float(subtotal) if subtotal is not None else None,
+        pricing_tier=estimate.get("pricing_tier"),
+        workload_profile=estimate.get("workload_profile"),
+    )
 
 
 def _summarize_components(spec: dict[str, Any] | None) -> dict[str, dict[str, str]]:
@@ -112,11 +129,7 @@ def _summarize_compliance(env: dict[str, Any] | None) -> dict[str, dict[str, Any
         if not fw:
             continue
         checks = r.get("checks") or []
-        failed = [
-            str(c.get("name", "?"))
-            for c in checks
-            if isinstance(c, dict) and not c.get("passed", True)
-        ]
+        failed = [str(c.get("name", "?")) for c in checks if isinstance(c, dict) and not c.get("passed", True)]
         out[fw] = {
             "passed": bool(r.get("passed", False)),
             "score": float(r.get("score") or 0.0),
@@ -156,17 +169,26 @@ def render(
     head_summary = _summarize_cost(head_cost)
     base_summary = _summarize_cost(base_cost)
 
-    head_total = head_summary.monthly_total if head_summary else 0.0
-    base_total = base_summary.monthly_total if base_summary else 0.0
+    head_total = head_summary.monthly_total if head_summary else (0.0 if head_spec is None else None)
+    base_total = base_summary.monthly_total if base_summary else (0.0 if base_spec is None else None)
     monthly_delta = head_total - base_total if head_total is not None and base_total is not None else None
+    if (
+        head_summary
+        and base_summary
+        and (
+            base_summary.currency != head_summary.currency
+            or base_summary.pricing_tier != head_summary.pricing_tier
+            or base_summary.workload_profile != head_summary.workload_profile
+        )
+    ):
+        monthly_delta = None
 
     head_components = _summarize_components(head_spec)
     base_components = _summarize_components(base_spec)
     added_ids = sorted(set(head_components) - set(base_components))
     removed_ids = sorted(set(base_components) - set(head_components))
     changed_ids = sorted(
-        cid for cid in set(head_components) & set(base_components)
-        if head_components[cid] != base_components[cid]
+        cid for cid in set(head_components) & set(base_components) if head_components[cid] != base_components[cid]
     )
 
     head_compliance = _summarize_compliance(head_validate)
@@ -183,20 +205,25 @@ def render(
 
     # Cost summary
     lines.append("### Cost")
-    if base_summary is None and head_summary is not None:
+    if base_spec is None and base_summary is None and head_summary is not None:
         lines.append(f"- New spec — monthly cost: **{_format_money(head_total)}**")
-    elif head_summary is None and base_summary is not None:
+    elif head_spec is None and head_summary is None and base_summary is not None:
         lines.append(f"- Spec removed — was **{_format_money(base_total)}**/mo")
     elif head_summary is None and base_summary is None:
         lines.append("- Cost data unavailable for both base and head.")
     elif monthly_delta is None:
-        lines.append(f"- Monthly: {_format_money(base_total)} → **{_format_money(head_total)}**. The difference is unknown.")
+        lines.append(
+            f"- Monthly: {_format_money(base_total)} → **{_format_money(head_total)}**. The difference is unknown."
+        )
     else:
         annual_delta = monthly_delta * 12
         lines.append(
             f"- Monthly: {_format_money(base_total)} → **{_format_money(head_total)}** "
             f"({_format_delta(monthly_delta)}, {_format_delta(annual_delta).replace('/mo', '/yr')})"
         )
+    for label, quote in (("Base", base_summary), ("Head", head_summary)):
+        if quote is not None and quote.monthly_total is None and quote.priced_subtotal is not None:
+            lines.append(f"- {label} priced subtotal: {_format_money(quote.priced_subtotal)}.")
 
     # Component diff
     if added_ids or removed_ids or changed_ids:
@@ -205,15 +232,19 @@ def render(
         if added_ids:
             for cid in added_ids:
                 comp = head_components[cid]
-                cost = (head_summary.breakdown.get(cid) if head_summary else None)
+                cost = head_summary.breakdown.get(cid) if head_summary else None
                 cost_str = f" ({_format_money(cost)}/mo)" if cost else ""
-                lines.append(f"- + **{comp['label']}** ({comp['service']}{', ' + comp['provider'] if comp['provider'] else ''}){cost_str}")
+                lines.append(
+                    f"- + **{comp['label']}** ({comp['service']}{', ' + comp['provider'] if comp['provider'] else ''}){cost_str}"
+                )
         if removed_ids:
             for cid in removed_ids:
                 comp = base_components[cid]
-                cost = (base_summary.breakdown.get(cid) if base_summary else None)
+                cost = base_summary.breakdown.get(cid) if base_summary else None
                 cost_str = f" (was {_format_money(cost)}/mo)" if cost else ""
-                lines.append(f"- - ~~{comp['label']}~~ ({comp['service']}{', ' + comp['provider'] if comp['provider'] else ''}){cost_str}")
+                lines.append(
+                    f"- - ~~{comp['label']}~~ ({comp['service']}{', ' + comp['provider'] if comp['provider'] else ''}){cost_str}"
+                )
         if changed_ids:
             for cid in changed_ids:
                 head_comp = head_components[cid]
@@ -250,7 +281,9 @@ def render(
                         lines.append(f"  - resolved: {', '.join(f'`{c}`' for c in fixed)}")
                 elif head_r:
                     status = "passed" if head_r["passed"] else "failed"
-                    lines.append(f"- **{fw}**: {status} (score {head_r['score']:.2f}, {len(head_r['failed_checks'])} failing checks)")
+                    lines.append(
+                        f"- **{fw}**: {status} (score {head_r['score']:.2f}, {len(head_r['failed_checks'])} failing checks)"
+                    )
                 elif base_r:
                     lines.append(f"- **{fw}**: removed from spec")
 

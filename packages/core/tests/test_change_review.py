@@ -429,3 +429,30 @@ def test_saved_quote_summary_uses_its_currency():
     head.cost_estimate.monthly_total = 715.75
     report = review_change(base, head, ChangeReviewOptions(saved=True))
     assert "+140.16 EUR/month" in report.summary_line()
+
+
+@pytest.mark.parametrize("selector", ["pricing_tier", "workload_profile"])
+def test_saved_quote_delta_requires_matching_pricing_assumptions(selector):
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+
+    base, head = spec("base"), spec("head-saved")
+    assumptions = {"pricing_tier": "on_demand", "workload_profile": "small"}
+    base.metadata["design_pricing"] = assumptions
+    head.metadata["design_pricing"] = {
+        **assumptions,
+        selector: {"pricing_tier": "reserved_1yr", "workload_profile": "large"}[selector],
+    }
+    report = review_change(base, head, ChangeReviewOptions(saved=True))
+    assert report.cost.delta_monthly is None
+    assert report.cost.base.monthly_total is not None
+    assert report.cost.head.monthly_total is not None
+
+
+def test_an_explicit_saved_workload_matters_even_when_the_tier_is_unknown():
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+
+    base, head = spec("base"), spec("head-saved")
+    base.cost_estimate.workload_profile = "small"
+    head.cost_estimate.workload_profile = "large"
+    report = review_change(base, head, ChangeReviewOptions(saved=True))
+    assert report.cost.delta_monthly is None

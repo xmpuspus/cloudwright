@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import dataclass
 
 from cloudwright.spec import ArchSpec, Connection, ValidationCheck, ValidationResult
 
@@ -250,16 +251,43 @@ def _services(spec: ArchSpec) -> set[str]:
 
 
 ConnectionSubject = tuple[str, str, int | None]
+LabelledConnectionSubject = tuple[ConnectionSubject, str, str]
+
+
+@dataclass(frozen=True)
+class ConnectionReviewScope:
+    parallel: frozenset[ConnectionSubject]
+    stable_labels: frozenset[LabelledConnectionSubject] | None = None
 
 
 def _connection_subject(connection: Connection) -> ConnectionSubject:
     return connection.source, connection.target, connection.port
 
 
-def parallel_connection_subjects(spec: ArchSpec) -> frozenset[ConnectionSubject]:
-    """Find endpoint groups that need an extra identity for paired findings."""
+def _parallel_connection_subjects(spec: ArchSpec) -> frozenset[ConnectionSubject]:
     counts = Counter(_connection_subject(connection) for connection in spec.connections)
     return frozenset(subject for subject, count in counts.items() if count > 1)
+
+
+def _unique_connection_labels(spec: ArchSpec, parallel: frozenset[ConnectionSubject]) -> set[LabelledConnectionSubject]:
+    counts = Counter(
+        (subject, connection.kind or "sync_request", connection.label)
+        for connection in spec.connections
+        if (subject := _connection_subject(connection)) in parallel and connection.label
+    )
+    return {identity for identity, count in counts.items() if count == 1}
+
+
+def connection_review_scope(head: ArchSpec, base: ArchSpec | None = None) -> ConnectionReviewScope:
+    """Qualify parallel links using only labels that uniquely match across both revisions."""
+    parallel = _parallel_connection_subjects(head)
+    if base is None:
+        return ConnectionReviewScope(parallel)
+    parallel |= _parallel_connection_subjects(base)
+    if not parallel:
+        return ConnectionReviewScope(parallel)
+    stable = frozenset(_unique_connection_labels(base, parallel) & _unique_connection_labels(head, parallel))
+    return ConnectionReviewScope(parallel, stable)
 
 
 def _unencrypted_connections(spec: ArchSpec) -> list[Connection]:
@@ -769,18 +797,21 @@ def _check_fedramp(spec: ArchSpec) -> ValidationResult:
     # us-west-1 are NOT FedRAMP-authorized). We use explicit allowlists.
     locations = _get_locations(spec)
     unresolved = {provider for provider, region in locations if region is None}
-    unauthorized = {
-        region
+    unauthorized_locations = {
+        (provider, region)
         for provider, region in locations
         if region is not None and region not in _FEDRAMP_REGIONS.get(provider, set())
     }
+    unauthorized = {region for _, region in unauthorized_locations}
+    unknown_locations = {(provider, f"{provider} (location unknown)") for provider in unresolved}
     checks.append(
         ValidationCheck(
             name="authorized_regions",
             category="compliance",
             passed=not (unauthorized or unresolved),
-            subjects=sorted(unauthorized | {f"{provider} (location unknown)" for provider in unresolved}),
+            subjects=sorted(unauthorized | {region for _, region in unknown_locations}),
             subject_kind="region",
+            region_subjects=sorted(unauthorized_locations | unknown_locations),
             severity="critical",
             detail=_location_issues(
                 unauthorized, unresolved, "Unauthorized regions", "All deployment regions are FedRAMP-authorized"
@@ -884,7 +915,11 @@ def _check_gdpr(spec: ArchSpec) -> ValidationResult:
         "norwayeast",
     )
     unresolved = {provider for provider, region in locations if region is None}
-    non_eu = {region for _, region in locations if region is not None and not region.startswith(_eu_prefixes)}
+    non_eu = {
+        region
+        for provider, region in locations
+        if region is not None and not (region.startswith(_eu_prefixes) or (provider == "gcp" and region == "EU"))
+    }
     checks.append(
         ValidationCheck(
             name="data_residency",

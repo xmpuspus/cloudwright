@@ -44,6 +44,21 @@ interface CriterionResult {
   detail: string;
 }
 
+type DemoScenario = "complete" | "missing-evidence";
+
+interface AcceptanceCriterion {
+  id: string;
+  name: string;
+  blocking: boolean;
+  comparator: "eq" | "gte" | "lte" | "zero" | "true";
+  target_value: Scalar;
+  unit: string;
+  required_evidence: string;
+  wave: number | null;
+}
+
+const criterionOperators = { eq: "=", gte: "≥", lte: "≤", zero: "=", true: "=" };
+
 interface MigrationResult {
   project: {
     name: string;
@@ -61,7 +76,7 @@ interface MigrationResult {
       warnings: string[];
       economics: Economics;
     };
-    assurance: { criteria: { id: string; name: string; blocking: boolean }[] };
+    assurance: { criteria: AcceptanceCriterion[] };
   };
   evidence_pack?: {
     closed: boolean;
@@ -221,6 +236,7 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
   const [apiKeyDraft, setApiKeyDraft] = useState(apiKey);
   const [needsApiKey, setNeedsApiKey] = useState(false);
   const [isDemo, setIsDemo] = useState(false);
+  const [demoScenario, setDemoScenario] = useState<DemoScenario>("complete");
   const request = useRef<AbortController | null>(null);
   const inputRevision = useRef(0);
   const fileRevision = useRef({ project: 0, evidence: 0, inventory: 0, review: 0 });
@@ -321,7 +337,8 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
         name, { format: draft.format, content: draft.content },
       ]));
       const settings = action === "inventory" ? { observed_at: observedAt.trim() || null } : selectedPack;
-      const response = await fetch(`${apiBase}/migration/${action === "demo" ? action : action + "/document"}`, {
+      const endpoint = action === "demo" ? `demo?scenario=${demoScenario}` : `${action}/document`;
+      const response = await fetch(`${apiBase}/migration/${endpoint}`, {
         method: action === "demo" ? "GET" : "POST",
         headers: action === "demo" ? headers : { ...headers, "Content-Type": "application/json" },
         body: action === "demo" ? undefined : JSON.stringify({ ...documents, ...settings }),
@@ -363,7 +380,7 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
         setRunning(null);
       }
     }
-  }, [apiBase, apiKey, evidence, inventory, inventoryReview, observedAt, pack, project]);
+  }, [apiBase, apiKey, demoScenario, evidence, inventory, inventoryReview, observedAt, pack, project]);
 
   const submitApiKey = useCallback((event: React.FormEvent) => {
     event.preventDefault();
@@ -402,10 +419,26 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
             Open a project to calculate migration waves and costs. Add evidence to check its acceptance gates.
           </p>
         </div>
-        <button className="btn migration__run" onClick={() => void run("demo")} disabled={busy}>
-          {running === "demo" ? <span className="spinner" /> : <Icon name="route" size={15} />}
-          {running === "demo" ? "Running proof project..." : "Run PH telco proof project"}
-        </button>
+        <div>
+          <label className="field-label" htmlFor="migration-scenario">Example evidence</label>
+          <select id="migration-scenario" className="field" value={demoScenario} disabled={busy}
+            onChange={(event) => {
+              setDemoScenario(event.target.value as DemoScenario);
+              if (isDemo) invalidate();
+            }}>
+            <option value="complete">Complete evidence</option>
+            <option value="missing-evidence">Missing subscriber reconciliation</option>
+          </select>
+          <button className="btn migration__run" onClick={() => void run("demo")} disabled={busy}>
+            {running === "demo" ? <span className="spinner" /> : <Icon name="route" size={15} />}
+            {running === "demo" ? "Running proof project..." : "Run PH telco proof project"}
+          </button>
+        </div>
+      </div>
+
+      <div className="migration__boundary">
+        <Icon name="shield" size={16} />
+        <span>This view plans and checks evidence. It does not move data or change systems.</span>
       </div>
 
       <div className="migration-editors">
@@ -542,7 +575,7 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
           >
             <div>
               {isDemo && <span className="migration__proof">PH telecommunications proof project</span>}
-              <h3>{evidencePack ? (evidencePack.closed ? "Ready to close" : "Blocked") :
+              <h3>{evidencePack ? (evidencePack.closed ? "Ready to close" : isDemo ? "Blocked from closing" : "Blocked") :
                 (result.assessment.transition.complete ? "Plan ready for evidence" : "Plan blocked")}</h3>
               <p>{result.project.name}</p>
             </div>
@@ -634,7 +667,7 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
               <div className="migration__section-head">
                 <div>
                   <p className="migration__context">Acceptance contract</p>
-                  <h3 id="migration-evidence-title">Why it can close</h3>
+                  <h3 id="migration-evidence-title">Closure evidence</h3>
                 </div>
                 {evidencePack && <span>{evidencePack.passed}/{evidencePack.results.length} passed</span>}
               </div>
@@ -644,6 +677,23 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
                     <li key={criterion.id}>{criterion.name}{criterion.blocking ? " · Required" : ""}</li>
                   ))}
                 </ul>
+              )}
+              {evidencePack && evidencePack.blocking_failures > 0 && (
+                <section className="callout callout--danger" aria-label="Closure blockers">
+                  <h4>What blocks closure</h4>
+                  {evidencePack.results.filter((item) => item.blocking && !item.passed).map((item) => {
+                    const gate = result.assessment.assurance.criteria.find((criterion) => criterion.id === item.criterion_id);
+                    return (
+                      <div key={item.criterion_id}>
+                        <strong>{item.name}{gate?.wave != null && ` · Wave ${gate.wave}`}</strong>
+                        <p>{item.detail}</p>
+                        {gate && (
+                          <p>Required from {gate.required_evidence}: {criterionOperators[gate.comparator]} {displayValue(gate.target_value)}{gate.unit === "percent" ? "%" : ` ${gate.unit}`}</p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </section>
               )}
               <div className="migration__evidence-groups">
                 {Object.entries(evidenceByCategory).map(([category, items]) => (

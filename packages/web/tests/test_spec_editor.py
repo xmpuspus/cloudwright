@@ -26,6 +26,12 @@ def test_packaged_example_opens_without_generation(client):
     assert sample.json()["spec"] == ArchSpec.from_yaml(template.read_text(encoding="utf-8")).model_dump(mode="json")
 
 
+def test_invalid_architecture_returns_a_pricing_input_error(client):
+    response = client.post("/api/cost", json={"spec": {"provider": "bogus"}})
+    assert response.status_code == 422, response.text
+    assert response.json() == {"detail": "Invalid ArchSpec for pricing."}
+
+
 @pytest.mark.parametrize("format", ["json", "yaml"])
 def test_open_spec_preserves_zero_and_unknown_fields_supported_by_archspec(client, format):
     spec = ArchSpec.model_validate(client.get("/api/spec/example").json()["spec"])
@@ -248,3 +254,20 @@ def test_architecture_download_uses_a_utf8_filename_parameter(client):
         "attachment; filename=architecture.yaml; filename*=UTF-8''%E6%9D%B1%E4%BA%AC.yaml"
     )
     assert ArchSpec.from_yaml(response.text).name == "東京"
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        chr(0xD800),
+        'name: Fixture\nprovider: aws\nmetadata:\n  value: "\\uD800"\n',
+        'name: Fixture\nprovider: aws\nmetadata:\n  "\\uD800": value\n',
+    ],
+)
+def test_open_spec_rejects_non_utf8_document_text(client, document):
+    from json import dumps
+
+    body = dumps({"document": document, "format": "yaml"})
+    response = client.post("/api/spec/open", content=body, headers={"Content-Type": "application/json"})
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Architecture files must contain valid UTF-8 text"

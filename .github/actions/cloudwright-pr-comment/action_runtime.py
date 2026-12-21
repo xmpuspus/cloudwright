@@ -5,18 +5,22 @@ from __future__ import annotations
 import json
 import os
 import re
+import selectors
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path, PurePosixPath
 
+import yaml
 from public_report import (
     DEFAULT_MARKER,
     MARKER_RE,
-    money,
     object_or_empty,
     project_calm,
+    project_expense,
     project_plan,
     project_review,
     public_path,
@@ -29,6 +33,7 @@ REPOSITORY = re.compile(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+")
 KNOWN_CHECKS = {"validate", "cost", "score", "analyze", "lint", "diff", "policy"}
 POLICY_REQUIREMENTS = {"no-introduced-blockers", "preview", "calm-pattern"}
 LIMIT = 2_000_000
+DEFAULT_ARCHITECTURE = "cloudwright.yaml"
 
 
 class ReviewError(ValueError):
@@ -36,12 +41,53 @@ class ReviewError(ValueError):
 
 
 def _run(args, *, stdin=None, timeout=90):
-    try:
-        return subprocess.run(args, input=stdin, capture_output=True, timeout=timeout, check=False)
-    except subprocess.TimeoutExpired:
-        raise ReviewError(f"{args[0]} timed out.") from None
-    except OSError:
-        raise ReviewError(f"{args[0]} could not start.") from None
+    deadline = time.monotonic() + timeout
+    # A file supplies the small request body without blocking either output pipe.
+    with tempfile.TemporaryFile() as request:
+        if stdin is not None:
+            request.write(stdin)
+            request.seek(0)
+        try:
+            child = subprocess.Popen(
+                args,
+                stdin=request if stdin is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+            )
+        except OSError:
+            raise ReviewError(f"{args[0]} could not start.") from None
+        with child, selectors.DefaultSelector() as streams:
+            try:
+                for pipe in (child.stdout, child.stderr):
+                    streams.register(pipe, selectors.EVENT_READ, bytearray())
+                stdout, stderr = (streams.get_key(pipe).data for pipe in (child.stdout, child.stderr))
+                remaining = LIMIT
+                while streams.get_map():
+                    ready = streams.select(max(0, deadline - time.monotonic()))
+                    if not ready or time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(args, timeout)
+                    for key, _ in ready:
+                        chunk = os.read(key.fd, min(65536, remaining + 1))
+                        if not chunk:
+                            streams.unregister(key.fd)
+                            continue
+                        remaining -= len(chunk)
+                        if remaining < 0:
+                            raise ReviewError(f"{args[0]} exceeded the 2 MB output limit.")
+                        key.data.extend(chunk)
+                code = child.wait(timeout=max(0, deadline - time.monotonic()))
+                return subprocess.CompletedProcess(args, code, bytes(stdout), bytes(stderr))
+            except subprocess.TimeoutExpired:
+                raise ReviewError(f"{args[0]} timed out.") from None
+            except OSError:
+                raise ReviewError(f"{args[0]} output could not be read.") from None
+            finally:
+                if child.returncode is None:
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
 
 
 def _csv(value, options=None):
@@ -85,8 +131,9 @@ def _blob(revision, name):
     return result.stdout
 
 
-def _changed_paths(base, head):
-    result = _git("diff", "--name-status", "-z", "--find-renames", base, head, "--")
+def _changed_paths(base, head, *, pr):
+    options = ("--merge-base",) if pr else ()
+    result = _git("diff", "--name-status", "-z", "--find-renames", *options, base, head, "--")
     if result.returncode or len(result.stdout) > LIMIT:
         raise ReviewError("Git could not provide a bounded base-to-head change list.")
     fields = iter(result.stdout.decode("utf-8", errors="surrogateescape").split("\0")[:-1])
@@ -171,14 +218,21 @@ def _invoke(command, *args, allowed=(0,)):
 
 
 def _evaluate_policy(report, head, policy, workload, fail_on):
-    from cloudwright.cost import CostEngine
-    from cloudwright.policy import PolicyEngine
-    from cloudwright.spec import ArchSpec
-
     try:
+        from cloudwright.cost import CostEngine
+        from cloudwright.design_constraints import design_options
+        from cloudwright.policy import PolicyEngine
+        from cloudwright.spec import ArchSpec
+
         engine = PolicyEngine()
         rules = engine.load_rules(policy)
-        current = CostEngine().price(ArchSpec.from_file(head), workload_profile=workload or None, require_known=True)
+        spec = ArchSpec.from_file(head)
+        pricing = design_options(spec, workload_profile=workload or None)
+        if workload and pricing.workload_profile is None:
+            raise ValueError("Unsupported workload profile.")
+        current = CostEngine().price(
+            spec, pricing_tier=pricing.pricing_tier, workload_profile=pricing.workload_profile, require_known=True
+        )
         estimate = current.cost_estimate
         if estimate is None:
             raise ValueError("No current estimate is available.")
@@ -245,12 +299,26 @@ def _supplemental(report, checks, files, frameworks, workload, fail_on):
     if "cost" in checks and not report["review"]:
         args = ["--workload-profile", workload] if workload else []
         data, _ = _invoke("cost", head, *args)
-        amount = money(object_or_empty(data.get("estimate")).get("monthly_total"))
-        diagnostics.append(
-            f"Head-only monthly estimate: {amount:,.2f}."
-            if amount is not None
-            else "Head-only monthly estimate unavailable."
+        estimate = object_or_empty(data.get("estimate"))
+        coverage = project_expense(estimate)
+        currency = estimate.get("currency")
+        unit = f"{currency} " if isinstance(currency, str) and re.fullmatch(r"[A-Z]{3}", currency) else ""
+        total = coverage["monthly_total"]
+        subtotal = coverage["priced_subtotal"]
+        incomplete = (
+            estimate.get("total_complete") is False or coverage["unpriced_count"] or coverage["omitted_transfers"]
         )
+        if incomplete or total is None:
+            diagnostics.append("Head-only monthly estimate unavailable.")
+            if incomplete:
+                if subtotal is not None:
+                    diagnostics.append(f"Head-only priced subtotal: {unit}{subtotal:,.2f}.")
+                diagnostics.append(
+                    f"Unpriced components: {coverage['unpriced_count']}. "
+                    f"Omitted transfer estimates: {coverage['omitted_transfers']}."
+                )
+        else:
+            diagnostics.append(f"Head-only monthly estimate: {unit}{total:,.2f}.")
     if "score" in checks:
         data, _ = _invoke("score", head)
         grade = object_or_empty(data.get("score")).get("grade")
@@ -283,55 +351,110 @@ def _supplemental(report, checks, files, frameworks, workload, fail_on):
     return worst
 
 
+def _terraform_path(path):
+    return path.lower().endswith((".tf", ".tf.json", ".tfstate", ".tfstate.backup"))
+
+
 def _candidate_architecture(path):
     location = PurePosixPath(path)
-    if location.suffix.lower() not in (".yaml", ".yml", ".json") or path.startswith(".github/"):
+    if (
+        location.suffix.lower() not in (".yaml", ".yml", ".json")
+        or path.startswith(".github/")
+        or _terraform_path(path)
+    ):
         return False
-    return path.startswith("examples/change-review/") or bool(
-        re.search(r"(?:^|[-_.])(?:arch|architecture|spec|archspec)(?:$|[-_.])", location.stem.lower())
+    return (
+        path == DEFAULT_ARCHITECTURE
+        or path.startswith("examples/change-review/")
+        or bool(re.search(r"(?:^|[-_.])(?:arch|architecture|spec|archspec)(?:$|[-_.])", location.stem.lower()))
     )
 
 
-def _inputs(report, scratch, opts):
+def _discovery_shape(content, path):
+    if content is None:
+        return "absent"
+    try:
+        data = json.loads(content) if PurePosixPath(path).suffix.lower() == ".json" else yaml.safe_load(content)
+    except (ValueError, yaml.YAMLError, RecursionError):
+        return "invalid"
+    if isinstance(data, dict) and (
+        isinstance(data.get("components"), list)
+        or (
+            "name" in data
+            and (
+                len(data) == 1
+                or any(name in data for name in ("components", "connections", "constraints", "provider", "region"))
+            )
+        )
+    ):
+        return "architecture"
+    return "other"
+
+
+def _discover_path(report, base, head, path, renames, paths):
+    candidates = sorted(
+        {
+            renames.get(item, item)
+            for item in paths
+            if _candidate_architecture(item) and not _terraform_path(renames.get(item, item))
+        }
+    )
+    if len(candidates) > 100:
+        raise ReviewError("Architecture discovery found more than 100 possible paths. Configure the architecture path.")
+    originals = {new: old for old, new in renames.items()}
+    current, historical, invalid = [], [], []
+    for candidate in candidates:
+        original = originals.get(candidate, candidate)
+        head_shape = _discovery_shape(_blob(head, candidate), candidate)
+        if head_shape == "architecture":
+            current.append(candidate)
+        elif _discovery_shape(_blob(base, original), original) == "architecture":
+            historical.append(candidate)
+        elif head_shape == "invalid":
+            invalid.append(candidate)
+    if current or historical:
+        report["diagnostics"].append(f"Selected one of {len(current) + len(historical)} changed architecture paths.")
+        return (current or historical)[0]
+    if len(invalid) == 1:
+        # Let the CLI give its normal input error for a lone malformed candidate.
+        return invalid[0]
+    if any(_blob(revision, DEFAULT_ARCHITECTURE) is not None for revision in (head, base)):
+        path = DEFAULT_ARCHITECTURE
+    report["diagnostics"].append("Used the default architecture because no changed path matched discovery.")
+    return path
+
+
+def _inputs(report, scratch, opts, *, needs_baseline):
     pr = opts.get("CW_EVENT") == "pull_request"
     base_input, head_input = opts.get("CW_BASE_SHA", ""), opts.get("CW_HEAD_SHA", "")
     if pr and (not SHA.fullmatch(base_input) or not SHA.fullmatch(head_input)):
         raise ReviewError("The PR event did not supply full base and head commit identities.")
     head = _commit(head_input or "HEAD")
+    manual_baseline = opts.get("CW_OLD_SPEC") if not pr else None
     base_ref = base_input or opts.get("CW_BASE_REF")
     if base_ref:
         base = _commit(base_ref)
-    elif not pr and opts.get("CW_OLD_SPEC"):
+    elif manual_baseline and not opts.get("CW_POLICY_FILE"):
         base = None
     else:
-        parent = _git("rev-parse", "--verify", "HEAD~1")
+        parent = _git("rev-parse", "--verify", f"{head}^1")
         if parent.returncode == 0:
-            base = _commit("HEAD~1")
+            base = _commit(f"{head}^1")
         else:
-            current = _git("cat-file", "commit", "HEAD")
+            current = _git("cat-file", "commit", head)
             headers = current.stdout.split(b"\n\n", 1)[0].splitlines()
-            if current.returncode or any(header.startswith(b"parent ") for header in headers):
+            if current.returncode or (needs_baseline and any(header.startswith(b"parent ") for header in headers)):
                 raise ReviewError(
                     "The baseline revision is unavailable. Check out the repository with its base history."
                 )
             base = None
-    report.update(base_sha=base, head_sha=head)
-    renames, paths = _changed_paths(base, head) if base else ({}, set())
-    report["terraform_changes"] = sum(
-        path.endswith(
-            (".tf", ".tf.json", ".tfstate", ".tfstate.backup", ".tfvars", ".tfvars.json", ".terraform.lock.hcl")
-        )
-        for path in paths
-    )
+    report.update(base_sha=None if manual_baseline else base, head_sha=head)
+    renames, paths = _changed_paths(base, head, pr=pr) if base and not manual_baseline else ({}, set())
+    report["terraform_changes"] = sum(map(_terraform_path, paths))
 
     path = _path(opts.get("CW_SPEC", ""))
     if pr and opts.get("CW_DISCOVER_SPEC") == "true":
-        candidates = sorted({renames.get(item, item) for item in paths if _candidate_architecture(item)})
-        if candidates:
-            path = candidates[0]
-            report["diagnostics"].append(f"Selected one of {len(candidates)} changed architecture paths.")
-        else:
-            report["diagnostics"].append("Used the default architecture because no changed path matched discovery.")
+        path = _discover_path(report, base, head, path, renames, paths)
     old_path = next((old for old, new in renames.items() if new == path), path)
     new_path = renames.get(path, path)
     report["head_spec"] = public_path(new_path)
@@ -344,11 +467,12 @@ def _inputs(report, scratch, opts):
         if not current.resolve().is_relative_to(workspace):
             raise ReviewError("The generated architecture input must stay inside the workspace.")
         head_blob = _read_local_input(current, missing_ok=True)
-    base_blob = _blob(base, old_path) if base else None
-    if not pr and opts.get("CW_OLD_SPEC"):
-        old_path = opts["CW_OLD_SPEC"]
+    if manual_baseline:
+        old_path = manual_baseline
         base_blob = _read_local_input(Path(old_path))
         report["manual_baseline"] = True
+    else:
+        base_blob = _blob(base, old_path) if base else None
     report["architecture_changed"] = old_path != new_path or base_blob != head_blob
     before = _materialize_spec(scratch, "before", old_path, base_blob)
     after = _materialize_spec(scratch, "after", new_path, head_blob)
@@ -450,7 +574,8 @@ def assess(scratch: Path, opts: dict[str, str]) -> tuple[dict, int]:
         workload = opts.get("CW_WORKLOAD", "")
         if fail_on not in ("error", "warning", "none") or (workload and not safe_id(workload)):
             raise ReviewError("The single-spec severity or workload option was invalid.")
-        base, head, policy_file = _inputs(report, scratch, opts)
+        needs_baseline = bool(requirements or "diff" in checks or opts.get("CW_POLICY_FILE"))
+        base, head, policy_file = _inputs(report, scratch, opts, needs_baseline=needs_baseline)
         plan_flags = _plan_flags(scratch, opts)
         calm_flags = _calm_flags(report, scratch, opts)
         missing_policy = calm_flags is None
@@ -676,7 +801,10 @@ def post():
     if not _contains_pair(body, base, head):
         raise ReviewError("The redacted comment describes a different pair of revisions.")
     comments = f"repos/{repo}/issues/{number}/comments"
-    existing = _find_comment(comments, marker, author)
+    # A stale duplicate can have an older ID than the current report.
+    existing = _find_comment(comments, marker, author, pair=(base, head))
+    if existing is None:
+        existing = _find_comment(comments, marker, author)
     live = _live_pair(repo, number)
     if live != (base, head):
         label = "base" if live[0] != base else "head"
@@ -708,13 +836,6 @@ def post():
         still_current = False
         message = "GitHub did not confirm the current PR revisions after delivery."
     if not still_current:
-        if not existing:
-            _discard_owned_create(repo, comment_id, author, body)
-        elif _comment_matches(repo, comment_id, author, body):
-            pending = (
-                f"{marker}\n## Cloudwright architecture review\n\nA review for the current revisions is pending.\n"
-            )
-            _gh_result(_gh(endpoint, "--method", "PATCH", "--input", "-", stdin=json.dumps({"body": pending}).encode()))
         _append(os.environ.get("GITHUB_STEP_SUMMARY"), f"\n{message}\n")
         raise ReviewError(message)
     action = "Updated" if existing else "Created"

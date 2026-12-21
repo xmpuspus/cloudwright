@@ -15,7 +15,9 @@ The paired check runs locally in the job using the installed Cloudwright package
 
 The comment identifies the base and head commits, the configured spec, current cost estimates and their monthly difference, structured architecture changes, and the finding lifecycle and policy result. The artifact keeps the redacted data for the same assessment. A missing baseline or head keeps the paired cost delta unknown. If Git identifies a rename, the workflow follows the old path at base and the new path at head. ArchSpecs may be YAML or JSON. On runs outside pull requests, a previous step can generate the architecture file inside the workspace. The report labels the checkout commit as the workspace commit when assessing those files.
 
-The supplied workflows trigger for changes to YAML, JSON, Terraform configuration, state, and action files. Discovery recognizes file names with `arch`, `architecture`, `spec` or `archspec` as distinct words, and files in `examples/change-review/`. It selects the first matching path in sorted order, reports how many matched, and excludes `.github/`. Set `CLOUDWRIGHT_SPEC_PATH` to assess a specific file. The report applies to the selected spec and identifies Terraform-related changes separately. Terraform-only changes can receive a plan review, and mixed changes can report both architecture and Terraform evidence. The supplied workflows leave preview evidence unavailable unless a saved plan is supplied. A required preview fails when its evidence is missing.
+The supplied workflows trigger for changes to YAML, JSON, Terraform, Terraform-state paths and action files. Discovery checks the paths changed from the PR merge base to the head. It recognizes root `cloudwright.yaml`, names with `arch`, `architecture`, `spec` or `archspec` as distinct words, and specs under `examples/change-review/`. It excludes Terraform JSON and `.github/`, chooses the first matching path in sorted order, and reports how many matched. With no matches, it uses tracked root `cloudwright.yaml` when available, then the workflow fallback.
+
+Set `CLOUDWRIGHT_SPEC_PATH` to assess a specific file. The report applies to the named spec and shows Terraform-related changes. Terraform-only changes can receive a plan review, and mixed changes can report both architecture and Terraform evidence. The supplied workflows leave preview evidence unavailable unless a saved plan is supplied. A required preview fails when its evidence is missing.
 
 When Architecture Check uses a custom policy, it evaluates the policy file from the base revision and reports proposed changes to that file. Its optional head-only checks report aggregate results. Published comments and artifacts contain selected comparison values, field changes, finding counts, status codes and provenance. Raw plans, specs, policy files, field values outside the display allowlist, and detailed subprocess diagnostics stay on the runner.
 
@@ -48,7 +50,7 @@ Add `require: no-introduced-blockers` to reject introduced blockers. Separate mu
 | `calm-map-path` | Empty | Baseline CALM relationship map |
 | `install-source` | `release` | Install a release or the checked-out candidate |
 | `release-version` | `1.12.0` | Exact version to install in release mode |
-| `comment` | `true` | Enable direct comment delivery in workflows using trusted action code. The supplied PR candidate workflow sets it to `false`. |
+| `comment` | `true` | Enable direct comment delivery in workflows using trusted action code. Serialize those jobs by PR and use one workflow per marker. The supplied PR candidate workflow sets this to `false` and uses the default-branch publisher. |
 | `artifact-name` (PR Preview) | Generated name | Use the publisher's expected name with the workflow run attempt suffix. |
 | `marker` | `<!-- cloudwright-pr-comment -->` | Reuse the comment with this first-line marker |
 | `github-token` | Job token | Token for the optional comment step |

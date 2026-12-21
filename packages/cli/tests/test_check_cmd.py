@@ -156,3 +156,35 @@ def test_export_calm_writes_and_returns_the_relationship_map(tmp_path):
     assert data["content"] == content.read_text()
     assert data["calm_mapping"] == json.loads(mapping.read_bytes())
     assert "database-access" in {row["id"] for row in data["calm_mapping"]["relationships"]}
+
+
+@pytest.mark.parametrize(("old", "new"), [("storage_gb: 100", "storage_gb: -1"), ("m5.large", "[m5.large]")])
+def test_check_returns_invalid_configuration_for_bad_current_price_inputs(tmp_path, old, new):
+    head = tmp_path / "head.yaml"
+    source = (FIXTURES / "head-fresh.yaml").read_text()
+    head.write_text(source.replace(old, new, 1))
+    result = run_check(FIXTURES / "base.yaml", head)
+    assert result.returncode == 2
+    assert json.loads(result.stdout)["error"]["code"] == "invalid_configuration"
+
+
+def test_check_saved_mode_skips_current_pricing_validation(tmp_path):
+    revision = tmp_path / "saved.yaml"
+    revision.write_text(
+        """name: Storage
+provider: aws
+region: us-east-1
+components:
+  - id: bucket
+    service: s3
+    provider: aws
+    label: Storage
+    config: {count: null}
+cost_estimate: {monthly_total: 25, region: us-east-1, breakdown: []}
+"""
+    )
+    result = run_check(revision, revision, "--saved")
+    assert result.returncode == 0, result.stderr
+    cost = json.loads(result.stdout)["data"]["review"]["cost"]
+    assert cost["head"]["status"] == "saved"
+    assert cost["delta_monthly"] == 0

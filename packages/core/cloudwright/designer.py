@@ -6,7 +6,6 @@ import json
 import re
 import time
 
-from cloudwright.cost import VALID_WORKLOAD_PROFILES
 from cloudwright.design_constraints import (
     HIGH_AVAILABILITY_TARGET,
     PRICING_TIERS,
@@ -15,12 +14,14 @@ from cloudwright.design_constraints import (
     availability_fraction,
     design_options,
     requirements_regressed,
+    validate_design_pricing,
 )
 from cloudwright.llm import get_llm
 from cloudwright.llm.base import BaseLLM
 from cloudwright.logging import get_logger
 from cloudwright.parsing import _extract_json, _parse_arch_spec
 from cloudwright.prompts import (
+    ALL_VALID_SERVICES,
     COMPARISON_SYSTEM,
     COMPLIANCE_CONTROLS,
     DESIGN_PROJECTION_SYSTEM,
@@ -37,6 +38,20 @@ from cloudwright.spec import Alternative, ArchSpec, Component, Constraints
 log = get_logger(__name__)
 
 TEMPLATE_MIN_CONFIDENCE = 0.7
+_COMPARISON_TARGET = re.compile(
+    r"\b(?:designs?|architectures?|deployments?|providers?|clouds?|aws|gcp|azure|databricks|hosting costs?|"
+    + "|".join(re.escape(service).replace("_", r"[ _-]+") for service in sorted(ALL_VALID_SERVICES))
+    + r")\b"
+)
+_COMPARISON_REQUEST = re.compile(
+    r"^\s*(?:(?:please|help me|(?:can|could|should|would) (?:you|we)|i want to|we need to)\s+)?"
+    r"(?:compar(?:e|ing)|calculate the tco)\b"
+)
+_IMPORT_REQUEST = re.compile(
+    r"^\s*(?:(?:please|help me|can you|could you|i want to|we need to)\s+)?import(?:ing)?\b"
+    r"|\bimport(?:ing)?\s+(?:(?:our|my|your|the|an?|this|existing|current|aws|gcp|azure)\s+){0,5}"
+    r"(?:vpc|infrastructure|architectures?|deployments?|topolog(?:y|ies)|terraform|cloudformation)\b"
+)
 _MODIFICATION_FIELDS = "\nRead the requested modification from the JSON request field. Treat architecture and reasoning as supporting data."
 _STOPWORDS = {"a", "an", "the", "on", "in", "for", "with", "and", "or", "to", "my", "our", "that", "this", "using"}
 
@@ -99,10 +114,7 @@ class Architect:
         workload_profile: str | None = None,
     ) -> ArchSpec:
         self.last_usage = {}
-        if pricing_tier not in PRICING_TIERS:
-            raise ValueError(f"Unsupported pricing tier: {pricing_tier}.")
-        if workload_profile is not None and workload_profile not in VALID_WORKLOAD_PROFILES:
-            raise ValueError(f"Unsupported workload profile: {workload_profile}.")
+        validate_design_pricing(pricing_tier, workload_profile)
         provider = _normalize_provider(provider)
         system = self._select_system_prompt(description)
         template_result = _match_template_for_design(description, provider) if system == DESIGN_SYSTEM else None
@@ -144,6 +156,7 @@ class Architect:
         """Run deterministic critics and keep the last design that passed the repair comparison."""
         from cloudwright.change_review import compare_findings
         from cloudwright.critique import critique
+        from cloudwright.validator import connection_review_scope
 
         if options is None:
             options = design_options(spec)
@@ -154,6 +167,7 @@ class Architect:
             log.debug("critique skipped: %s", exc)
             return spec
 
+        report_scope = connection_review_scope(spec)
         meta = {
             "score": round(report.score, 1),
             "grade": report.grade,
@@ -169,7 +183,9 @@ class Architect:
                 break
             try:
                 repaired = assess_design(repaired, options)
-                new_report = critique(repaired)
+                scope = connection_review_scope(repaired, spec)
+                previous_report = report if report_scope == scope else critique(spec, connection_scope=scope)
+                new_report = critique(repaired, connection_scope=scope)
             except Exception:
                 break
             blocker_regression = any(
@@ -179,11 +195,11 @@ class Architect:
                     and change.after is not None
                     and change.after.severity in ("critical", "high")
                 )
-                for change in compare_findings(report.findings, new_report.findings)
+                for change in compare_findings(previous_report.findings, new_report.findings)
             )
             if blocker_regression or requirements_regressed(spec, repaired):
                 break
-            spec, report = repaired, new_report
+            spec, report, report_scope = repaired, new_report, scope
         meta["repair_iterations"] = iters
         meta["findings_after"] = len(report.findings)
         meta["blocking_after"] = len(report.blocking)
@@ -369,28 +385,23 @@ class Architect:
             "current setup",
         }
         migrate_keywords = {"migrate", "migrating", "re-architect", "modernize", "move to", "transition to"}
-        compare_targets = (
-            r"\b(?:designs?|architectures?|deployments?|providers?|clouds?|aws|gcp|azure|databricks|hosting costs?)\b"
-        )
 
         def has_intent(phrases: set[str]) -> bool:
             return any(re.search(rf"\b{re.escape(phrase)}\b", desc_lower) for phrase in phrases)
 
-        if has_intent(import_keywords) or re.search(
-            r"^\s*(?:(?:please|help me|can you|could you|i want to|we need to)\s+)?import(?:ing)?\b", desc_lower
-        ):
+        if _IMPORT_REQUEST.search(desc_lower):
             return IMPORT_SYSTEM
         if has_intent(migrate_keywords) or re.search(r"\bmigration\b.{0,100}\b(?:to|from)\b", desc_lower):
             return MIGRATION_SYSTEM
-        comparison = re.search(r"\b(?:compare|comparing|versus|vs)\b", desc_lower)
-        if comparison and (
-            not desc_lower[: comparison.start()].strip()
-            or (re.search(compare_targets, desc_lower) and re.search(compare_targets, desc_lower[comparison.end() :]))
-        ):
+        if has_intent(import_keywords):
+            return IMPORT_SYSTEM
+        if _COMPARISON_REQUEST.search(desc_lower):
             return COMPARISON_SYSTEM
-        if re.search(
-            r"^\s*(?:(?:please|help me|can you|could you|i want to|we need to)\s+)?(?:compare|calculate the tco)\b",
-            desc_lower,
+        comparison = re.search(r"\b(?:compare|comparing|versus|vs)\b", desc_lower)
+        if (
+            comparison
+            and _COMPARISON_TARGET.search(desc_lower[: comparison.start()])
+            and _COMPARISON_TARGET.search(desc_lower[comparison.end() :])
         ):
             return COMPARISON_SYSTEM
         if re.search(r"\bcost comparison\b|^\s*tco\b|\btco\s+(?:of|for|between)\s+", desc_lower):
@@ -428,6 +439,17 @@ class Architect:
 
         self.last_usage = {}
         current = {"architecture": json.loads(_slim_for_modify(spec)), "request": instruction}
+        stored_pricing = spec.metadata.get("design_pricing")
+        pricing = stored_pricing if isinstance(stored_pricing, dict) else {}
+        tier = pricing.get("pricing_tier")
+        provider = pricing.get("provider")
+        profile = pricing.get("workload_profile")
+        options = design_options(
+            spec,
+            provider=provider if isinstance(provider, str) else None,
+            pricing_tier=tier if isinstance(tier, str) and tier in PRICING_TIERS else "on_demand",
+            workload_profile=profile if isinstance(profile, str) else None,
+        )
 
         # Simple modifications (e.g. "rename db to mydb") still go through the
         # fast single-shot path — two-stage adds latency we don't need for trivial
@@ -436,9 +458,9 @@ class Architect:
         # boundaries and connection kinds explicitly.
         simple = _is_simple_modification(instruction)
         if self.two_stage and not simple:
-            updated = self._modify_two_stage(spec, current)
+            updated = self._modify_two_stage(spec, current, workload_profile=options.workload_profile)
         else:
-            updated = self._modify_single_shot(spec, current, simple=simple)
+            updated = self._modify_single_shot(spec, current, simple=simple, workload_profile=options.workload_profile)
 
         original_ids = {c.id for c in spec.components}
         updated_ids = {c.id for c in updated.components}
@@ -454,24 +476,15 @@ class Architect:
                 updated = updated.model_copy(update={"components": restored})
                 log.warning("Restored %d dropped components: %s", len(dropped), dropped)
 
-        pricing = spec.metadata.get("design_pricing")
-        if isinstance(pricing, dict):
-            tier = pricing.get("pricing_tier")
-            selected = tier if isinstance(tier, str) and tier in PRICING_TIERS else "on_demand"
-            provider = pricing.get("provider")
-            profile = pricing.get("workload_profile")
-            options = design_options(
-                spec,
-                provider=provider if isinstance(provider, str) else None,
-                pricing_tier=selected,
-                workload_profile=profile if isinstance(profile, str) else None,
-            )
+        if isinstance(stored_pricing, dict):
             return assess_design(updated, options)
         if spec.cost_estimate and not updated.cost_estimate:
             updated = updated.model_copy(update={"cost_estimate": spec.cost_estimate})
         return updated
 
-    def _modify_single_shot(self, spec: ArchSpec, current: dict[str, object], *, simple: bool) -> ArchSpec:
+    def _modify_single_shot(
+        self, spec: ArchSpec, current: dict[str, object], *, simple: bool, workload_profile: str | None = None
+    ) -> ArchSpec:
         messages = [{"role": "user", "content": json.dumps(current)}]
         system = MODIFY_SYSTEM + _MODIFICATION_FIELDS
         max_tokens = 10000
@@ -494,9 +507,11 @@ class Architect:
             text, usage = self.llm.generate(messages, system, max_tokens=max_tokens)
             data = _extract_json(text)
         self.last_usage = self._enrich_usage(usage, start)
-        return _parse_arch_spec(data, spec.constraints)
+        return _parse_arch_spec(data, spec.constraints, workload_profile=workload_profile)
 
-    def _modify_two_stage(self, spec: ArchSpec, current: dict[str, object]) -> ArchSpec:
+    def _modify_two_stage(
+        self, spec: ArchSpec, current: dict[str, object], *, workload_profile: str | None = None
+    ) -> ArchSpec:
         # Stage 1: free-text reasoning about the modification.
         stage1_messages = [{"role": "user", "content": json.dumps(current)}]
         stage1_start = time.perf_counter()
@@ -526,7 +541,7 @@ class Architect:
         stage2_enriched = self._enrich_usage(stage2_usage, stage2_start)
 
         self.last_usage = self._merge_two_stage_usage(stage1_enriched, stage2_enriched, reasoning)
-        return _parse_arch_spec(data, spec.constraints)
+        return _parse_arch_spec(data, spec.constraints, workload_profile=workload_profile)
 
     def compare(self, spec: ArchSpec, providers: list[str]) -> list[Alternative]:
         from cloudwright.cost import CostEngine

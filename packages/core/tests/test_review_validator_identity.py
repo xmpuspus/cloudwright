@@ -271,3 +271,69 @@ def test_missing_exported_gcp_zone_cannot_pass_regional_policy(framework, region
         and row.after.message == check.detail
         for row in review.findings
     )
+
+
+def test_parallel_label_only_rename_keeps_the_existing_policy_finding():
+    base = ArchSpec.from_file(FIXTURE)
+    base.connections = [
+        Connection(source="web", target="db", protocol=protocol, port=8080, kind="sync_request", label=label)
+        for protocol, label in [("HTTP", "API"), ("HTTPS", "Events")]
+    ]
+    head = base.model_copy(deep=True)
+    head.connections[0].label = "API main route"
+    head.connections.reverse()
+
+    options = ChangeReviewOptions(compliance=["hipaa"], requirements=["no-introduced-blockers"])
+    report = review_change(base, head, options)
+    rows = [row for row in report.findings if (row.after or row.before).code == "HIPAA:encryption_in_transit"]
+    assert report.decision == "satisfied"
+    assert [(row.disposition, row.introduced_blocker) for row in rows] == [("existing", False)]
+    [finding] = rows
+    assert finding.after.connection == finding.before.connection == ("web", "db", 8080)
+
+
+def test_duplicate_parallel_labels_preserve_occurrences_without_claiming_identity():
+    base = ArchSpec.from_file(FIXTURE)
+    base.connections = [
+        Connection(source="web", target="db", protocol=protocol, port=8080, kind="sync_request", label="API")
+        for protocol in ("HTTP", "HTTPS")
+    ]
+    head = base.model_copy(deep=True)
+    head.connections[0].protocol = "HTTPS"
+    head.connections[1].protocol = "HTTP"
+    options = ChangeReviewOptions(compliance=["hipaa"], requirements=["no-introduced-blockers"])
+    unchanged = review_change(base, head, options)
+    assert unchanged.introduced_blockers == 0
+
+    head.connections[0].protocol = "HTTP"
+    changed = review_change(base, head, options)
+    rows = [row for row in changed.findings if (row.after or row.before).code == "HIPAA:encryption_in_transit"]
+    assert changed.decision == "violated"
+    assert {(row.disposition, row.introduced_blocker) for row in rows} == {("existing", False), ("introduced", True)}
+
+
+def test_fedramp_keeps_provider_identity_for_the_same_unauthorized_region():
+    base = ArchSpec.from_file(FIXTURE).model_copy(update={"region": "us-west-1"})
+    head = base.model_copy(deep=True)
+    head.components.append(
+        Component(
+            id="azure-archive",
+            provider="azure",
+            service="blob_storage",
+            label="Archive",
+            config={"region": "us-west-1", "encryption": True},
+        )
+    )
+    options = ChangeReviewOptions(compliance=["fedramp"], requirements=["no-introduced-blockers"])
+    report = review_change(base, head, options)
+    rule = "FedRAMP Moderate:authorized_regions:us-west-1"
+    findings = [row for row in report.findings if row.after and row.after.rule_id == rule]
+    assert report.decision == "violated"
+    assert {(row.disposition, row.introduced_blocker) for row in findings} == {
+        ("existing", False),
+        ("introduced", True),
+    }
+    assert len({row.id for row in findings}) == 2
+    introduced = next(row for row in findings if row.introduced_blocker)
+    assert "azure" in introduced.after.message
+    assert "region_provider" not in introduced.model_dump()["after"]

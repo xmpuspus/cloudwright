@@ -6,10 +6,10 @@ from typing import Annotated
 import typer
 from cloudwright import Architect, Constraints
 from cloudwright.ascii_diagram import render_ascii, render_next_steps
+from cloudwright.design_constraints import validate_design_pricing
 from cloudwright.designer import (
     TEMPLATE_MIN_CONFIDENCE,
     _build_constraint_prompt,
-    _default_region,
     _design_input,
     _match_template_for_design,
     _normalize_provider,
@@ -39,7 +39,7 @@ def design(
             help="Cloud provider (new designs use the named provider or AWS)", autocompletion=_complete_provider
         ),
     ] = None,
-    region: Annotated[str | None, typer.Option(help="Primary region (defaults to the provider's usual region)")] = None,
+    region: Annotated[str | None, typer.Option(help="Require a deployment region")] = None,
     budget: Annotated[float | None, typer.Option(help="Monthly budget in USD")] = None,
     availability: Annotated[float | None, typer.Option(help="Availability target as a fraction or percent")] = None,
     compliance: Annotated[
@@ -61,12 +61,11 @@ def design(
     system = Architect._select_system_prompt(description)
     try:
         provider = _normalize_provider(provider)
+        validate_design_pricing(pricing_tier, workload_profile)
     except ValueError as e:
         emit_error(ctx, e)
     if provider is None and system == DESIGN_SYSTEM:
         provider = design_provider_default(description)
-    if region is None and provider is not None:
-        region = _default_region(provider)
     constraints = Constraints(
         regions=[region] if region else [],
         budget_monthly=budget,

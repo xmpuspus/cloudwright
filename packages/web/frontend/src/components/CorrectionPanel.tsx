@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { parseApiError } from "../lib/apiError";
+import { fetchWithApiKey } from "../lib/sessionApiKey";
 import { pricingOptions, type PricingOptions } from "../lib/pricingOptions";
 
 interface CorrectionChoice {
@@ -77,7 +78,7 @@ export default function CorrectionPanel({ spec, baseline, apiBase, revision }: C
     active.current = controller;
     setLoading(true);
     try {
-      const response = await fetch(apiBase + "/review/change", {
+      const response = await fetchWithApiKey(apiBase + "/review/change", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

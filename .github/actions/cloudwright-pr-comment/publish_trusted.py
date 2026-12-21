@@ -275,13 +275,14 @@ def _reported_price(estimate, *, legacy):
     complete_rows = priced is not None and priced == reported
     total, subtotal = estimate.get("monthly_total"), estimate.get("priced_subtotal")
     has_estimate = any(value is not None for value in (priced, reported, total, subtotal))
-    unknown_coverage = any(
+    unknown_coverage = has_estimate and any(
         field in estimate and estimate[field] is None for field in ("unpriced_count", "omitted_transfers")
     )
     partial = bool(
         unpriced
         or omitted
         or unknown_coverage
+        or (total is None and subtotal is not None)
         or (has_estimate and has_row_counts and not complete_rows)
         or estimate.get("status") == "partial"
     )

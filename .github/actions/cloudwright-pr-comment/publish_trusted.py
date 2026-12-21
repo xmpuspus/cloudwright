@@ -229,6 +229,13 @@ def price(value, currency, delta=False):
 
 
 def pricing_coverage(label, estimate, currency):
+    if estimate.get("status") in ("missing", "failed"):
+        return [f"- {label} pricing coverage is unavailable."]
+    measured = any(
+        estimate.get(key) is not None for key in ("monthly_total", "priced_subtotal", "priced_rows", "reported_rows")
+    )
+    if not measured and not any(estimate.get(key) for key in ("unpriced_count", "omitted_transfers", "confidence")):
+        return []
     lines = []
     subtotal = estimate.get("priced_subtotal")
     if subtotal is not None:
@@ -321,16 +328,16 @@ def _paired_prices(cost, base_expense, head_expense):
     base = _reported_price(base_expense, legacy=legacy)
     head = _reported_price(head_expense, legacy=legacy)
     comparable = base.comparable_omissions is not None and base.comparable_omissions == head.comparable_omissions
-    same_scope = base.omitted_transfer_scope_sha256 == head.omitted_transfer_scope_sha256
+    same_scope = (
+        base.omitted_transfer_scope_sha256 is not None
+        and base.omitted_transfer_scope_sha256 == head.omitted_transfer_scope_sha256
+    )
     if basis == "priced-subtotal":
         require(
             base.monthly_total is None and head.monthly_total is None and comparable,
             "Priced subtotal change requires comparable transfer coverage.",
         )
-        require(
-            base.omitted_transfer_scope_sha256 is not None and same_scope,
-            "Priced subtotal change requires matching transfer scope.",
-        )
+        require(same_scope, "Priced subtotal change requires matching transfer scope.")
     elif basis == "monthly-total":
         require(base.complete and head.complete, "Monthly total change requires complete pricing coverage.")
 

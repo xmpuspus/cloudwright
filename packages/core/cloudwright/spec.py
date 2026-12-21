@@ -239,13 +239,7 @@ class ArchSpec(BaseModel):
     def to_yaml(self) -> str:
         data = self.model_dump(exclude_none=True, exclude_defaults=False)
         cleaned = _clean_empty(data)
-        # Authored maps can distinguish an explicit empty or null value from an absent key.
-        for collection in ("components", "boundaries"):
-            for raw, item in zip(data.get(collection, []), cleaned.get(collection, []), strict=True):
-                if raw.get("config"):
-                    item["config"] = raw["config"]
-        if data["metadata"]:
-            cleaned["metadata"] = data["metadata"]
+        _restore_authored_maps(data, cleaned)
         return yaml.dump(cleaned, default_flow_style=False, sort_keys=False, allow_unicode=True)
 
     def to_json(self, indent: int = 2) -> str:
@@ -280,3 +274,16 @@ def _clean_empty(d: Any) -> Any:
     if isinstance(d, list):
         return [_clean_empty(i) for i in d]
     return d
+
+
+def _restore_authored_maps(raw: dict[str, Any], cleaned: dict[str, Any]) -> None:
+    """Keep explicit empty and null values in saved architecture maps."""
+    for collection in ("components", "boundaries"):
+        for original, item in zip(raw.get(collection, []), cleaned.get(collection, []), strict=True):
+            if original.get("config"):
+                item["config"] = original["config"]
+    if raw["metadata"]:
+        cleaned["metadata"] = raw["metadata"]
+    for original, item in zip(raw.get("alternatives", []), cleaned.get("alternatives", []), strict=True):
+        if "spec" in original:
+            _restore_authored_maps(original["spec"], item["spec"])

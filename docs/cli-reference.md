@@ -345,7 +345,7 @@ cloudwright plan <spec.yaml> [options]
 |---|---|---|
 | `--target` / `-t` | `terraform` | `terraform`, `pulumi-python`, `pulumi-ts` |
 | `--no-plan` | off | Skip the Terraform plan after validation (Terraform target only) |
-| `--timeout` | `180` | Seconds before the plan step is aborted |
+| `--timeout` | `180` | Seconds allowed for each tool subprocess |
 
 Examples:
 

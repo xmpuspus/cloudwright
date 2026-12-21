@@ -14,12 +14,15 @@ designer short-circuits the LLM. No API key, no cost, same result every run.
 from __future__ import annotations
 
 import argparse
-import sys
+import re
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Page, sync_playwright
 
 PROMPT = "three-tier web app with rds and alb on aws"
+# The web API allows 180 seconds each for Terraform initialization, validation and plan.
+PREVIEW_TIMEOUT_MS = 555_000
+PREVIEW_OUTCOME = re.compile(r"^Preview (passed|failed|blocked|unavailable)$")
 TABS = ["diagram", "cost", "validate", "compliance", "plan", "review", "export", "spec", "modify"]
 VIEWPORTS = {
     "desktop": (1440, 900),
@@ -47,6 +50,16 @@ def _design(page, base: str) -> None:
         timeout=60_000,
     )
     page.wait_for_timeout(600)
+
+
+def capture_preview(page: Page) -> None:
+    panel = page.locator("#panel-plan")
+    panel.get_by_role("button", name="Run preview", exact=True).click()
+    panel.locator("dl[aria-live='polite'], .callout.callout--danger").wait_for(timeout=PREVIEW_TIMEOUT_MS)
+    error = panel.locator(".callout.callout--danger")
+    if error.is_visible():
+        raise RuntimeError(f"Plan API error during preview: {error.inner_text()}")
+    panel.get_by_text(PREVIEW_OUTCOME).wait_for(timeout=5_000)
 
 
 def capture(base: str, out: Path, themes: list[str], viewports: list[str]) -> int:
@@ -120,8 +133,7 @@ def readme_shots(base: str, out: Path) -> int:
         shot("cloudwright-compliance-tab.png")
 
         page.get_by_role("tab", name="plan", exact=True).click()
-        page.get_by_role("button", name="Run plan").click()
-        page.wait_for_timeout(20000)
+        capture_preview(page)
         shot("cloudwright-plan-tab.png")
 
         page.get_by_role("tab", name="diagram", exact=True).click()

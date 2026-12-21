@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { parseApiError } from "../lib/apiError";
+import { apiKeyRequest, isSameOriginApi, savedApiKey, saveApiKey } from "../lib/sessionApiKey";
 import Icon from "./Icon";
 import "./MigrationPanel.css";
 
@@ -113,7 +114,6 @@ interface InventoryResult {
   };
 }
 
-const API_KEY_STORAGE = "cloudwright-api-key";
 const MAX_DOCUMENT_BYTES = 500_000;
 const documentNames = { project: "Project", evidence: "Evidence", inventory: "Inventory", review: "Inventory review" };
 type DocumentKind = keyof typeof documentNames;
@@ -122,14 +122,6 @@ type DocumentFormat = "yaml" | "json";
 type Draft = { content: string; format: DocumentFormat; name?: string };
 type FieldError = { loc: (string | number)[]; msg: string };
 const EMPTY_DRAFT: Draft = { content: "", format: "yaml" };
-
-function savedApiKey() {
-  try {
-    return sessionStorage.getItem(API_KEY_STORAGE) ?? "";
-  } catch {
-    return "";
-  }
-}
 
 function money(value: number, currency: string) {
   try {
@@ -232,8 +224,8 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
   });
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldError[]>([]);
-  const [apiKey, setApiKey] = useState(savedApiKey);
-  const [apiKeyDraft, setApiKeyDraft] = useState(apiKey);
+  const [apiKeyDraft, setApiKeyDraft] = useState("");
+  const [packKeyRevision, setPackKeyRevision] = useState(0);
   const [needsApiKey, setNeedsApiKey] = useState(false);
   const [isDemo, setIsDemo] = useState(false);
   const [demoScenario, setDemoScenario] = useState<DemoScenario>("complete");
@@ -244,14 +236,15 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch(`${apiBase}/migration/packs`, {
-      headers: apiKey ? { "X-API-Key": apiKey } : undefined,
+    const endpoint = `${apiBase}/migration/packs`;
+    fetch(endpoint, {
+      ...apiKeyRequest(endpoint, savedApiKey()),
       signal: controller.signal,
     }).then((response) => response.ok ? response.json() : null).then((data) => {
       if (!controller.signal.aborted && data) setPacks(data.packs);
     }).catch(() => {});
     return () => controller.abort();
-  }, [apiBase, apiKey]);
+  }, [apiBase, packKeyRevision]);
 
   useEffect(() => () => {
     request.current?.abort();
@@ -304,7 +297,7 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
     }
   };
 
-  const run = useCallback(async (action: Run, key = apiKey) => {
+  const run = useCallback(async (action: Run, key = savedApiKey()) => {
     request.current?.abort();
     const controller = new AbortController();
     const revision = inputRevision.current;
@@ -332,22 +325,26 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
         }
       }
       const selectedPack = pack === "$project" ? {} : { pack: pack === "$none" ? null : pack };
-      const headers: Record<string, string> = key ? { "X-API-Key": key } : {};
       const documents = Object.fromEntries(Object.entries(required).map(([name, draft]) => [
         name, { format: draft.format, content: draft.content },
       ]));
       const settings = action === "inventory" ? { observed_at: observedAt.trim() || null } : selectedPack;
-      const endpoint = action === "demo" ? `demo?scenario=${demoScenario}` : `${action}/document`;
-      const response = await fetch(`${apiBase}/migration/${endpoint}`, {
+      const path = action === "demo" ? `demo?scenario=${demoScenario}` : `${action}/document`;
+      const endpoint = `${apiBase}/migration/${path}`;
+      const authentication = apiKeyRequest(endpoint, key);
+      const headers = new Headers(authentication.headers);
+      if (action !== "demo") headers.set("Content-Type", "application/json");
+      const response = await fetch(endpoint, {
+        ...authentication,
         method: action === "demo" ? "GET" : "POST",
-        headers: action === "demo" ? headers : { ...headers, "Content-Type": "application/json" },
+        headers,
         body: action === "demo" ? undefined : JSON.stringify({ ...documents, ...settings }),
         signal: controller.signal,
       });
       if (!current()) return;
       if (response.status === 401) {
-        setNeedsApiKey(true);
-        return;
+        setNeedsApiKey(isSameOriginApi(endpoint));
+        throw new Error("This server requires its API key.");
       }
       if (!response.ok) {
         const payload = await response.clone().json().catch(() => null);
@@ -380,18 +377,15 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
         setRunning(null);
       }
     }
-  }, [apiBase, apiKey, demoScenario, evidence, inventory, inventoryReview, observedAt, pack, project]);
+  }, [apiBase, demoScenario, evidence, inventory, inventoryReview, observedAt, pack, project]);
 
   const submitApiKey = useCallback((event: React.FormEvent) => {
     event.preventDefault();
     const key = apiKeyDraft.trim();
     if (!key) return;
-    try {
-      sessionStorage.setItem(API_KEY_STORAGE, key);
-    } catch {
-      // The key still works for this page when browser storage is unavailable.
-    }
-    setApiKey(key);
+    saveApiKey(key);
+    setPackKeyRevision((revision) => revision + 1);
+    setApiKeyDraft("");
     setNeedsApiKey(false);
     void run(retry.current, key);
   }, [apiKeyDraft, run]);

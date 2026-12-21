@@ -8,7 +8,7 @@ cloudwright --json plan spec.yaml
 cloudwright --json plan spec.yaml --target pulumi-python
 ```
 
-The CLI attempts a preview by default. Use `--no-plan` for Terraform validation. This is the default mode of the MCP `plan_infrastructure` tool. Set `run_plan=true` in MCP to request a preview. Pulumi Python and TypeScript return a structured unsupported result for validate-only requests.
+The CLI attempts a preview by default. Use `--no-plan` for Terraform validation. This is the default mode of the MCP `plan_infrastructure` tool. Set `run_plan=true` in MCP to request a preview. Pulumi Python and TypeScript return a structured unsupported result for validate-only requests. Pulumi blocks preview when the exporter cannot represent every component.
 
 The CLI emits a `data` object even when the requested check fails and exits with status 1 for an unsuccessful result. The API returns the result from `POST /api/plan` and uses `run_plan` to select the mode. The web canvas shows the result of each step.
 
@@ -24,6 +24,10 @@ The CLI emits a `data` object even when the requested check fails and exits with
 For example, missing variables can leave Terraform validation passed and preview blocked with reason `missing_variables`. A deliberate validate-only run produces a skipped preview with reason `validate_only`. A successful Pulumi preview has no standalone validation result. A preview describes intended changes. Deployment requires a separate operation.
 
 Previews support up to 200 VM instances across the architecture. A larger preview request returns `resource_limit` before initialization. Terraform validation-only remains available for those architectures.
+
+Run `make test-preview` from the repository root after installing the Python test dependencies and populating the npm cache. It runs the planner and client fixtures in separate Python processes and compares the locked frontend build with the packaged files.
+
+Put Terraform 1.9.8 on PATH as `terraform` for the four provider-free integration cases in `make test-preview`. The target uses the bundled model cost map and ignores project dotenv files and local Terraform mirror and lock settings. Run the AWS export and cold registry cases separately with the mirror setup below.
 
 ## Use a pinned provider mirror
 

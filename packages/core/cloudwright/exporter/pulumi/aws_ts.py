@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING
 
 from cloudwright.exporter.pulumi.common import (
     _dns_name,
-    _safe_comment,
     _ts_string,
     _var_name,
     ts_replica_name,
@@ -81,8 +80,10 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
         ]
 
     elif svc == "ec2":
-        instance_type = ec2_instance_type(cfg)
         count = vm_count(cfg)
+        if count == 0:
+            return ""
+        instance_type = ec2_instance_type(cfg)
         replicas = replicas or ReplicaNames(spec)
         index = f"{var}_replica"
         lines += [
@@ -116,7 +117,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
             f"  instanceClass: {_ts_string(instance_class)},",
             f"  allocatedStorage: {int(cfg.get('allocated_storage', 20))},",
             "  username: dbUsername,",
-            "  password: dbPassword,",
+            '  password: new pulumi.Config().requireSecret("dbPassword"),',
             "  storageEncrypted: true,",
             "  backupRetentionPeriod: 7,",
             "  deletionProtection: true,",
@@ -360,23 +361,18 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
         ]
 
     else:
-        lines += [
-            "// " + _safe_comment(f"Unsupported AWS service: {svc}"),
-            "// " + _safe_comment(f"component: {c.id} ({label})"),
-        ]
+        lines.append("// Unsupported AWS service")
 
     return "\n".join(lines)
 
 
-def render_aws_preamble() -> list[str]:
+def render_aws_preamble(*, needs_default_subnets: bool, needs_default_ami: bool) -> list[str]:
     """Top-level AWS imports + lookups shared across the file."""
-    return [
+    lines = [
         'import * as aws from "@pulumi/aws";',
-        'import * as pulumi from "@pulumi/pulumi";',
         "",
         "const config = new pulumi.Config();",
         'const dbUsername = config.get("dbUsername") ?? "cloudwright_admin";',
-        'const dbPassword = config.requireSecret("dbPassword");',
         'const lambdaRoleArn = config.get("lambdaRoleArn") ?? "";',
         'const eksRoleArn = config.get("eksRoleArn") ?? "";',
         'const cloudfrontOriginDomain = config.get("cloudfrontOriginDomain") ?? "origin.example.com";',
@@ -384,12 +380,19 @@ def render_aws_preamble() -> list[str]:
         'const taskDefinitionArn = config.get("taskDefinitionArn") ?? "";',
         'const lambdaDeploymentPackage = new pulumi.asset.FileArchive("./lambda.zip");',
         "",
-        "const defaultVpc = aws.ec2.getVpcOutput({ default: true });",
-        "const defaultSubnets = aws.ec2.getSubnetsOutput({",
-        '  filters: [{ name: "vpc-id", values: [defaultVpc.id] }],',
-        "});",
-        "const amazonLinuxAmi = aws.ssm.getParameterOutput({",
-        '  name: "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",',
-        "});",
-        "",
     ]
+    if needs_default_subnets:
+        lines += [
+            "const defaultVpc = aws.ec2.getVpcOutput({ default: true });",
+            "const defaultSubnets = aws.ec2.getSubnetsOutput({",
+            '  filters: [{ name: "vpc-id", values: [defaultVpc.id] }],',
+            "});",
+        ]
+    if needs_default_ami:
+        lines += [
+            "const amazonLinuxAmi = aws.ssm.getParameterOutput({",
+            '  name: "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",',
+            "});",
+        ]
+    lines.append("")
+    return lines

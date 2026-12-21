@@ -7,10 +7,12 @@ from unittest.mock import MagicMock
 
 import pytest
 from cloudwright.architect import ConversationSession
+from cloudwright.cost import CostEngine
+from cloudwright.design_constraints import DesignOptions, assess_design
 from cloudwright.designer import Architect
 from cloudwright.exporter.terraform import render
 from cloudwright.parsing import _parse_arch_spec
-from cloudwright.spec import ArchSpec, Component
+from cloudwright.spec import ArchSpec, Component, Connection
 
 
 def _mock_llm(responses):
@@ -72,6 +74,49 @@ class _CopyArchitectureWithNewName:
         return json.dumps(design), {}
 
     generate_fast = generate
+
+
+@pytest.mark.parametrize("entry_point", ["architect", "architect-two-stage", "session"])
+@pytest.mark.parametrize("edited_count", [None, 0, 4])
+def test_model_edits_keep_profile_defaults_distinct_from_authored_quantities(entry_point, edited_count):
+    class EditModel(_CopyArchitectureWithNewName):
+        def generate(self, messages, system, max_tokens):
+            response, usage = super().generate(messages, system, max_tokens)
+            design = json.loads(response)
+            if edited_count is not None:
+                design["components"][0]["config"]["count"] = edited_count
+                design["connections"][0]["estimated_monthly_gb"] = 0
+            return json.dumps(design), usage
+
+        generate_fast = generate
+
+    spec = ArchSpec(
+        name="Saved workload",
+        components=[
+            Component(id="web", label="Web", service="ec2", provider="aws", config={"instance_type": "m5.large"}),
+            Component(id="bucket", label="Data", service="s3", provider="aws", config={"storage_gb": 0}),
+        ],
+        connections=[Connection(source="web", target="bucket", protocol="HTTPS", port=443)],
+    )
+    original = assess_design(spec, DesignOptions(workload_profile="medium"))
+    assert original.components[0].config["count"] == 3
+    model = EditModel()
+    if entry_point == "session":
+        session = ConversationSession(llm=model)
+        session.current_spec = original
+        updated = session.modify("Rename the design")
+    else:
+        two_stage = entry_point == "architect-two-stage"
+        instruction = "Redesign the architecture name only" if two_stage else "Rename the design"
+        updated = Architect(llm=model, repair=False, two_stage=two_stage).modify(original, instruction)
+
+    assert updated.components[0].config["count"] == (3 if edited_count is None else edited_count)
+    engine = CostEngine()
+    large = engine.price(updated, workload_profile="large")
+    assert large.components[0].config["count"] == (6 if edited_count is None else edited_count)
+    assert large.components[1].config["storage_gb"] == 0
+    expected_transfer = engine.price(spec, workload_profile="large").connections[0].estimated_monthly_gb
+    assert large.connections[0].estimated_monthly_gb == (expected_transfer if edited_count is None else 0)
 
 
 @pytest.mark.parametrize("entry_point", ["architect", "session"])

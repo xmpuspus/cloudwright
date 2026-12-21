@@ -1,4 +1,5 @@
 import React, { useState, useCallback, useRef, useMemo, useEffect } from "react";
+import { parseApiError } from "../lib/apiError";
 import Icon from "./Icon";
 
 interface Component {
@@ -71,7 +72,12 @@ function StatCard({ label, value, sub }: { label: string; value: string | number
 export default function SpecPanel({ spec, apiBase }: SpecPanelProps) {
   const [tab, setTab] = useState<TabKey>("overview");
   const [copied, setCopied] = useState(false);
-  const [yamlResult, setYamlResult] = useState<{ spec: ArchSpec; apiBase: string; text: string | null } | null>(null);
+  const [yamlResult, setYamlResult] = useState<{
+    spec: ArchSpec;
+    apiBase: string;
+    text: string | null;
+    error: string | null;
+  } | null>(null);
   const [yamlAttempt, setYamlAttempt] = useState(0);
   const preRef = useRef<HTMLPreElement>(null);
 
@@ -89,12 +95,18 @@ export default function SpecPanel({ spec, apiBase }: SpecPanelProps) {
       body: JSON.stringify({ spec, format: "yaml" }),
       signal: controller.signal,
     })
-      .then((res) => (res.ok ? res.text() : null))
-      .then((text) => {
-        if (!controller.signal.aborted) setYamlResult({ spec, apiBase, text: text || null });
+      .then(async (res) => {
+        const result = res.ok
+          ? { text: (await res.text()) || null, error: null }
+          : { text: null, error: await parseApiError(res) };
+        if (!controller.signal.aborted) setYamlResult({ spec, apiBase, ...result });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setYamlResult({ spec, apiBase, text: null });
+        if (!controller.signal.aborted) {
+          setYamlResult({
+            spec, apiBase, text: null, error: "YAML download failed. Check that the server is still running.",
+          });
+        }
       });
     return () => controller.abort();
   }, [tab, spec, apiBase, yamlAttempt]);
@@ -306,6 +318,7 @@ export default function SpecPanel({ spec, apiBase }: SpecPanelProps) {
               </button>
             </span>
           </div>
+          {currentYaml?.error && <p className="callout callout--danger" role="alert">{currentYaml.error}</p>}
           <div style={{ maxHeight: "62vh", overflow: "auto" }}>
             <pre ref={preRef} className="code-block">
               {source}

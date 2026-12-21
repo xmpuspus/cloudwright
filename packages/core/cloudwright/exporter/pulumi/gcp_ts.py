@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 from cloudwright.deployment_regions import gcp_provider_region, gcp_resource_location
 from cloudwright.exporter.pulumi.common import (
     _dns_name,
-    _safe_comment,
     _ts_string,
     _var_name,
     ts_replica_name,
@@ -21,6 +20,7 @@ from cloudwright.providers.gcp import (
     cloud_sql_storage_gb,
     cloud_sql_tier,
     compute_machine_type,
+    gke_node_count,
 )
 
 if TYPE_CHECKING:
@@ -123,7 +123,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
     elif svc == "gke":
         location = gcp_resource_location(c, spec)
         machine_type = cfg.get("machine_type", "e2-medium")
-        node_count = int(cfg.get("initial_node_count", 1))
+        node_count = gke_node_count(cfg)
         lines += [
             f"const {var} = new gcp.container.Cluster({_ts_string(c.id)}, {{",
             f"  name: {_ts_string(name)},",
@@ -173,10 +173,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
         ]
 
     else:
-        lines += [
-            "// " + _safe_comment(f"Unsupported GCP service: {svc}"),
-            "// " + _safe_comment(f"component: {c.id} ({label})"),
-        ]
+        lines.append("// Unsupported GCP service")
 
     return "\n".join(lines)
 

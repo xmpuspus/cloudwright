@@ -6,12 +6,14 @@ import json
 import re
 import time
 
+from cloudwright.catalog.store import REGION_MAP
 from cloudwright.design_constraints import (
     HIGH_AVAILABILITY_TARGET,
     PRICING_TIERS,
     DesignOptions,
     assess_design,
     availability_fraction,
+    carry_workload_defaults,
     design_options,
     requirements_regressed,
     validate_design_pricing,
@@ -48,10 +50,15 @@ _COMPARISON_PAIR = re.compile(
     rf"^\s*(?:(?:an?|the)\s+)?{_COMPARISON_TARGET}(?:\s+instance)?\s+"
     rf"(?:versus|vs\.?)\s+(?:(?:an?|the)\s+)?{_COMPARISON_TARGET}"
 )
+_NAMED_CLOUD_COMPARISON = re.compile(
+    rf"^\s*{_COMPARISON_CLOUD}\s*(?:and|/|vs\.?|versus)\s*{_COMPARISON_CLOUD}\s+"
+    r"(?:cost|pricing|tco)\s+comparison\b"
+)
 _COMPARISON_REQUEST = re.compile(
     r"(?:^|[.!?]\s+)\s*(?:then\s+)?(?:please\s+)?"
     r"(?:(?:help (?:me|us)|(?:can|could|should|would) (?:you|we)|how (?:can|could|do|should) (?:i|we|you)|"
     r"(?:i|we) (?:want|need|would like)(?: to)?|(?:give|show) (?:me|us))\s+)?"
+    r"(?:please\s+)?"
     r"(?:compar(?:e|ing)|(?:an?\s+)?cost comparison|"
     r"(?:(?:calculate|estimate|what is|what would(?: be)?|what's) the )?(?:tco|total cost of ownership))\b"
 )
@@ -172,7 +179,10 @@ class Architect:
                 }
             )
             if constraints and constraints.regions:
-                spec = spec.model_copy(update={"region": constraints.regions[0]})
+                supported = REGION_MAP.get(spec.provider.lower(), {})
+                requested = next((region for region in constraints.regions if region in supported), None)
+                if requested is not None:
+                    spec = spec.model_copy(update={"region": requested})
         else:
             generate = (
                 self._design_two_stage if self.two_stage and system == DESIGN_SYSTEM else self._design_single_shot
@@ -224,7 +234,7 @@ class Architect:
             if any(component.id not in repaired_ids for component in spec.components):
                 break
             try:
-                repaired = assess_design(repaired, options)
+                repaired = assess_design(carry_workload_defaults(spec, repaired), options)
                 scope = connection_review_scope(repaired, spec)
                 previous_report = report if report_scope == scope else critique(spec, connection_scope=scope)
                 new_report = critique(repaired, connection_scope=scope)
@@ -440,7 +450,11 @@ class Architect:
             return MIGRATION_SYSTEM
         if has_intent(import_keywords):
             return IMPORT_SYSTEM
-        if _COMPARISON_REQUEST.search(desc_lower) or _COMPARISON_PAIR.match(desc_lower):
+        if (
+            _COMPARISON_REQUEST.search(desc_lower)
+            or _COMPARISON_PAIR.match(desc_lower)
+            or _NAMED_CLOUD_COMPARISON.match(desc_lower)
+        ):
             return COMPARISON_SYSTEM
         return DESIGN_SYSTEM
 
@@ -512,6 +526,7 @@ class Architect:
                 updated = updated.model_copy(update={"components": restored})
                 log.warning("Restored %d dropped components: %s", len(dropped), dropped)
 
+        updated = carry_workload_defaults(spec, updated)
         if isinstance(stored_pricing, dict):
             return assess_design(updated, options)
         if spec.cost_estimate and not updated.cost_estimate:

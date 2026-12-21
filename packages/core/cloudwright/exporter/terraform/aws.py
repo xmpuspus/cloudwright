@@ -19,7 +19,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.comments import line_comment
 from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote
 from cloudwright.providers import vm_count
 from cloudwright.providers.aws import ec2_instance_type
@@ -51,6 +50,10 @@ RESOURCES: dict[str, str] = {
 def _bucket_name(c: "Component") -> str:
     """Translate a component id into a DNS-safe bucket label."""
     return c.id.replace("_", "-")
+
+
+def ecs_uses_default_subnets(c: "Component") -> bool:
+    return c.config.get("launch_type", "FARGATE") == "FARGATE"
 
 
 def render_resource(c: "Component", spec: "ArchSpec") -> str:
@@ -334,7 +337,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             f"  launch_type     = {_hcl_quote(launch_type)}",
             "  task_definition = var.task_definition_arn",
         ]
-        if launch_type == "FARGATE":
+        if ecs_uses_default_subnets(c):
             svc_lines += [
                 "  network_configuration {",
                 "    subnets = data.aws_subnets.default.ids",
@@ -497,10 +500,6 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     else:
-        # Strip newlines from label so it cannot break out of the # comment.
-        lines += [
-            "# " + line_comment(f"Unsupported AWS service: {svc}"),
-            "# " + line_comment(f"component: {c.id} ({c.label})"),
-        ]
+        return "# Unsupported AWS service"
 
     return "\n".join(lines)

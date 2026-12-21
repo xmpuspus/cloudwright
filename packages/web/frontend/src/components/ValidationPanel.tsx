@@ -1,5 +1,6 @@
 import React, { useState, useCallback, useEffect, useRef } from "react";
 import { parseApiError } from "../lib/apiError";
+import { fetchWithApiKey } from "../lib/sessionApiKey";
 import EmptyState from "./EmptyState";
 import Icon from "./Icon";
 
@@ -195,7 +196,7 @@ export default function ValidationPanel({ spec, apiBase }: ValidationPanelProps)
       setShowPassed(false);
       try {
         const isWA = fw === "well-architected";
-        const res = await fetch(`${apiBase}/validate`, {
+        const res = await fetchWithApiKey(`${apiBase}/validate`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ spec, compliance: isWA ? [] : [fw], well_architected: isWA }),

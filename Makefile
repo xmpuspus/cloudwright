@@ -26,6 +26,7 @@ test-preview:
 		version=$$(printf '%s\n' "$$version_json" | $(CLOUDWRIGHT_PREVIEW_PYTHON) -c 'import json, sys; print(json.load(sys.stdin)["terraform_version"])' 2>/dev/null) && \
 		test "$$version" = 1.9.8 || { printf '%s\n' 'test-preview needs Terraform 1.9.8 on PATH as terraform.' >&2; exit 1; }
 	$(PREVIEW_TEST) packages/core/tests/test_planner.py packages/core/tests/test_remediation.py packages/core/tests/test_exporter_pulumi_dispatch.py -k 'not test_real_validate_passes_on_exported_spec and not test_cold_and_mirrored_initialization'
+	$(PREVIEW_TEST) packages/core/tests/test_exporter.py packages/core/tests/test_hcl_escape.py -k 'aws_lookups or template_markers or fixed_notice'
 	$(PREVIEW_TEST) packages/cli/tests/test_plan_cmd.py packages/cli/tests/test_drift_cmd.py
 	$(PREVIEW_TEST) packages/web/tests/test_plan_api.py
 	$(PREVIEW_TEST) packages/mcp/tests/test_plan_tool.py

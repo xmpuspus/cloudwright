@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import Icon from "./Icon";
+import { fetchWithApiKey } from "../lib/sessionApiKey";
 
 interface ServiceSummary {
   service_key: string;
@@ -67,7 +68,7 @@ export default function CatalogDrawer({
 
   useEffect(() => {
     if (!open) return;
-    fetch(`${API_BASE}/catalog/services?provider=${encodeURIComponent(providerKey)}`)
+    fetchWithApiKey(`${API_BASE}/catalog/services?provider=${encodeURIComponent(providerKey)}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => setServices(data?.services ?? []))
       .catch(() => setServices([]));
@@ -75,7 +76,7 @@ export default function CatalogDrawer({
 
   useEffect(() => {
     if (!open) return;
-    fetch(`${API_BASE}/modules`)
+    fetchWithApiKey(`${API_BASE}/modules`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => setModules(data?.modules ?? []))
       .catch(() => setModules([]));

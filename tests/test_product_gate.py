@@ -18,7 +18,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = ROOT / "packages/web/frontend"
 PACKAGES = ("core", "cli", "web", "mcp")
-VERSION = "1.13.0"
+VERSION = "2.0.0"
 ACTION_CASES = (
     "test_actual_composite_steps_create_and_update_once",
     "test_read_only_or_stale_delivery_keeps_summary",
@@ -45,15 +45,21 @@ BROWSER_CASES = {
     "ReviewPanel.tsx": "finding|compare files|paired|price refresh|model update",
     "SpecPanel.tsx": "open, edit|international|YAML panel|quote together",
     "SummaryBar.tsx": "",
-    "ValidationPanel.tsx": "open, edit|late cost|installing a model update|compliance reports|validation results belong",
+    "ValidationPanel.tsx": (
+        "open, edit|late cost|installing a model update|compliance reports|validation results belong"
+    ),
     "pricingOptions.ts": "cost|pricing|estimate|quote|priced",
     "playwright.config.mjs": "",
 }
 RELEASE_TOOLS = {
     "scripts/check_release_features.py",
+    "scripts/public_upgrade_wheels.py",
+    "scripts/rehearse_major_upgrade.py",
+    "scripts/release_acceptance.py",
     "scripts/release_wheels.py",
     "scripts/test_release_candidate.py",
 }
+RELEASE_TESTS = ("test_release_wheels.py", "test_release_acceptance.py", "test_public_upgrade_wheels.py")
 VERSION_MARKERS = {
     "packages/core/cloudwright/__init__.py",
     "packages/cli/cloudwright_cli/__init__.py",
@@ -172,7 +178,8 @@ def test_workflows_release_helpers_and_schema(offline, gate_scope):
         execute([sys.executable, "-m", "pytest", "-xq", *paths], source)
         execute([sys.executable, "scripts/check_version_sync.py", VERSION], source)
     if groups & {"all", "release"}:
-        execute([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_release_wheels.py"], source)
+        for test in RELEASE_TESTS:
+            execute([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", test], source)
     if groups & {"all", "cli"}:
         execute([sys.executable, "-m", "pytest", "-xq", "packages/cli/tests/test_design_requirements_cli.py"], source)
 

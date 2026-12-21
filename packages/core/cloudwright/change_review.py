@@ -19,7 +19,7 @@ from cloudwright.calm import CalmValidation
 from cloudwright.calm_review import CalmReviewInputs
 from cloudwright.calm_review import assess as assess_calm
 from cloudwright.cost import CostEngine, has_invalid_pricing_quantities
-from cloudwright.critique import CritiqueFinding, CritiqueReport, critique
+from cloudwright.critique import CritiqueFinding, CritiqueReport
 from cloudwright.design_constraints import design_options
 from cloudwright.spec import ArchSpec, ComponentCost, CostEstimate
 from cloudwright.terraform_plan import TerraformPlanReview
@@ -630,6 +630,8 @@ def review_change(
     calm_inputs: CalmReviewInputs | None = None,
 ) -> ChangeReview:
     """Create paired evidence and leave the two source documents unchanged."""
+    from cloudwright.critique import critique
+
     options = options or ChangeReviewOptions()
     if not options.saved and options.workload_profile is None:
         workload = design_options(head).workload_profile

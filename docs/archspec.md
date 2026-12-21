@@ -155,6 +155,18 @@ When an architecture is generated from a pre-computed template (instead of a ful
 - `metadata.template_confidence` — float 0.0-1.0, keyword overlap ratio
 - `metadata.template_name` — name of the matched template
 
+### Saved workload profiles and Cloud SQL storage
+
+Cloudwright records the values a workload profile adds in `metadata.workload_defaults`.
+Keep this metadata with a saved architecture so an explicit profile change can replace earlier
+defaults. Repricing preserves authored quantities, including zero, and edits to the recorded values.
+
+For Cloud SQL, a positive whole-number `config.storage_gb` sets the disk size for new instances in
+the Terraform and Pulumi exports and the storage quantity in the estimate. The default allocation is
+20 GB. Zero requests a compute-only estimate and leaves storage allocation to the provider. The
+exports keep automatic growth and ignore later disk-size differences on existing instances. Resize an
+existing disk using your database change process.
+
 Threshold behavior: >= 0.7 uses template directly, 0.5-0.7 uses template as seed with LLM refinement, < 0.5 full LLM design.
 
 ## Export Formats

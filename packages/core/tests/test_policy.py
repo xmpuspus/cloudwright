@@ -79,6 +79,29 @@ class TestPolicyEngine:
         result = engine.evaluate(sample_spec, rules)
         assert not result.passed
 
+    @pytest.mark.parametrize(
+        ("config", "passed"),
+        [
+            ({"availability_type": "ZONAL", "multi_az": True}, False),
+            ({"availability_type": "regional", "multi_az": False}, True),
+            ({"multi_az": True}, True),
+            ({"multi_az": False}, False),
+            ({"availability_type": "global", "multi_az": True}, False),
+        ],
+    )
+    def test_cloud_sql_multi_az_policy_uses_effective_availability(self, engine, config, passed):
+        spec = ArchSpec(
+            name="Cloud SQL availability",
+            provider="gcp",
+            region="us-central1",
+            components=[Component(id="db", service="cloud_sql", provider="gcp", label="Database", config=config)],
+        )
+        rules = [PolicyRule(name="regional availability", check="require_multi_az", severity="deny")]
+        result = engine.evaluate(spec, rules)
+
+        assert result.passed is passed
+        assert result.deny_count == (0 if passed else 1)
+
     def test_budget_monthly_pass(self, engine, sample_spec):
         cost = CostEstimate(monthly_total=100.0)
         rules = [PolicyRule(name="budget", check="budget_monthly", value=500, severity="warn")]

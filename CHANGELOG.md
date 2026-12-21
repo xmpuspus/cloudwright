@@ -78,7 +78,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Review saved Terraform JSON plans against the exact proposed revision. Report plan
   coverage, evidence status, and create, update, delete, and replacement counts.
 
-## [1.11.0] - 2026-12-16
+## [1.11.0] - 2026-12-22
 
 ### Added
 
@@ -96,6 +96,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Price current costs from the catalog when a file contains a saved estimate. Use `--saved`
   for the historical quote. Reports identify unpriced components and omitted transfer.
+- Price cross-cloud VM comparisons at the size selected by the target exporter. A missing
+  equivalent leaves the comparison incomplete and shows the source size.
+- Apply the requested region consistently in CLI, web and MCP design. The template or model
+  selects the region when the caller omits it.
 - Report Terraform validation and preview independently. An unsuccessful requested preview
   returns a nonzero exit. Pulumi validate-only reports unsupported before invoking Pulumi.
 

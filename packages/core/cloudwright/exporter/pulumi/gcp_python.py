@@ -4,7 +4,17 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.pulumi.common import _dns_name, _py_string, _safe_comment, _var_name
+from cloudwright.deployment_regions import gcp_provider_region, gcp_resource_location
+from cloudwright.exporter.pulumi.common import (
+    _dns_name,
+    _py_string,
+    _safe_comment,
+    _var_name,
+    python_replica_name,
+    python_replicas,
+)
+from cloudwright.exporter.replicas import ReplicaNames
+from cloudwright.providers import vm_count
 from cloudwright.providers.gcp import (
     cloud_sql_availability,
     cloud_sql_recovery_setting,
@@ -27,7 +37,7 @@ SUPPORTED: set[str] = {
 }
 
 
-def render_resource(c: "Component", spec: "ArchSpec") -> str:
+def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | None = None) -> str:
     svc = c.service
     cfg = c.config
     var = _var_name(c.id)
@@ -37,11 +47,14 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
     if svc == "compute_engine":
         machine_type = compute_machine_type(cfg)
-        zone = cfg.get("zone", "us-central1-a")
+        zone = gcp_resource_location(c, spec)
+        count = vm_count(cfg)
+        replicas = replicas or ReplicaNames(spec)
+        index = f"{var}_replica"
         lines += [
             f"{var} = gcp.compute.Instance(",
-            f"    {_py_string(c.id)},",
-            f"    name={_py_string(name)},",
+            f"    {python_replica_name(c.id, count, index, replicas)},",
+            f"    name={python_replica_name(name, count, index, replicas)},",
             f"    machine_type={_py_string(machine_type)},",
             f"    zone={_py_string(zone)},",
             "    boot_disk=gcp.compute.InstanceBootDiskArgs(",
@@ -55,6 +68,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             f'    labels={{"name": {_py_string(_dns_name(label))}}},',
             ")",
         ]
+        lines = python_replicas(lines, count, index)
 
     elif svc == "cloud_sql":
         db_version = cfg.get("database_version", "POSTGRES_15")
@@ -75,6 +89,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             f"    {_py_string(c.id)},",
             f"    name={_py_string(name)},",
             f"    database_version={_py_string(db_version)},",
+            f"    region={_py_string(gcp_resource_location(c, spec))},",
             "    settings=gcp.sql.DatabaseInstanceSettingsArgs(",
             *settings,
             "    ),",
@@ -83,7 +98,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     elif svc == "cloud_storage":
-        location = cfg.get("location", "US")
+        location = gcp_resource_location(c, spec)
         lines += [
             f"{var} = gcp.storage.Bucket(",
             f"    {_py_string(c.id)},",
@@ -97,7 +112,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     elif svc == "gke":
-        location = cfg.get("location", "us-central1")
+        location = gcp_resource_location(c, spec)
         machine_type = cfg.get("machine_type", "e2-medium")
         node_count = int(cfg.get("initial_node_count", 1))
         lines += [
@@ -113,7 +128,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     elif svc == "cloud_run":
-        location = cfg.get("location", "us-central1")
+        location = gcp_resource_location(c, spec)
         image = cfg.get("image", "gcr.io/cloudrun/hello")
         lines += [
             f"{var} = gcp.cloudrunv2.Service(",
@@ -138,7 +153,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     elif svc == "bigquery":
-        location = cfg.get("location", "US")
+        location = gcp_resource_location(c, spec)
         lines += [
             f"{var} = gcp.bigquery.Dataset(",
             f"    {_py_string(c.id)},",
@@ -159,7 +174,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
 def render_gcp_preamble(spec: "ArchSpec") -> list[str]:
     project = (spec.metadata or {}).get("gcp_project", "my-gcp-project")
-    region = (spec.metadata or {}).get("gcp_region", spec.region)
+    region = gcp_provider_region(spec)
     return [
         "import pulumi_gcp as gcp",
         "",

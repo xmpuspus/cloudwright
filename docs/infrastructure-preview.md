@@ -23,6 +23,8 @@ The CLI emits a `data` object even when the requested check fails and exits with
 
 For example, missing variables can leave Terraform validation passed and preview blocked with reason `missing_variables`. A deliberate validate-only run produces a skipped preview with reason `validate_only`. A successful Pulumi preview has no standalone validation result. A preview describes intended changes. Deployment requires a separate operation.
 
+Previews support up to 200 VM instances across the architecture. A larger preview request returns `resource_limit` before initialization. Terraform validation-only remains available for those architectures.
+
 ## Use a pinned provider mirror
 
 Prepare a provider mirror in a workspace that has the same provider sources and pinned versions as the export. Generate the lock from the provider registry to retain the publisher's checksums. Choose the platform for the machine that runs validation. The commands below use Terraform 1.9.8 and the repository's HashiCorp Random 3.6.3 fixture. Use `linux_amd64` in place of `darwin_arm64` on x86-64 Linux.

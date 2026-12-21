@@ -9,8 +9,9 @@ from typing import Any, Literal
 
 from cloudwright.catalog import _PRICING_MULTIPLIERS, REGION_MAP, Catalog
 from cloudwright.catalog.formula import PRICING_FORMULAS, default_managed_price, has_managed_fallback
-from cloudwright.deployment_regions import gcp_deployment_region, gcp_provider_region
-from cloudwright.providers import get_equivalent
+from cloudwright.deployment_regions import azure_resource_group_region, gcp_deployment_region, gcp_provider_region
+from cloudwright.providers import VM_SERVICES, get_equivalent, valid_vm_count
+from cloudwright.providers.aws import ec2_instance_type
 from cloudwright.providers.azure import virtual_machine_size
 from cloudwright.providers.gcp import compute_machine_type
 from cloudwright.registry import ServiceRegistry, get_registry
@@ -38,7 +39,6 @@ _GCP_COMPARISON_LOCATION_FIELDS = {
     "bigquery": "location",
 }
 _COMPONENT_LOCATION_KEYS = {"region", "zone", "location", "availability_zone"}
-_VM_SERVICES = {"aws": "ec2", "gcp": "compute_engine", "azure": "virtual_machines"}
 _VM_TARGET_KEYS = {"aws": "instance_type", "gcp": "machine_type", "azure": "vm_size"}
 _VM_SKU_KEYS = {"instance_type", "machine_type", "vm_size", "size"}
 
@@ -358,6 +358,7 @@ def has_invalid_pricing_quantities(spec: ArchSpec) -> bool:
     """Detect invalid quantities before they can appear as a negative or nonfinite charge."""
     return any(
         not _valid_pricing_quantity(value)
+        or (key == "count" and component.service in VM_SERVICES.values() and not valid_vm_count(value))
         for component in spec.components
         for key, value in component.config.items()
         if key in _PRICING_QUANTITIES
@@ -386,6 +387,25 @@ def _apply_profile(comp: Component, profile: str) -> Component:
     return comp.model_copy(update={"config": merged})
 
 
+def _materialize_workload(spec: ArchSpec, profile: str, estimate: CostEstimate) -> ArchSpec:
+    """Keep the sizing and transfer assumptions used in the alternative quote."""
+    unpriced = set(estimate.unpriced_components)
+    defaulted = set(estimate.defaulted_transfer_connections)
+    return spec.model_copy(
+        update={
+            "components": [
+                _apply_profile(comp, profile) if comp.id not in unpriced else comp for comp in spec.components
+            ],
+            "connections": [
+                conn.model_copy(update={"estimated_monthly_gb": _PROFILE_TRANSFER_DEFAULTS[profile]})
+                if index in defaulted
+                else conn
+                for index, conn in enumerate(spec.connections)
+            ],
+        }
+    )
+
+
 def _comparison_region(spec: ArchSpec, target_provider: str) -> str:
     target_regions = REGION_MAP.get(target_provider)
     if not target_regions:
@@ -393,12 +413,13 @@ def _comparison_region(spec: ArchSpec, target_provider: str) -> str:
     google_region = spec.metadata.get("gcp_region")
     if target_provider == "gcp" and isinstance(google_region, str) and google_region in target_regions:
         return google_region
-    source_region = gcp_provider_region(spec) if spec.provider == "gcp" else spec.region
+    source_provider = spec.provider.lower()
+    source_region = gcp_provider_region(spec) if source_provider == "gcp" else spec.region
     if not isinstance(source_region, str):
         source_region = spec.region
     if source_region in target_regions:
         return source_region
-    source_placement = REGION_MAP.get(spec.provider, {}).get(source_region)
+    source_placement = REGION_MAP.get(source_provider, {}).get(source_region)
     if source_placement:
         for region, (area, _) in target_regions.items():
             if area == source_placement[0]:
@@ -411,7 +432,7 @@ def _source_vm_sku(config: dict, provider: str) -> object:
         return compute_machine_type(config)
     if provider == "azure":
         return virtual_machine_size(config)
-    return config.get("instance_type", "t3.medium")
+    return ec2_instance_type(config)
 
 
 class CostEngine:
@@ -441,22 +462,37 @@ class CostEngine:
             raise ValueError("Pricing quantities must be finite and non-negative.")
         breakdown: list[ComponentCost] = []
         unpriced_components: list[str] = []
-        default_region = gcp_provider_region(spec) if spec.provider == "gcp" else spec.region
+        spec_provider = spec.provider.lower()
+        default_region = spec.region
+        if spec_provider == "gcp":
+            default_region = gcp_provider_region(spec)
+        elif spec_provider == "azure":
+            default_region = azure_resource_group_region(spec)
         region = default_region if isinstance(default_region, str) and default_region else spec.region or "us-east-1"
         rmult = _region_multiplier(region)
         require_known = require_known or "calm_import" in spec.metadata
+        unsupported_vms = {
+            comp.id
+            for comp in spec.components
+            if comp.service in VM_SERVICES.values()
+            and VM_SERVICES.get(comp.provider.lower() or spec_provider) != comp.service
+        }
+        unmapped = _unmapped | unsupported_vms
 
         for comp in spec.components:
-            if comp.service == CALM_UNMAPPED_SERVICE or comp.id in _unmapped:
+            if comp.service == CALM_UNMAPPED_SERVICE or comp.id in unmapped:
                 unpriced_components.append(comp.id)
                 continue
             effective = _apply_profile(comp, workload_profile) if workload_profile else comp
             component_region = region
-            if (effective.provider or spec.provider) == "gcp":
+            provider = effective.provider.lower() or spec_provider
+            if provider == "gcp":
                 component_region = gcp_deployment_region(effective, spec) or region
+            elif provider == "azure":
+                component_region = azure_resource_group_region(spec)
             monthly, confidence, is_estimated = self._price_component_with_meta(
                 effective,
-                spec.provider,
+                spec_provider,
                 component_region,
                 pricing_tier,
                 _region_multiplier(component_region),
@@ -481,7 +517,7 @@ class CostEngine:
 
         component_total = round(sum(c.monthly for c in breakdown), 2)
         data_transfer, omitted, defaulted = self._estimate_data_transfer(
-            spec, workload_profile=workload_profile, _unmapped=_unmapped
+            spec, workload_profile=workload_profile, _unmapped=frozenset(unmapped)
         )
         total = round(component_total + data_transfer, 2)
 
@@ -498,6 +534,8 @@ class CostEngine:
             pricing_confidence = "low"
         if unpriced_components:
             pricing_confidence_detail += f", {len(unpriced_components)} unpriced components"
+        if unsupported_vms:
+            pricing_confidence_detail += ", VM services are unsupported for their assigned provider"
         if omitted:
             pricing_confidence_detail += f", {len(omitted)} connections with unknown transfer excluded"
         if defaulted:
@@ -541,6 +579,8 @@ class CostEngine:
         estimate = self.estimate(
             spec, pricing_tier=pricing_tier, workload_profile=workload_profile, require_known=require_known
         )
+        if workload_profile:
+            spec = _materialize_workload(spec, workload_profile, estimate)
         return spec.model_copy(update={"cost_estimate": estimate})
 
     def compare_providers(
@@ -560,8 +600,9 @@ class CostEngine:
         """
         alternatives: list[Alternative] = []
 
-        for target_provider in dict.fromkeys(providers):
-            if target_provider == spec.provider:
+        spec_provider = spec.provider.lower()
+        for target_provider in dict.fromkeys(provider.lower() for provider in providers):
+            if target_provider == spec_provider:
                 continue
 
             region = _comparison_region(spec, target_provider)
@@ -572,7 +613,7 @@ class CostEngine:
             unmapped = set()
 
             for comp in spec.components:
-                source_provider = comp.provider or spec.provider
+                source_provider = comp.provider.lower() or spec_provider
                 if source_provider == target_provider:
                     mapped_components.append(comp.model_copy(deep=True, update={"provider": target_provider}))
                     continue
@@ -581,8 +622,7 @@ class CostEngine:
                 config = {key: value for key, value in comp.config.items() if key not in _COMPONENT_LOCATION_KEYS}
                 if equivalent:
                     vm = (
-                        _VM_SERVICES.get(source_provider) == comp.service
-                        and _VM_SERVICES.get(target_provider) == service
+                        VM_SERVICES.get(source_provider) == comp.service and VM_SERVICES.get(target_provider) == service
                     )
                     mapped_config = self._map_instance_config(config, source_provider, target_provider, vm=vm)
                     if mapped_config is None:
@@ -622,6 +662,8 @@ class CostEngine:
                 require_known=require_known,
                 _unmapped=frozenset(unmapped),
             )
+            if workload_profile:
+                alt_spec = _materialize_workload(alt_spec, workload_profile, alt_estimate)
             complete = not (alt_estimate.unpriced_components or alt_estimate.omitted_transfer_connections)
 
             alternatives.append(
@@ -715,10 +757,15 @@ class CostEngine:
         is_estimated: True when the price is a formula/fallback, not catalog data.
         region_mult: pre-computed regional multiplier to apply to formula/fallback tiers.
         """
-        provider = comp.provider or default_provider
+        provider = (comp.provider or default_provider).lower()
         config = comp.config or {}
-        if provider == "gcp" and comp.service == "compute_engine":
-            config = {**config, "instance_type": compute_machine_type(config)}
+        if VM_SERVICES.get(provider) == comp.service:
+            sku = _source_vm_sku(config, provider)
+            if require_known and (not isinstance(sku, str) or not sku.strip()):
+                return None, "unknown", False
+            if provider != "azure":
+                config = {**config, "instance_type": sku}
+        cloud_sql = provider == "gcp" and comp.service == "cloud_sql"
         base: float | None = None
         from_catalog = False
         confidence = "low"
@@ -730,11 +777,24 @@ class CostEngine:
         # services) — otherwise we fall back to the us-east-1 baseline rescaled by
         # a static multiplier, which is an estimate, not verified catalog data.
         base, region_matched = self.catalog.get_service_pricing_with_match(
-            comp.service, provider, config, pricing_tier=pricing_tier, region=region, require_known_sku=require_known
+            comp.service,
+            provider,
+            config,
+            pricing_tier=pricing_tier,
+            region=region,
+            require_known_sku=require_known or cloud_sql,
         )
+        modeled_cloud_sql = cloud_sql and base is None and not require_known
+        if modeled_cloud_sql:
+            base, region_matched = self.catalog.get_service_pricing_with_match(
+                comp.service, provider, config, pricing_tier=pricing_tier, region=region
+            )
         if base is not None:
             from_catalog = True
-            if region_matched:
+            if modeled_cloud_sql:
+                base *= region_mult
+                is_estimated = True
+            elif region_matched:
                 confidence = "high"
             elif region_mult != 1.0:
                 confidence = "medium"
@@ -755,7 +815,8 @@ class CostEngine:
                 comp.service in {"rds", "aurora", "cloud_sql", "azure_sql", "elasticache", "memorystore", "azure_cache"}
                 and any(config.get(key) for key in ("instance_class", "node_type", "tier"))
             )
-            if has_named_sku:
+            # Cloud SQL exports a concrete tier even when the design omits it.
+            if has_named_sku or cloud_sql:
                 return None, "unknown", False
 
         if base is None:
@@ -825,8 +886,8 @@ class CostEngine:
             if not source:
                 continue
 
-            src_provider = source.provider or spec.provider
-            tgt_provider = target.provider if target else src_provider
+            src_provider = (source.provider or spec.provider).lower()
+            tgt_provider = (target.provider or spec.provider).lower() if target else src_provider
             cross_provider = tgt_provider != src_provider
 
             if cross_provider:
@@ -846,13 +907,18 @@ class CostEngine:
     def _cost_notes(self, comp: Component) -> str:
         """Generate human-readable notes for a cost line item."""
         config = comp.config or {}
+        provider = comp.provider.lower()
         parts: list[str] = []
 
-        if comp.provider == "gcp" and comp.service == "compute_engine":
+        if provider == "aws" and comp.service == "ec2":
+            instance_type = ec2_instance_type(config)
+            if isinstance(instance_type, str):
+                parts.append(instance_type)
+        elif provider == "gcp" and comp.service == "compute_engine":
             machine_type = compute_machine_type(config)
             if isinstance(machine_type, str):
                 parts.append(machine_type)
-        elif comp.provider == "azure" and comp.service == "virtual_machines":
+        elif provider == "azure" and comp.service == "virtual_machines":
             vm_size = virtual_machine_size(config)
             if isinstance(vm_size, str):
                 parts.append(vm_size)

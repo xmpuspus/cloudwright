@@ -236,7 +236,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pytest pyyaml
-      - run: pytest .github/actions/cloudwright-pr-comment/tests/test_trusted_publisher.py -x -q
+      - run: |
+          python -m pytest .github/actions/cloudwright-pr-comment/tests/test_trusted_publisher.py -x -q
+          python -m pytest .github/actions/cloudwright-pr-comment/tests/test_render_comment.py -x -q
 
   version-sync:
     runs-on: ubuntu-latest

@@ -395,6 +395,21 @@ def pricing_coverage(label, estimate, currency):
     return lines
 
 
+def _reported_price(estimate):
+    """Read the priced amount and coverage, including on pre-basis reports."""
+    unpriced, omitted, priced, reported = (
+        count(estimate[key]) if estimate.get(key) is not None else None
+        for key in ("unpriced_count", "omitted_transfers", "priced_rows", "reported_rows")
+    )
+    row_gap = priced is not None and reported is not None and priced < reported
+    partial = bool(unpriced or omitted or row_gap or estimate.get("status") == "partial")
+    comparable_omissions = omitted if omitted and unpriced == 0 and not row_gap else None
+    amount = estimate.get("priced_subtotal") if partial else None
+    if amount is None:
+        amount = estimate.get("monthly_total")
+    return amount, partial, comparable_omissions
+
+
 def render(report, repository, run_id, pair):
     require(
         (report.get("base_sha"), report.get("head_sha")) == pair, "Candidate review identities do not match the PR."
@@ -428,6 +443,32 @@ def render(report, repository, run_id, pair):
         base_total = base_expense.get("monthly_total")
         head_total = head_expense.get("monthly_total")
         delta_total = cost.get("delta_monthly")
+        basis = cost.get("delta_basis")
+        require(basis in (None, "monthly-total", "priced-subtotal"), "Unexpected price change basis.")
+        if "delta_basis" in cost:
+            require((basis is None) == (delta_total is None), "Price change and basis must appear together.")
+        heading = "Monthly estimates"
+        base_amount, base_partial, base_omitted = _reported_price(base_expense)
+        head_amount, head_partial, head_omitted = _reported_price(head_expense)
+        if "delta_basis" not in cost:
+            base_total, head_total = base_amount, head_amount
+            if base_partial or head_partial:
+                heading = "Priced monthly subtotals"
+                if base_omitted is None or base_omitted != head_omitted:
+                    delta_total = None
+        elif basis == "priced-subtotal":
+            require(
+                base_total is None and head_total is None and base_omitted is not None and base_omitted == head_omitted,
+                "Priced subtotal change requires comparable transfer coverage.",
+            )
+            base_total = base_expense.get("priced_subtotal")
+            head_total = head_expense.get("priced_subtotal")
+            heading = "Priced monthly subtotals"
+        elif basis == "monthly-total":
+            require(
+                not (base_partial or head_partial),
+                "Monthly total change requires complete pricing coverage.",
+            )
         baseline = price(base_total, currency)
         proposal = price(head_total, currency)
         delta = price(delta_total, currency, delta=True)
@@ -436,7 +477,7 @@ def render(report, repository, run_id, pair):
                 base_total is not None and head_total is not None and delta_total == round(head_total - base_total, 2),
                 "Published price change does not match the paired estimates.",
             )
-        lines.extend(("", "### Monthly estimates", "", f"{baseline} → {proposal} (change {delta})"))
+        lines.extend(("", f"### {heading}", "", f"{baseline} → {proposal} (change {delta})"))
         coverage = pricing_coverage("Base", base_expense, currency) + pricing_coverage("Head", head_expense, currency)
         if coverage:
             lines.extend(("", *coverage))

@@ -54,7 +54,9 @@ def test_legacy_cost_renderers_keep_an_unknown_monthly_total():
     unknown["estimate"].update(monthly_total=8.50, total_complete=False)
     assert formatter._format_cost(unknown) == formatted
     del unknown["estimate"]["monthly_total"]
+    del unknown["estimate"]["total_complete"]
     assert formatter._format_cost(unknown) == formatted
+    assert "Monthly Total: $0.00 USD" in formatter._format_cost({"estimate": {"monthly_total": 0}})
 
 
 @pytest.fixture

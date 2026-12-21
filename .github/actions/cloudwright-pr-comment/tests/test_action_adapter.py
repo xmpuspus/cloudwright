@@ -277,7 +277,9 @@ def test_missing_head_cannot_pass_selected_enforcement(tmp_path, checks, fail_on
 
 
 @pytest.mark.parametrize("action", ADAPTERS)
-@pytest.mark.parametrize("filename", ["main.tf", "main.tf.json", "terraform.tfstate.backup"])
+@pytest.mark.parametrize(
+    "filename", ["main.tf", "main.tf.json", "terraform.tfvars", "terraform.tfvars.json", "terraform.tfstate.backup"]
+)
 def test_terraform_change_is_visible_without_preview_evidence(tmp_path, action, filename):
     flow = ActionHarness(tmp_path)
     base, _ = flow.pair("with-controls", "with-controls")
@@ -323,6 +325,7 @@ def test_candidate_workflows_assess_json_with_read_only_tokens():
     for definition in (preview, architecture):
         assert "**/*.json" in definition["on"]["pull_request"]["paths"]
         assert "**/*.tfstate.backup" in definition["on"]["pull_request"]["paths"]
+        assert "**/*.tfvars" in definition["on"]["pull_request"]["paths"]
     assert set(preview["permissions"].values()) == {"read"}
     assert set(architecture["jobs"]["review"]["permissions"].values()) == {"read"}
     inputs = preview["jobs"]["preview"]["steps"][-1]["with"]

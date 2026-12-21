@@ -14,6 +14,7 @@ _GCP_ZONE = re.compile(r"([a-z]+-[a-z]+\d+)-[a-z]")
 _GCP_RESOURCE_LOCATIONS = {
     "compute_engine": ("zone", "us-central1-a"),
     "gke": ("location", "us-central1"),
+    "cloud_storage": ("location", "US"),
     "cloud_functions": ("location", "us-central1"),
     "cloud_run": ("location", "us-central1"),
     "memorystore": ("region", "us-central1"),
@@ -28,8 +29,6 @@ def gcp_provider_region(spec: ArchSpec) -> object:
 
 def gcp_resource_location(component: Component, spec: ArchSpec) -> object:
     """Return the exported location, before assigning a zone to its region."""
-    if component.service == "cloud_storage":
-        return "US"
     setting = _GCP_RESOURCE_LOCATIONS.get(component.service)
     if setting:
         name, fallback = setting

@@ -15,7 +15,7 @@ import yaml
 from cloudwright import ArchSpec
 from cloudwright.alternatives import CorrectionOptions, CorrectionReport, compare_corrections
 from cloudwright.calm_review import CalmReviewInputs
-from cloudwright.change_review import ChangedField, ChangeReview, ChangeReviewOptions, review_change
+from cloudwright.change_review import ChangedField, ChangeReview, ChangeReviewOptions, ReviewPrice, review_change
 from cloudwright.history import ProjectHistory
 from cloudwright.importer.calm import CalmImportResult
 from cloudwright.inference_cost import InferenceCosts, Latency
@@ -138,7 +138,8 @@ def _inference_rows(report: InferenceCosts) -> list[ReviewRow]:
             f"Inference GPU: {_inference_amount(report.gpu_total)} {currency}",
             f"{gpu.source} · {gpu.as_of}\n"
             f"Cost per 1,000 successes: {_inference_amount(report.gpu_cost_per_1000_successes)} {currency}\n"
-            f"Rate: {gpu.hourly_rate_per_replica} {currency}/GPU-hour. Billing: {gpu.replicas} × {gpu.billed_hours} hours.\n"
+            f"Rate: {gpu.hourly_rate_per_replica} {currency}/GPU-hour. "
+            f"Billing: {gpu.replicas} × {gpu.billed_hours} hours.\n"
             f"Busy fraction: {gpu.busy_fraction}. GPU feasibility: {gpu_status}.\n"
             f"Capacity: {_inference_amount(report.gpu_capacity_successes, 0)} successful requests",
         ),
@@ -171,6 +172,12 @@ def _inference_rows(report: InferenceCosts) -> list[ReviewRow]:
 
 def _money(value: float | None) -> str:
     return "Unknown" if value is None else f"${value:,.2f}"
+
+
+def _price_is_partial(price: ReviewPrice | None) -> bool:
+    return price is not None and bool(
+        price.status == "partial" or price.unpriced_components or price.omitted_transfer_connections
+    )
 
 
 def _change_row(change: ChangedField, spec: ArchSpec) -> ReviewRow:
@@ -590,20 +597,36 @@ class TerminalReview(App[None]):
             return _finding_rows(report)
         if self.view == "CALM":
             return _calm_rows(report, self.review_spec or self.current)
-        base = report.cost.base
-        head = report.cost.head
-        rows = [
-            ReviewRow(
-                "total",
-                f"Monthly total: {_money(head.monthly_total)}",
-                f"Base: {_money(base.monthly_total if base else None)}\n"
-                f"Current: {_money(head.monthly_total)}\nChange: {_money(report.cost.delta_monthly)}\n"
-                f"Pricing confidence: {head.pricing_confidence or 'Unknown'}\n"
-                f"Catalog dated: {report.catalog_date or 'Unknown'}\n"
-                f"Unpriced components: {', '.join(head.unpriced_components) or 'None'}\n"
+        cost = report.cost
+        base = cost.base
+        head = cost.head
+        base_partial = _price_is_partial(base)
+        head_partial = _price_is_partial(head)
+        base_total = _money(None if base is None or base_partial else base.monthly_total)
+        head_total = _money(None if head_partial else head.monthly_total)
+        label = f"Monthly total: {head_total}"
+        details = [f"Base monthly total: {base_total}", f"Current monthly total: {head_total}"]
+        if base_partial and base is not None and base.priced_subtotal is not None:
+            details.append(f"Base priced subtotal: {_money(base.priced_subtotal)}")
+        if head_partial and head.priced_subtotal is not None:
+            subtotal = _money(head.priced_subtotal)
+            label += f" · Priced subtotal: {subtotal}"
+            details.append(f"Current priced subtotal: {subtotal}")
+        # Legacy reports can compare matching transfer coverage without a basis field.
+        basis = getattr(cost, "delta_basis", None)
+        if basis is None and cost.delta_monthly is not None and (base_partial or head_partial):
+            basis = "priced-subtotal"
+        change_label = "Priced subtotal change" if basis == "priced-subtotal" else "Monthly total change"
+        details.extend(
+            (
+                f"{change_label}: {_money(cost.delta_monthly)}",
+                f"Pricing confidence: {head.pricing_confidence or 'Unknown'}",
+                f"Catalog dated: {report.catalog_date or 'Unknown'}",
+                f"Unpriced components: {', '.join(head.unpriced_components) or 'None'}",
                 f"Transfer omitted for {len(head.omitted_transfer_connections)} connections.",
             )
-        ]
+        )
+        rows = [ReviewRow("total", label, "\n".join(details))]
         old_prices = {item.component_id: item.monthly for item in base.breakdown} if base else {}
         for item in head.breakdown:
             rows.append(

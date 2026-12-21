@@ -31,7 +31,7 @@ REPOSITORY = re.compile(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+")
 KNOWN_CHECKS = {"validate", "cost", "score", "analyze", "lint", "diff", "policy"}
 POLICY_REQUIREMENTS = {"no-introduced-blockers", "preview"}
 LIMIT = 2_000_000
-DEFAULT_ARCHITECTURE = "cloudwright.yaml"
+DEFAULT_ARCHITECTURES = ("cloudwright.yaml", "cloudwright.yml", "cloudwright.json")
 
 
 class ReviewError(ValueError):
@@ -274,13 +274,28 @@ def _validate_head(report, head, frameworks, fail_on):
     assessed = {_compliance_key(item.get("framework")) for item in results}
     missing = {_compliance_key(name) for name in frameworks} - assessed
     failed = sum(not item["passed"] for item in results)
+    failed_controls = []
+    for result in results:
+        controls = result.get("checks", [])
+        if not isinstance(controls, list) or any(
+            type(object_or_empty(control).get("passed")) is not bool for control in controls
+        ):
+            raise ReviewError("validate did not provide usable control results.")
+        failed_controls.extend(control for control in controls if not control["passed"])
+    blocking = sum(control.get("severity") in ("critical", "high") for control in failed_controls)
     if results:
         report["diagnostics"].append(f"Head-only validation: {failed} of {len(results)} frameworks failed.")
+    if failed_controls:
+        report["diagnostics"].append(
+            f"Head-only validation controls: {len(failed_controls)} failed, including {blocking} high or critical."
+        )
     if missing:
         report["diagnostics"].append(
             f"Head-only validation evidence unavailable for {len(missing)} selected frameworks."
         )
-    return int(bool(missing or failed) and fail_on != "none")
+    if fail_on == "none":
+        return 0
+    return int(bool(missing or failed or blocking or (fail_on == "warning" and failed_controls)))
 
 
 def _supplemental(report, checks, files, frameworks, workload, fail_on):
@@ -362,7 +377,7 @@ def _candidate_architecture(path):
     ):
         return False
     return (
-        path == DEFAULT_ARCHITECTURE
+        location.name.lower() in DEFAULT_ARCHITECTURES
         or path.startswith("examples/change-review/")
         or bool(re.search(r"(?:^|[-_.])(?:arch|architecture|spec|archspec)(?:$|[-_.])", location.stem.lower()))
     )
@@ -416,8 +431,10 @@ def _discover_path(report, base, head, path, renames, paths):
     if len(invalid) == 1:
         # Let the CLI give its normal input error for a lone malformed candidate.
         return invalid[0]
-    if any(_blob(revision, DEFAULT_ARCHITECTURE) is not None for revision in (head, base)):
-        path = DEFAULT_ARCHITECTURE
+    for default in DEFAULT_ARCHITECTURES:
+        if any(_blob(revision, default) is not None for revision in (head, base)):
+            path = default
+            break
     report["diagnostics"].append("Used the default architecture because no changed path matched discovery.")
     return path
 
@@ -518,6 +535,8 @@ def assess(scratch: Path, opts: dict[str, str]) -> tuple[dict, int]:
                 report["diagnostics"].append(
                     f"The {absent} architecture spec is absent. Paired results are unavailable."
                 )
+            if head and opts.get("CW_EVENT") == "pull_request":
+                checks = [*checks, *(check for check in ("cost", "validate") if check not in checks)]
             checks_read_head = any(name in checks for name in ("cost", "score", "analyze", "lint")) or (
                 "validate" in checks and bool(frameworks)
             )

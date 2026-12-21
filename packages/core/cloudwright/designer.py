@@ -38,15 +38,21 @@ from cloudwright.spec import Alternative, ArchSpec, Component, Constraints
 log = get_logger(__name__)
 
 TEMPLATE_MIN_CONFIDENCE = 0.7
-_COMPARISON_TARGET = re.compile(
-    r"\b(?:designs?|architectures?|deployments?|providers?|clouds?|aws|gcp|azure|databricks|hosting costs?|"
-    + "|".join(re.escape(service).replace("_", r"[ _-]+") for service in sorted(ALL_VALID_SERVICES))
-    + r")\b"
+_COMPARISON_CLOUD = r"(?:aws|gcp|azure|databricks|amazon web services|google cloud(?: platform)?|microsoft azure)"
+_COMPARISON_SERVICE = "|".join(re.escape(service).replace("_", r"[ _-]+") for service in sorted(ALL_VALID_SERVICES))
+_COMPARISON_TARGET = (
+    rf"\b(?:(?:{_COMPARISON_CLOUD}\s+)?(?:{_COMPARISON_SERVICE}|designs?|architectures?|deployments?|hosting costs?)"
+    rf"|{_COMPARISON_CLOUD}|providers?|clouds?)\b"
+)
+_COMPARISON_PAIR = re.compile(
+    rf"^\s*(?:(?:an?|the)\s+)?{_COMPARISON_TARGET}(?:\s+instance)?\s+"
+    rf"(?:versus|vs\.?)\s+(?:(?:an?|the)\s+)?{_COMPARISON_TARGET}"
 )
 _COMPARISON_REQUEST = re.compile(
-    r"^\s*(?:(?:please|help me|(?:can|could|should|would) (?:you|we)|"
-    r"how (?:can|could|do|should) (?:i|we|you)|i want to|we need to)\s+)?"
-    r"(?:compar(?:e|ing)|calculate the tco)\b"
+    r"(?:^|[.!?]\s+)\s*(?:then\s+)?(?:please\s+)?"
+    r"(?:(?:help (?:me|us)|(?:can|could|should|would) (?:you|we)|how (?:can|could|do|should) (?:i|we|you)|"
+    r"(?:i|we) (?:want|need|would like)(?: to)?|(?:give|show) (?:me|us))\s+)?"
+    r"(?:compar(?:e|ing)|(?:calculate|estimate) the tco|(?:an?\s+)?cost comparison|tco)\b"
 )
 _IMPORT_REQUEST = re.compile(
     r"^\s*(?:(?:please|help me|can you|could you|i want to|we need to)\s+)?import(?:ing)?\b"
@@ -430,16 +436,7 @@ class Architect:
             return MIGRATION_SYSTEM
         if has_intent(import_keywords):
             return IMPORT_SYSTEM
-        if _COMPARISON_REQUEST.search(desc_lower):
-            return COMPARISON_SYSTEM
-        comparison = re.search(r"\b(?:compare|comparing|versus|vs)\b", desc_lower)
-        if (
-            comparison
-            and _COMPARISON_TARGET.search(desc_lower[: comparison.start()])
-            and _COMPARISON_TARGET.search(desc_lower[comparison.end() :])
-        ):
-            return COMPARISON_SYSTEM
-        if re.search(r"\bcost comparison\b|^\s*tco\b|\btco\s+(?:of|for|between)\s+", desc_lower):
+        if _COMPARISON_REQUEST.search(desc_lower) or _COMPARISON_PAIR.match(desc_lower):
             return COMPARISON_SYSTEM
         return DESIGN_SYSTEM
 

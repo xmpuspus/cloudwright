@@ -92,8 +92,16 @@ def test_shipped_aws_template_runs_offline_and_reports_its_own_budget_overrun():
         ("How should I compare Cloud Run and App Engine?", COMPARISON_SYSTEM),
         ("How do you compare ECS and Fargate?", COMPARISON_SYSTEM),
         (f"Estimate the TCO of this {TEMPLATE_DESCRIPTION}", COMPARISON_SYSTEM),
+        (f"What is the TCO of this {TEMPLATE_DESCRIPTION} versus GCP?", COMPARISON_SYSTEM),
+        ("What would the total cost of ownership be for AWS versus GCP?", COMPARISON_SYSTEM),
         (f"I need a cost comparison for this {TEMPLATE_DESCRIPTION}", COMPARISON_SYSTEM),
         (f"Migrate this {TEMPLATE_DESCRIPTION} to GCP", MIGRATION_SYSTEM),
+        ("How can we migrate from AWS to GCP?", MIGRATION_SYSTEM),
+        ("How could I re-architect from AWS to Azure?", MIGRATION_SYSTEM),
+        ("How can we move to Azure?", MIGRATION_SYSTEM),
+        ("How do I transition to Google Cloud?", MIGRATION_SYSTEM),
+        ("We would like to migrate from AWS to GCP.", MIGRATION_SYSTEM),
+        ("I want to move to Azure.", MIGRATION_SYSTEM),
         ("Move to Google Cloud", MIGRATION_SYSTEM),
         ("We need to transition to Azure", MIGRATION_SYSTEM),
         ("Please transition to serverless", MIGRATION_SYSTEM),
@@ -253,9 +261,19 @@ def test_location_input_stays_in_the_user_messages(two_stage):
     assert all('"test-region\\nzone-b"' in prompt and "business-policy" in prompt for prompt in llm.user_prompts)
 
 
-def test_product_comparison_feature_does_not_override_template_intent():
+@pytest.mark.parametrize(
+    "product_feature",
+    [
+        "compare plans",
+        "compare AWS bills",
+        "compare AWS vs GCP invoices",
+        "view an AWS cost comparison",
+        "view the TCO of their AWS accounts",
+    ],
+)
+def test_product_comparison_feature_does_not_override_template_intent(product_feature):
     llm = ModelDouble()
-    spec = Architect(llm=llm, repair=False).design(f"{TEMPLATE_DESCRIPTION} where customers can compare plans")
+    spec = Architect(llm=llm, repair=False).design(f"{TEMPLATE_DESCRIPTION} where customers can {product_feature}")
     assert llm.calls == []
     assert spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
 
@@ -339,6 +357,40 @@ def test_failed_repair_leaves_priced_original_intact(monkeypatch):
     assert spec.cost_estimate.monthly_total == pytest.approx(575.59)
     assert spec.metadata["critique"]["repair_iterations"] == 1
     assert llm.calls == ["generate", "generate_fast"]
+
+
+@pytest.mark.parametrize("proposal", ["remove-db", "remove-all", "add-controls"])
+def test_automatic_repair_keeps_existing_component_ids(proposal):
+    original = ArchSpec.from_file(FIXTURES / "base.yaml")
+    if proposal == "add-controls":
+        candidate = ArchSpec.from_file(FIXTURES / "with-controls.yaml")
+    else:
+        components = [
+            component for component in original.components if proposal == "remove-db" and component.id != "db"
+        ]
+        retained = {component.id for component in components}
+        connections = [edge for edge in original.connections if edge.source in retained and edge.target in retained]
+        candidate = original.model_copy(update={"components": components, "connections": connections})
+    candidate.name = "Repair candidate"
+    llm = ModelDouble(generated=original.to_json(), repaired=candidate.to_json())
+    result = Architect(llm=llm, two_stage=False).design(GENERATED_DESCRIPTION, Constraints(compliance=["hipaa"]))
+    expected = candidate if proposal == "add-controls" else original
+    assert result.name == expected.name
+    assert {component.id for component in result.components} == {component.id for component in expected.components}
+    assert llm.calls == ["generate", "generate_fast"]
+    if proposal == "add-controls":
+        critique = result.metadata["critique"]
+        assert critique["blocking_after"] < critique["blocking_before"]
+
+
+def test_an_explicit_modify_request_can_remove_a_component():
+    original = ArchSpec.from_file(FIXTURES / "base.yaml")
+    candidate = original.model_copy(deep=True)
+    candidate.components = [component for component in candidate.components if component.id != "db"]
+    candidate.connections = [edge for edge in candidate.connections if "db" not in (edge.source, edge.target)]
+    llm = ModelDouble(repaired=candidate.to_json())
+    updated = Architect(llm=llm, repair=False).modify(original, "Remove the db component")
+    assert {component.id for component in updated.components} == {component.id for component in candidate.components}
 
 
 def test_equal_finding_count_repair_cannot_drop_known_pricing(monkeypatch):
@@ -520,6 +572,9 @@ def test_selected_soc2_low_failure_is_a_violated_design_policy(with_pipeline):
         "RDS vs Aurora",
         "Comparing RDS and Aurora",
         "DynamoDB versus Cloud SQL",
+        "AWS vs Google Cloud for our workload",
+        "AWS EC2 vs GCP Compute Engine for batch processing",
+        "Review our web tier. Then compare AWS and Azure for deployment.",
     ],
 )
 def test_explicit_service_comparison_uses_the_single_comparison_model_call(instruction):

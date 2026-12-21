@@ -17,6 +17,7 @@ from cloudwright.providers import vm_count
 from cloudwright.providers.gcp import (
     cloud_sql_availability,
     cloud_sql_recovery_setting,
+    cloud_sql_storage_gb,
     cloud_sql_tier,
     compute_machine_type,
 )
@@ -78,6 +79,10 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
         db_version = cfg.get("database_version", "POSTGRES_15")
         tier = cloud_sql_tier(cfg)
         settings = [f"    tier = {_hcl_quote(tier)}"]
+        storage_gb = cloud_sql_storage_gb(cfg)
+        if storage_gb:
+            settings.append(f"    disk_size = {storage_gb}")
+        lifecycle = ["  lifecycle {", "    ignore_changes = [settings[0].disk_size]", "  }"] if storage_gb else []
         availability = cloud_sql_availability(cfg)
         if availability is not None:
             settings.append(f"    availability_type = {_hcl_quote(availability)}")
@@ -92,6 +97,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
             *settings,
             "  }",
             "  deletion_protection = false",
+            *lifecycle,
             "}",
         ]
 

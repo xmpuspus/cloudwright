@@ -152,14 +152,27 @@ GCP_SERVICES = {
 
 
 def compute_machine_type(config: dict) -> object:
-    """Use the Terraform machine type and accept the older instance type alias."""
+    """Read the machine type before older instance type and VM size aliases."""
     default = GCP_SERVICES["compute_engine"]["default_config"]["instance_type"]
-    return config.get("machine_type", config.get("instance_type", default))
+    return config.get("machine_type", config.get("instance_type", config.get("vm_size", default)))
 
 
 def cloud_sql_tier(config: dict) -> str:
     """Use the deployment tier, including the legacy instance class alias."""
     return config.get("tier", config.get("instance_class", "db-f1-micro"))
+
+
+def cloud_sql_storage_gb(config: dict) -> int:
+    """Resolve Cloud SQL sizing, including an explicit compute-only quote."""
+    value = config.get("storage_gb", 20)
+    if (
+        not isinstance(value, (int, float))
+        or isinstance(value, bool)
+        or (value != 0 and value < 10)
+        or (isinstance(value, float) and not value.is_integer())
+    ):
+        raise ValueError("Cloud SQL storage must be zero or a whole number of at least 10 GB.")
+    return int(value)
 
 
 def cloud_sql_availability(config: dict) -> str | None:

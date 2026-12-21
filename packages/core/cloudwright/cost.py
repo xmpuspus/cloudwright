@@ -15,7 +15,15 @@ from cloudwright.providers.aws import ec2_instance_type
 from cloudwright.providers.azure import virtual_machine_size
 from cloudwright.providers.gcp import compute_machine_type
 from cloudwright.registry import ServiceRegistry, get_registry
-from cloudwright.spec import CALM_UNMAPPED_SERVICE, Alternative, ArchSpec, Component, ComponentCost, CostEstimate
+from cloudwright.spec import (
+    CALM_UNMAPPED_SERVICE,
+    Alternative,
+    ArchSpec,
+    Component,
+    ComponentCost,
+    Connection,
+    CostEstimate,
+)
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +41,7 @@ _GCP_COMPARISON_ZONES = {
 _GCP_COMPARISON_LOCATION_FIELDS = {
     "compute_engine": "zone",
     "gke": "location",
+    "cloud_storage": "location",
     "cloud_functions": "location",
     "cloud_run": "location",
     "memorystore": "region",
@@ -323,6 +332,14 @@ _PROFILE_TRANSFER_DEFAULTS: dict[str, float] = {
 }
 
 VALID_WORKLOAD_PROFILES = set(_PROFILE_DEFAULTS.keys())
+_WORKLOAD_DEFAULTS_METADATA = "workload_defaults"
+_WORKLOAD_DEFAULTS_VERSION = 1
+_PROFILE_COMPONENT_VALUES = {
+    (key, type(value), value)
+    for profile in _PROFILE_DEFAULTS.values()
+    for service in profile.values()
+    for key, value in service.items()
+}
 
 _PRICING_QUANTITIES = {
     "avg_duration_ms",
@@ -387,23 +404,110 @@ def _apply_profile(comp: Component, profile: str) -> Component:
     return comp.model_copy(update={"config": merged})
 
 
-def _materialize_workload(spec: ArchSpec, profile: str, estimate: CostEstimate) -> ArchSpec:
-    """Keep the sizing and transfer assumptions used in the alternative quote."""
-    unpriced = set(estimate.unpriced_components)
-    defaulted = set(estimate.defaulted_transfer_connections)
-    return spec.model_copy(
-        update={
-            "components": [
-                _apply_profile(comp, profile) if comp.id not in unpriced else comp for comp in spec.components
-            ],
-            "connections": [
-                conn.model_copy(update={"estimated_monthly_gb": _PROFILE_TRANSFER_DEFAULTS[profile]})
-                if index in defaulted
-                else conn
-                for index, conn in enumerate(spec.connections)
-            ],
+def _workload_provenance(spec: ArchSpec) -> dict:
+    provenance = spec.metadata.get(_WORKLOAD_DEFAULTS_METADATA)
+    if isinstance(provenance, dict) and provenance.get("version") == _WORKLOAD_DEFAULTS_VERSION:
+        return provenance
+    return {}
+
+
+def _connection_identity(connection: Connection) -> str:
+    return connection.model_dump_json(exclude={"estimated_monthly_gb"})
+
+
+def _connection_positions(spec: ArchSpec) -> dict[str, list[int]]:
+    positions: dict[str, list[int]] = {}
+    for index, connection in enumerate(spec.connections):
+        positions.setdefault(_connection_identity(connection), []).append(index)
+    return positions
+
+
+def _saved_transfer_defaults(spec: ArchSpec, provenance: dict) -> set[int]:
+    entries = provenance.get("connections")
+    if not isinstance(entries, list) or not entries:
+        return set()
+    positions = _connection_positions(spec)
+    defaults = set()
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("identity"), str):
+            continue
+        matches = positions.get(entry["identity"], [])
+        if len(matches) != entry.get("multiplicity") or not matches:
+            continue
+        # A distinct connection can move. Identical parallel connections have only their positions.
+        index = matches[0] if len(matches) == 1 else entry.get("index")
+        if type(index) is not int or index not in matches:
+            continue
+        volume = entry.get("value")
+        if type(volume) in (int, float) and volume > 0 and spec.connections[index].estimated_monthly_gb == volume:
+            defaults.add(index)
+    return defaults
+
+
+def _authored_workload(spec: ArchSpec) -> ArchSpec:
+    """Drop unchanged generated values before applying an explicit profile."""
+    provenance = _workload_provenance(spec)
+    if not provenance:
+        return spec
+    component_defaults = provenance.get("components")
+    components = []
+    for component in spec.components:
+        values = component_defaults.get(component.id) if isinstance(component_defaults, dict) else None
+        if not isinstance(values, dict):
+            components.append(component)
+            continue
+        config = {
+            key: value
+            for key, value in component.config.items()
+            if type(value) not in (int, float, bool)
+            or (key, type(value), value) not in _PROFILE_COMPONENT_VALUES
+            or type(value) is not type(values.get(key))
+            or value != values[key]
         }
-    )
+        components.append(component.model_copy(update={"config": config}))
+    transfers = _saved_transfer_defaults(spec, provenance)
+    connections = [
+        connection.model_copy(update={"estimated_monthly_gb": None}) if index in transfers else connection
+        for index, connection in enumerate(spec.connections)
+    ]
+    metadata = {key: value for key, value in spec.metadata.items() if key != _WORKLOAD_DEFAULTS_METADATA}
+    return spec.model_copy(update={"components": components, "connections": connections, "metadata": metadata})
+
+
+def _materialize_workload(spec: ArchSpec, profile: str, estimate: CostEstimate) -> ArchSpec:
+    """Keep the effective sizing and record which values the profile filled in."""
+    unpriced = set(estimate.unpriced_components)
+    components = []
+    component_defaults = {}
+    for component in spec.components:
+        effective = _apply_profile(component, profile) if component.id not in unpriced else component
+        components.append(effective)
+        inserted = {key: value for key, value in effective.config.items() if key not in component.config}
+        if inserted:
+            component_defaults[component.id] = inserted
+
+    connections = list(spec.connections)
+    connection_defaults = []
+    if estimate.defaulted_transfer_connections:
+        positions = _connection_positions(spec)
+        for index in estimate.defaulted_transfer_connections:
+            connection = connections[index]
+            identity = _connection_identity(connection)
+            value = _PROFILE_TRANSFER_DEFAULTS[profile]
+            connections[index] = connection.model_copy(update={"estimated_monthly_gb": value})
+            connection_defaults.append(
+                {"index": index, "identity": identity, "multiplicity": len(positions[identity]), "value": value}
+            )
+    metadata = dict(spec.metadata)
+    if component_defaults or connection_defaults:
+        metadata[_WORKLOAD_DEFAULTS_METADATA] = {
+            "version": _WORKLOAD_DEFAULTS_VERSION,
+            "components": component_defaults,
+            "connections": connection_defaults,
+        }
+    if "workload_profile" in metadata:
+        metadata["workload_profile"] = profile
+    return spec.model_copy(update={"components": components, "connections": connections, "metadata": metadata})
 
 
 def _comparison_region(spec: ArchSpec, target_provider: str) -> str:
@@ -458,6 +562,8 @@ class CostEngine:
                 When set, applies realistic defaults for request volumes, storage sizes,
                 node counts, and data transfer that match production workloads.
         """
+        if workload_profile:
+            spec = _authored_workload(spec)
         if require_known and has_invalid_pricing_quantities(spec):
             raise ValueError("Pricing quantities must be finite and non-negative.")
         breakdown: list[ComponentCost] = []
@@ -576,6 +682,8 @@ class CostEngine:
         require_known: bool = False,
     ) -> ArchSpec:
         """Estimate costs and return a new ArchSpec with cost_estimate attached."""
+        if workload_profile:
+            spec = _authored_workload(spec)
         estimate = self.estimate(
             spec, pricing_tier=pricing_tier, workload_profile=workload_profile, require_known=require_known
         )
@@ -600,6 +708,8 @@ class CostEngine:
         """
         alternatives: list[Alternative] = []
 
+        if workload_profile:
+            spec = _authored_workload(spec)
         spec_provider = spec.provider.lower()
         for target_provider in dict.fromkeys(provider.lower() for provider in providers):
             if target_provider == spec_provider:
@@ -862,6 +972,7 @@ class CostEngine:
         total = 0.0
         component_map = {c.id: c for c in spec.components}
         profile_default_gb = _PROFILE_TRANSFER_DEFAULTS.get(workload_profile or "", 0.0)
+        saved_defaults = _saved_transfer_defaults(spec, _workload_provenance(spec)) if not workload_profile else set()
 
         omitted = []
         defaulted = []
@@ -885,6 +996,8 @@ class CostEngine:
                 continue
             if not source:
                 continue
+            if index in saved_defaults:
+                defaulted.append(index)
 
             src_provider = (source.provider or spec.provider).lower()
             tgt_provider = (target.provider or spec.provider).lower() if target else src_provider

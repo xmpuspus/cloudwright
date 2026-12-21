@@ -6,12 +6,15 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import time
 
 from cloudwright import ArchSpec
 from cloudwright.cost import MAX_COMPARISON_PROVIDERS, VALID_WORKLOAD_PROFILES, has_invalid_pricing_quantities
 from cloudwright.design_constraints import PRICING_TIERS, assess_design, design_options
+from cloudwright.providers import PROVIDERS
 from cloudwright.reconciliation import ReconciliationInputError, read_reconciliation_submission, reconcile_aws_focus
+from cloudwright.spec import CostEstimate
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
@@ -31,10 +34,7 @@ class _SpecCache:
         self._validate_cache: dict[str, tuple[float, object]] = {}
 
     def _hash(self, spec_dict: dict) -> str:
-        key_data = {k: v for k, v in spec_dict.items() if k not in ("cost_estimate", "metadata")}
-        metadata = spec_dict.get("metadata")
-        if isinstance(metadata, dict) and "gcp_region" in metadata:
-            key_data["metadata"] = {"gcp_region": metadata["gcp_region"]}
+        key_data = {k: v for k, v in spec_dict.items() if k != "cost_estimate"}
         return hashlib.sha256(json.dumps(key_data, sort_keys=True).encode()).hexdigest()[:16]
 
     def get_cost(
@@ -96,6 +96,14 @@ class CostRequest(BaseModel):
     workload_profile: str | None = None
     assess_requirements: bool = False
 
+    @field_validator("compare_providers")
+    @classmethod
+    def validate_compare_providers(cls, values: list[str]) -> list[str]:
+        providers = [value.strip().lower() for value in values]
+        if any(provider not in PROVIDERS for provider in providers):
+            raise ValueError("Unsupported comparison provider")
+        return providers
+
     @field_validator("pricing_tier")
     @classmethod
     def validate_pricing_tier(cls, value: str) -> str:
@@ -109,6 +117,11 @@ class CostRequest(BaseModel):
         if value is not None and value not in VALID_WORKLOAD_PROFILES:
             raise ValueError("Unsupported workload profile")
         return value
+
+
+def _check_estimate(estimate: CostEstimate | None) -> None:
+    if estimate is not None and not math.isfinite(estimate.monthly_total):
+        raise HTTPException(status_code=422, detail="Pricing quantities exceed the supported estimate range.")
 
 
 @router.post("/cost")
@@ -138,6 +151,7 @@ async def cost(req: CostRequest, request: Request):
         }
         if req.assess_requirements:
             assessed = await asyncio.to_thread(assess_design, spec, options)
+            _check_estimate(assessed.cost_estimate)
             result = {
                 "estimate": assessed.cost_estimate,
                 "requirements": assessed.metadata["requirements"],
@@ -146,6 +160,7 @@ async def cost(req: CostRequest, request: Request):
             cached = cache.get_cost(spec_dict, **pricing)
             if cached is None:
                 estimate = await asyncio.to_thread(_singletons.get_cost_engine().estimate, spec, **pricing)
+                _check_estimate(estimate)
                 cached = estimate.model_dump()
                 cache.set_cost(spec_dict, cached, **pricing)
             result = {"estimate": cached}
@@ -153,6 +168,8 @@ async def cost(req: CostRequest, request: Request):
             alternatives = await asyncio.to_thread(
                 _singletons.get_cost_engine().compare_providers, spec, req.compare_providers, **pricing
             )
+            for alternative in alternatives:
+                _check_estimate(alternative.spec.cost_estimate if alternative.spec else None)
             result["alternatives"] = [
                 {**alt.model_dump(exclude_none=True), "monthly_total": alt.monthly_total} for alt in alternatives
             ]

@@ -62,20 +62,25 @@ jobs:
           rsync -aci --delete packages/web/frontend/dist/ packages/web/cloudwright_web/static/
           diff -qr packages/web/frontend/dist packages/web/cloudwright_web/static
           packages/web/frontend/node_modules/.bin/playwright install --with-deps chromium
-      - name: Build and inspect all four wheels
+      - name: Build and inspect four wheels and four source distributions
         env:
           REVISION: ${{ steps.release.outputs.revision }}
           VERSION: ${{ steps.release.outputs.version }}
         run: |
           python -m pip install build==1.6.1 hatchling==1.33.0 pytest
           python -m unittest discover -s scripts -p 'test_release_wheels.py'
+          candidate="$RUNNER_TEMP/candidate"
+          distributions="$RUNNER_TEMP/release-build"
+          mkdir -p "$candidate/wheels" "$candidate/sdists"
           for pkg in core cli web mcp; do
-            python -m build --no-isolation --wheel --outdir "$RUNNER_TEMP/candidate/wheels" "packages/$pkg"
+            python -m build --no-isolation --outdir "$distributions" "packages/$pkg"
           done
-          python -m pip install "$RUNNER_TEMP"/candidate/wheels/*.whl
+          mv -- "$distributions"/*.whl "$candidate/wheels/"
+          mv -- "$distributions"/*.tar.gz "$candidate/sdists/"
+          python -m pip install "$candidate"/wheels/*.whl
           python -m pytest packages/web/tests/test_static_bundle.py -q
           python scripts/release_wheels.py inspect --version "$VERSION" --revision "$REVISION" \
-            "$RUNNER_TEMP/candidate" --frontend packages/web/frontend/dist >> "$GITHUB_STEP_SUMMARY"
+            "$candidate" --frontend packages/web/frontend/dist --require-sdists >> "$GITHUB_STEP_SUMMARY"
       - name: Smoke-test the candidate wheels outside the checkout
         env:
           REVISION: ${{ steps.release.outputs.revision }}
@@ -93,7 +98,8 @@ jobs:
           "$venv_python" "$GITHUB_WORKSPACE/scripts/test_release_candidate.py" \
             --version "$VERSION" --frontend-build "$GITHUB_WORKSPACE/packages/web/frontend/dist" --browser
           "$venv_python" "$GITHUB_WORKSPACE/scripts/check_release_features.py" --version "$VERSION"
-          python "$GITHUB_WORKSPACE/scripts/release_wheels.py" verify --version "$VERSION" --revision "$REVISION" "$candidate"
+          python "$GITHUB_WORKSPACE/scripts/release_wheels.py" verify --version "$VERSION" --revision "$REVISION" \
+            "$candidate" --require-sdists
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ steps.release.outputs.artifact-name }}
@@ -135,10 +141,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$REVISION"
           python scripts/release_wheels.py pypi --version "$VERSION" --revision "$REVISION" \
             "$RUNNER_TEMP/candidate" --stage .release-dist
-          if compgen -G ".release-dist/*.whl" > /dev/null; then
+          if compgen -G ".release-dist/*" > /dev/null; then
             echo "upload=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Publish the tested wheel bytes to PyPI
+      - name: Publish tested distributions to PyPI
         if: steps.pending.outputs.upload == 'true'
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:

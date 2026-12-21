@@ -225,6 +225,42 @@ class TestTerraformPlanParsing:
             r = plan_terraform(_spec())
         assert "network" in r.messages[0].lower()
 
+    def test_validate_reports_provider_configuration_io_failure(self, monkeypatch, tmp_path):
+        lock = tmp_path / "provider.lock"
+        lock.touch()
+        monkeypatch.setenv("CLOUDWRIGHT_TF_LOCK_FILE", str(lock))
+        with (
+            mock.patch("cloudwright.planner._terraform_binary", return_value=("/usr/bin/terraform", "terraform")),
+            mock.patch("cloudwright.planner.shutil.copyfile", side_effect=OSError("File read failed")),
+            mock.patch("cloudwright.planner._run") as runner,
+        ):
+            result = plan_terraform(_spec(), run_plan=False)
+
+        runner.assert_not_called()
+        payload = result.as_dict()
+        assert payload["ok"] is False
+        assert payload["initialization"]["status"] == "unavailable"
+        assert payload["initialization"]["reason"] == "provider_unavailable"
+        assert payload["initialization"]["message"] == (
+            "Could not access the configured Terraform provider lock file or mirror."
+        )
+        assert payload["messages"][0] == payload["initialization"]["message"]
+        assert payload["output_tail"] == ""
+        assert payload["validation"]["status"] == "blocked"
+        assert payload["preview"]["reason"] == "validate_only"
+
+    def test_validate_explains_missing_provider_lock_file(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("CLOUDWRIGHT_TF_LOCK_FILE", str(tmp_path / "missing.lock"))
+        with (
+            mock.patch("cloudwright.planner._terraform_binary", return_value=("/usr/bin/terraform", "terraform")),
+            mock.patch("cloudwright.planner._run") as runner,
+        ):
+            result = plan_terraform(_spec(), run_plan=False)
+
+        runner.assert_not_called()
+        assert result.initialization.reason == "provider_unavailable"
+        assert result.initialization.message == "The provider lock file at CLOUDWRIGHT_TF_LOCK_FILE is unavailable."
+
     def test_no_plan_flag_skips_plan(self):
         with (
             mock.patch("cloudwright.planner.shutil.which", return_value="/usr/bin/terraform"),

@@ -371,8 +371,15 @@ def plan_terraform(
 
         try:
             init_args = _terraform_init_args(tmp, env)
-        except (ValueError, OSError) as exc:
+        except ValueError as exc:
             initialization = PlanStep("unavailable", str(exc), "provider_unavailable")
+            init_output = ""
+        except OSError:
+            initialization = PlanStep(
+                "unavailable",
+                "Could not access the configured Terraform provider lock file or mirror.",
+                "provider_unavailable",
+            )
             init_output = ""
         else:
             initialization, init_output = _run_step(

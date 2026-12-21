@@ -406,6 +406,14 @@ def _comparison_region(spec: ArchSpec, target_provider: str) -> str:
     return next(iter(target_regions))
 
 
+def _source_vm_sku(config: dict, provider: str) -> object:
+    if provider == "gcp":
+        return compute_machine_type(config)
+    if provider == "azure":
+        return virtual_machine_size(config)
+    return config.get("instance_type", "t3.medium")
+
+
 class CostEngine:
     def __init__(self, catalog: Catalog | None = None, registry: ServiceRegistry | None = None):
         self.catalog = catalog or Catalog()
@@ -560,6 +568,7 @@ class CostEngine:
             metadata = {key: value for key, value in spec.metadata.items() if key != "gcp_region"}
             mapped_components: list[Component] = []
             differences: list[str] = []
+            missing_sizes: list[str] = []
             unmapped = set()
 
             for comp in spec.components:
@@ -575,7 +584,15 @@ class CostEngine:
                         _VM_SERVICES.get(source_provider) == comp.service
                         and _VM_SERVICES.get(target_provider) == service
                     )
-                    config = self._map_instance_config(config, source_provider, target_provider, vm=vm)
+                    mapped_config = self._map_instance_config(config, source_provider, target_provider, vm=vm)
+                    if mapped_config is None:
+                        sku = _source_vm_sku(config, source_provider)
+                        missing_sizes.append(f"No {target_provider} VM SKU equivalent for {comp.id} ({sku})")
+                        unmapped.add(comp.id)
+                        # Keep the source service and sizing as an unsupported target component.
+                        mapped_components.append(comp.model_copy(deep=True, update={"provider": target_provider}))
+                        continue
+                    config = mapped_config
                     if equivalent != comp.service:
                         differences.append(f"{equivalent} instead of {comp.service}")
                 else:
@@ -616,23 +633,20 @@ class CostEngine:
                     spec=alt_spec.model_copy(update={"cost_estimate": alt_estimate}),
                     pricing_confidence=alt_estimate.pricing_confidence,
                     pricing_confidence_detail=alt_estimate.pricing_confidence_detail,
-                    key_differences=differences[:5],
+                    key_differences=(missing_sizes + differences)[:5],
                 )
             )
 
         return alternatives
 
-    def _map_instance_config(self, config: dict, from_provider: str, to_provider: str, *, vm: bool = False) -> dict:
+    def _map_instance_config(
+        self, config: dict, from_provider: str, to_provider: str, *, vm: bool = False
+    ) -> dict | None:
         """Map instance type names across clouds using catalog equivalences."""
         instance_key = None
         instance_name = None
         if vm:
-            if from_provider == "gcp":
-                instance_name = compute_machine_type(config)
-            elif from_provider == "azure":
-                instance_name = virtual_machine_size(config)
-            else:
-                instance_name = config.get("instance_type", "t3.medium")
+            instance_name = _source_vm_sku(config, from_provider)
         else:
             for key in ("instance_type", "machine_type", "vm_size", "instance_class", "node_type"):
                 if key in config:
@@ -641,7 +655,7 @@ class CostEngine:
                     break
 
         if not instance_name:
-            return config
+            return None if vm else config
 
         try:
             with self.catalog._connect() as conn:
@@ -671,7 +685,7 @@ class CostEngine:
         except (KeyError, TypeError, AttributeError) as exc:
             log.debug("Instance config mapping failed for %s->%s: %s", from_provider, to_provider, exc)
 
-        return config
+        return None if vm else config
 
     def _price_component(
         self, comp: Component, default_provider: str, region: str, pricing_tier: str = "on_demand"

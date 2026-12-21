@@ -23,26 +23,28 @@ def test_mcp_design_uses_a_shipped_template_before_resolving_a_provider(register
     with patch("cloudwright.designer.get_llm", side_effect=RuntimeError("No LLM provider configured")) as provider:
         result = tool(description="AWS three-tier 3-tier web app with RDS and ALB")
     assert result["metadata"]["template_name"] == "3-Tier Web Application (AWS)"
+    assert result["region"] == "us-east-1"
     assert result["cost_estimate"]["monthly_total"] > 0
     provider.assert_not_called()
 
 
 @pytest.mark.parametrize("provider", ["gcp", "GCP"])
-def test_mcp_design_uses_the_selected_providers_default_region(register_tools, monkeypatch, provider):
+@pytest.mark.parametrize("region", [None, "europe-west1"])
+def test_mcp_design_only_constrains_an_explicit_region(register_tools, monkeypatch, provider, region):
     def generate(description, *, constraints, provider):
         assert provider == "gcp"
-        assert constraints.regions == ["us-central1"]
+        assert constraints.regions == ([region] if region else [])
         return ArchSpec(
             name="Example",
             provider=provider,
-            region=constraints.regions[0],
+            region="europe-west1",
             metadata={"requirements": []},
         )
 
     monkeypatch.setattr("cloudwright.architect.Architect", lambda **_: SimpleNamespace(design=generate))
     tool = register_tools(design)["design_architecture"]
-    result = tool(description="Design an example", provider=provider)
-    assert result["region"] == "us-central1"
+    result = tool(description="Design an example", provider=provider, region=region)
+    assert result["region"] == "europe-west1"
     assert "cost_estimate" not in result
 
 

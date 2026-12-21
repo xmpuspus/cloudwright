@@ -64,6 +64,23 @@ def get_equivalent(service: str, from_provider: str, to_provider: str) -> str | 
     return None
 
 
+def vm_count(config: dict) -> int:
+    """Read the number of VM instances, including an explicit zero."""
+    count = config.get("count", 1)
+    if not valid_vm_count(count):
+        raise ValueError("VM count must be a non-negative integer.")
+    return int(count)
+
+
+def valid_vm_count(value: object) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and value >= 0
+        and (isinstance(value, int) or value.is_integer())
+    )
+
+
 __all__ = [
     "AWS_SERVICES",
     "GCP_SERVICES",

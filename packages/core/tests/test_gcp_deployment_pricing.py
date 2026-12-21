@@ -38,9 +38,11 @@ def test_azure_region_evidence_matches_the_resource_group():
         provider="azure",
         region="westeurope",
         constraints=Constraints(regions=["westeurope"]),
-        components=[Component(id="account", label="Account", provider="azure", service="storage")],
+        components=[Component(id="web", label="Web", provider="azure", service="virtual_machines")],
     )
     assert 'location = "West Europe"' in render(spec)
+    assert 'location="westeurope"' in render_pulumi_python(spec)
+    assert 'location: "westeurope"' in render_pulumi_ts(spec)
     [result] = Validator().validate(spec, compliance=["gdpr"])
     assert next(check.passed for check in result.checks if check.name == "data_residency")
 

@@ -9,8 +9,9 @@ from typing import Any, Literal
 
 from cloudwright.catalog import _PRICING_MULTIPLIERS, REGION_MAP, Catalog
 from cloudwright.catalog.formula import PRICING_FORMULAS, default_managed_price, has_managed_fallback
-from cloudwright.deployment_regions import gcp_deployment_region, gcp_provider_region
-from cloudwright.providers import get_equivalent
+from cloudwright.deployment_regions import azure_resource_group_region, gcp_deployment_region, gcp_provider_region
+from cloudwright.providers import get_equivalent, valid_vm_count
+from cloudwright.providers.aws import ec2_instance_type
 from cloudwright.providers.azure import virtual_machine_size
 from cloudwright.providers.gcp import compute_machine_type
 from cloudwright.registry import ServiceRegistry, get_registry
@@ -358,6 +359,7 @@ def has_invalid_pricing_quantities(spec: ArchSpec) -> bool:
     """Detect invalid quantities before they can appear as a negative or nonfinite charge."""
     return any(
         not _valid_pricing_quantity(value)
+        or (key == "count" and component.service in _VM_SERVICES.values() and not valid_vm_count(value))
         for component in spec.components
         for key, value in component.config.items()
         if key in _PRICING_QUANTITIES
@@ -411,7 +413,7 @@ def _source_vm_sku(config: dict, provider: str) -> object:
         return compute_machine_type(config)
     if provider == "azure":
         return virtual_machine_size(config)
-    return config.get("instance_type", "t3.medium")
+    return ec2_instance_type(config)
 
 
 class CostEngine:
@@ -441,7 +443,11 @@ class CostEngine:
             raise ValueError("Pricing quantities must be finite and non-negative.")
         breakdown: list[ComponentCost] = []
         unpriced_components: list[str] = []
-        default_region = gcp_provider_region(spec) if spec.provider == "gcp" else spec.region
+        default_region = spec.region
+        if spec.provider == "gcp":
+            default_region = gcp_provider_region(spec)
+        elif spec.provider == "azure":
+            default_region = azure_resource_group_region(spec)
         region = default_region if isinstance(default_region, str) and default_region else spec.region or "us-east-1"
         rmult = _region_multiplier(region)
         unsupported_vms = {
@@ -458,8 +464,11 @@ class CostEngine:
                 continue
             effective = _apply_profile(comp, workload_profile) if workload_profile else comp
             component_region = region
-            if (effective.provider or spec.provider) == "gcp":
+            provider = effective.provider or spec.provider
+            if provider == "gcp":
                 component_region = gcp_deployment_region(effective, spec) or region
+            elif provider == "azure":
+                component_region = azure_resource_group_region(spec)
             monthly, confidence, is_estimated = self._price_component_with_meta(
                 effective,
                 spec.provider,
@@ -725,7 +734,9 @@ class CostEngine:
         """
         provider = comp.provider or default_provider
         config = comp.config or {}
-        if provider == "gcp" and comp.service == "compute_engine":
+        if provider == "aws" and comp.service == "ec2":
+            config = {**config, "instance_type": ec2_instance_type(config)}
+        elif provider == "gcp" and comp.service == "compute_engine":
             config = {**config, "instance_type": compute_machine_type(config)}
         cloud_sql = provider == "gcp" and comp.service == "cloud_sql"
         base: float | None = None
@@ -868,7 +879,11 @@ class CostEngine:
         config = comp.config or {}
         parts: list[str] = []
 
-        if comp.provider == "gcp" and comp.service == "compute_engine":
+        if comp.provider == "aws" and comp.service == "ec2":
+            instance_type = ec2_instance_type(config)
+            if isinstance(instance_type, str):
+                parts.append(instance_type)
+        elif comp.provider == "gcp" and comp.service == "compute_engine":
             machine_type = compute_machine_type(config)
             if isinstance(machine_type, str):
                 parts.append(machine_type)

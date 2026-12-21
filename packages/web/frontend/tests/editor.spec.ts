@@ -923,7 +923,9 @@ test("a prompt-based change keeps the selected workload and pricing tier", async
 
 test("an unfinished modification stream restores the last architecture without retrying", async ({ page, request }) => {
   const original = (await (await request.get("/api/spec/example")).json()).spec;
-  const draft = { ...original, name: "Incomplete draft" };
+  const draft = structuredClone(original);
+  draft.name = "Incomplete draft";
+  draft.components.find((component: { id: string }) => component.id === "web").config.count = 9;
   let fallbackCalls = 0;
   await page.route("**/api/health/catalog", (route) => route.fulfill({
     json: { capabilities: { generation_configured: true, catalog_ready: true } },
@@ -938,13 +940,18 @@ test("an unfinished modification stream restores the last architecture without r
   }));
   await page.goto("/");
   await page.getByRole("button", { name: "Open example", exact: true }).click();
-  await expect(page.locator('.react-flow__node[data-id="web"]')).toBeVisible();
+  await expect(page.locator(".summary")).toContainText("$576/mo");
   await page.getByRole("tab", { name: "modify", exact: true }).click();
   await page.getByRole("textbox", { name: "Modification instruction" }).fill("Rename the architecture");
   await page.getByRole("button", { name: "Apply", exact: true }).click();
   await expect(page.getByText("The server ended the stream before completing the architecture.", { exact: true })).toBeVisible();
-  await expect(page.locator(".summary")).toContainText(original.name);
-  await expect(page.getByText("Incomplete draft", { exact: true })).toHaveCount(0);
+  await expect(page.locator(".summary")).toContainText("$576/mo");
+  const [saved] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Download YAML", exact: true }).click(),
+  ]);
+  expect(saved.suggestedFilename()).toBe("3-tier-web-application.yaml");
+  expect(await readFile(await saved.path(), "utf8")).toMatch(/count: 2\b/);
   expect(fallbackCalls).toBe(0);
 });
 

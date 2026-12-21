@@ -121,7 +121,6 @@ class TestCostAPI:
         assert data["estimate"]["monthly_total"] > 0
         assert len(data["estimate"]["breakdown"]) == 2
 
-    @skip_no_llm
     def test_cost_with_comparison(self, client, sample_spec):
         resp = client.post("/api/cost", json={"spec": sample_spec, "compare_providers": ["gcp"]})
         assert resp.status_code == 200
@@ -166,14 +165,25 @@ class TestCostAPI:
         data = resp.json()
         assert data["estimate"]["monthly_total"] == 0
 
-    @skip_no_llm
     def test_cost_multi_cloud_comparison(self, client, sample_spec):
         resp = client.post("/api/cost", json={"spec": sample_spec, "compare_providers": ["gcp", "azure"]})
         assert resp.status_code == 200
         data = resp.json()
         assert len(data["alternatives"]) == 2
-        for alt in data["alternatives"]:
+        for alt, region in zip(data["alternatives"], ("us-central1", "eastus"), strict=True):
             assert alt["monthly_total"] > 0
+            assert not alt["total_complete"]
+            assert alt["priced_subtotal"] == alt["monthly_total"]
+            assert alt["spec"]["region"] == alt["spec"]["cost_estimate"]["region"] == region
+
+        strict = client.post(
+            "/api/cost", json={"spec": sample_spec, "compare_providers": ["gcp", "azure"], "require_known": True}
+        )
+        assert strict.status_code == 200
+        for alt in strict.json()["alternatives"]:
+            assert alt["monthly_total"] is None
+            assert not alt["total_complete"]
+            assert alt["priced_subtotal"] > 0
 
 
 # Validate

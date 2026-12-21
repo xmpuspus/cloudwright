@@ -210,6 +210,20 @@ class TestCostEfficiency:
         dim = Scorer()._score_cost_efficiency(spec)
         assert dim.score > 60  # base 60 + budget bonus
 
+    def test_a_priced_subtotal_cannot_earn_under_budget_credit(self):
+        from cloudwright.scorer import Scorer
+
+        spec = _minimal_spec()
+        spec.constraints = Constraints(budget_monthly=500)
+        spec.cost_estimate = CostEstimate(
+            monthly_total=100,
+            breakdown=[ComponentCost(component_id="web", service="ec2", monthly=100)],
+            omitted_transfer_connections=[0],
+        )
+        cost = Scorer()._score_cost_efficiency(spec)
+        assert not any("Under budget" in line for line in cost.details)
+        assert any("subtotal" in line.lower() for line in cost.details)
+
     def test_over_budget_penalizes_score(self):
         from cloudwright.scorer import Scorer
 

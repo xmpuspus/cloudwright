@@ -51,8 +51,7 @@ def _render_ts_resource(c: "Component", spec: "ArchSpec") -> str:
         return gcp_ts.render_resource(c, spec)
     if provider == "azure":
         return azure_ts.render_resource(c, spec)
-    safe_label = common._safe_comment(c.label)
-    return f"// Unsupported provider: {provider} (component: {c.id} - {safe_label})"
+    return "// " + common._safe_comment(f"Unsupported provider: {provider} (component: {c.id} - {c.label})")
 
 
 def _render_python_resource(c: "Component", spec: "ArchSpec") -> str:
@@ -63,8 +62,7 @@ def _render_python_resource(c: "Component", spec: "ArchSpec") -> str:
         return gcp_python.render_resource(c, spec)
     if provider == "azure":
         return azure_python.render_resource(c, spec)
-    safe_label = common._safe_comment(c.label)
-    return f"# Unsupported provider: {provider} (component: {c.id} - {safe_label})"
+    return "# " + common._safe_comment(f"Unsupported provider: {provider} (component: {c.id} - {c.label})")
 
 
 def render_pulumi_ts(spec: "ArchSpec") -> str:

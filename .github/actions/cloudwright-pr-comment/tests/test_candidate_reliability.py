@@ -45,6 +45,10 @@ def test_candidate_keeps_json_numbers_numeric(tmp_path, action):
     outputs, report, _ = flow.collect(action)
     assert report["head_spec"] == "spec.json"
     assert report["review"]["change_count"] == 1
+    [change] = report["review"]["changes"]
+    assert change["field"] == "config.count"
+    assert type(change["before"]) is int and change["before"] == 2
+    assert type(change["after"]) is int and change["after"] == 4
     assert report["review"]["cost"]["delta_monthly"] == pytest.approx(140.16)
     assert flow.gate(action, outputs).returncode == 0
 
@@ -95,8 +99,34 @@ def test_dispatch_distinguishes_shallow_history_from_a_root_commit(tmp_path):
     outputs, report, body = flow.collect(
         "cloudwright",
         CW_EVENT="workflow_dispatch",
+        CW_CHECKS="diff",
         CW_BASE_SHA="",
         CW_HEAD_SHA="",
+        GITHUB_WORKSPACE=str(shallow),
+    )
+    assert report["review"] is None and "Check out the repository with its base history" in body
+    assert flow.gate("cloudwright", outputs).returncode == 2
+
+    outputs, report, body = flow.collect(
+        "cloudwright",
+        CW_EVENT="workflow_dispatch",
+        CW_CHECKS="lint",
+        CW_BASE_SHA="",
+        CW_HEAD_SHA="",
+        GITHUB_WORKSPACE=str(shallow),
+    )
+    assert report["scope"] == "single head architecture" and report["base_sha"] is None
+    assert "Head lint:" in body
+    assert flow.gate("cloudwright", outputs).returncode == 0
+
+    outputs, report, body = flow.collect(
+        "cloudwright",
+        CW_EVENT="workflow_dispatch",
+        CW_CHECKS="policy",
+        CW_POLICY_FILE="policy.yaml",
+        CW_BASE_SHA="",
+        CW_HEAD_SHA="",
+        CW_OLD_SPEC=str(FIXTURES / "base.yaml"),
         GITHUB_WORKSPACE=str(shallow),
     )
     assert report["review"] is None and "Check out the repository with its base history" in body
@@ -114,6 +144,35 @@ def test_dispatch_distinguishes_shallow_history_from_a_root_commit(tmp_path):
     assert report["review"]["cost"]["delta_monthly"] == pytest.approx(140.16)
     assert "web.config.count" in body
     assert flow.gate("cloudwright", outputs).returncode == 0
+
+
+@pytest.mark.parametrize("action", ADAPTERS)
+@pytest.mark.parametrize("condition", ["deleted", "invalid", "configured"])
+def test_discovery_preserves_head_input_diagnostics(tmp_path, action, condition):
+    flow = ActionHarness(tmp_path, live=True)
+    flow.put("service-spec.yaml", (FIXTURES / "base.yaml").read_text())
+    base = flow.commit("Track the service architecture")
+    configured = "cloudwright.yaml"
+    discover = "true"
+    if condition == "deleted":
+        (flow.workspace / "service-spec.yaml").unlink()
+    elif condition == "invalid":
+        flow.put("service-spec.yaml", "invalid: [unterminated\n")
+    else:
+        configured, discover = "chosen.yaml", "false"
+        flow.put("chosen.yaml", "invalid: [unterminated\n")
+        flow.put("service-spec.yaml", (FIXTURES / "head-saved.yaml").read_text())
+    head = flow.commit("Change the architecture input")
+    outputs, report, body = flow.collect(
+        action, CW_BASE_SHA=base, CW_HEAD_SHA=head, CW_SPEC=configured, CW_DISCOVER_SPEC=discover
+    )
+    assert report["head_spec"] == ("chosen.yaml" if condition == "configured" else "service-spec.yaml")
+    if condition == "deleted":
+        assert "head architecture spec is absent" in body
+        assert flow.gate(action, outputs).returncode == 0
+    else:
+        assert "unterminated" not in body
+        assert flow.gate(action, outputs).returncode == 2
 
 
 def test_candidate_keeps_known_priced_subtotal_when_a_component_cannot_be_priced(tmp_path):
@@ -194,7 +253,7 @@ def test_trusted_publisher_accepts_a_real_candidate_artifact(tmp_path):
     body = publisher.render(report, "test-owner/test-repo", 987, (report["base_sha"], report["head_sha"]))
     assert "USD 575.59 → USD 715.75 (change USD +140.16)" in body
     assert "`.cloudwright/spec.json`" in body
-    assert "`web.config.count` updated" in body and "Introduced blockers: 0" in body
+    assert "`web.config.count` updated (2 → 4)" in body and "Introduced blockers: 0" in body
     assert report["source_run_id"] == 987 and report["source_run_attempt"] == 2
 
 

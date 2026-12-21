@@ -177,6 +177,7 @@ class ValidationCheck(BaseModel):
     recommendation: str = ""
     subjects: list[str] = Field(default_factory=list, exclude=True)
     subject_kind: Literal["component", "region"] = Field(default="component", exclude=True)
+    region_subjects: list[tuple[str, str]] = Field(default_factory=list, exclude=True)
     connection_subjects: list[tuple[str, str, int | None]] = Field(default_factory=list, exclude=True)
     connection_qualifiers: list[tuple[ConnectionKind, str]] = Field(default_factory=list, exclude=True)
 

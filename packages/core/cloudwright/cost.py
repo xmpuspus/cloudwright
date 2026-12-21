@@ -5,17 +5,42 @@ from __future__ import annotations
 import logging
 import math
 from datetime import date
-from typing import Any
+from typing import Any, Literal
 
-from cloudwright.catalog import _PRICING_MULTIPLIERS, Catalog
+from cloudwright.catalog import _PRICING_MULTIPLIERS, REGION_MAP, Catalog
 from cloudwright.catalog.formula import PRICING_FORMULAS, default_managed_price, has_managed_fallback
 from cloudwright.deployment_regions import gcp_deployment_region, gcp_provider_region
 from cloudwright.providers import get_equivalent
+from cloudwright.providers.azure import virtual_machine_size
 from cloudwright.providers.gcp import compute_machine_type
 from cloudwright.registry import ServiceRegistry, get_registry
 from cloudwright.spec import CALM_UNMAPPED_SERVICE, Alternative, ArchSpec, Component, ComponentCost, CostEstimate
 
 log = logging.getLogger(__name__)
+
+ProviderComparisonTarget = Literal["aws", "gcp", "azure", "databricks"]
+MAX_COMPARISON_PROVIDERS = 16
+
+# These zones cover the four GCP regions in the bundled comparison catalog.
+# https://docs.cloud.google.com/compute/docs/regions-zones
+_GCP_COMPARISON_ZONES = {
+    "us-central1": "us-central1-a",
+    "us-west1": "us-west1-a",
+    "europe-west1": "europe-west1-b",
+    "asia-southeast1": "asia-southeast1-a",
+}
+_GCP_COMPARISON_LOCATION_FIELDS = {
+    "compute_engine": "zone",
+    "gke": "location",
+    "cloud_functions": "location",
+    "cloud_run": "location",
+    "memorystore": "region",
+    "bigquery": "location",
+}
+_COMPONENT_LOCATION_KEYS = {"region", "zone", "location", "availability_zone"}
+_VM_SERVICES = {"aws": "ec2", "gcp": "compute_engine", "azure": "virtual_machines"}
+_VM_TARGET_KEYS = {"aws": "instance_type", "gcp": "machine_type", "azure": "vm_size"}
+_VM_SKU_KEYS = {"instance_type", "machine_type", "vm_size", "size"}
 
 _CONTAINER_ORCHESTRATION = {"eks", "gke", "aks", "ecs", "databricks_cluster"}
 
@@ -307,8 +332,11 @@ _PRICING_QUANTITIES = {
     "estimated_gb",
     "hosted_zones",
     "hours_per_month",
+    "instance_count",
     "memory_gb",
     "memory_mb",
+    "min_instances",
+    "min_tasks",
     "monthly_active_users",
     "monthly_queries",
     "monthly_query_tb",
@@ -356,6 +384,26 @@ def _apply_profile(comp: Component, profile: str) -> Component:
     merged = dict(svc_defaults)
     merged.update(comp.config or {})
     return comp.model_copy(update={"config": merged})
+
+
+def _comparison_region(spec: ArchSpec, target_provider: str) -> str:
+    target_regions = REGION_MAP.get(target_provider)
+    if not target_regions:
+        return spec.region
+    google_region = spec.metadata.get("gcp_region")
+    if target_provider == "gcp" and isinstance(google_region, str) and google_region in target_regions:
+        return google_region
+    source_region = gcp_provider_region(spec) if spec.provider == "gcp" else spec.region
+    if not isinstance(source_region, str):
+        source_region = spec.region
+    if source_region in target_regions:
+        return source_region
+    source_placement = REGION_MAP.get(spec.provider, {}).get(source_region)
+    if source_placement:
+        for region, (area, _) in target_regions.items():
+            if area == source_placement[0]:
+                return region
+    return next(iter(target_regions))
 
 
 class CostEngine:
@@ -496,42 +544,58 @@ class CostEngine:
         pricing_tier: str = "on_demand",
         require_known: bool = False,
     ) -> list[Alternative]:
-        """Price the architecture across multiple cloud providers."""
+        """Price alternatives in matching catalog regions or the target's default region.
+
+        Permissive comparisons keep a numeric total for existing consumers.
+        Check total_complete and priced_subtotal for coverage. Pass require_known
+        to represent an incomplete total as unknown.
+        """
         alternatives: list[Alternative] = []
 
         for target_provider in dict.fromkeys(providers):
             if target_provider == spec.provider:
                 continue
 
+            region = _comparison_region(spec, target_provider)
+            metadata = {key: value for key, value in spec.metadata.items() if key != "gcp_region"}
             mapped_components: list[Component] = []
             differences: list[str] = []
             unmapped = set()
 
             for comp in spec.components:
-                equiv_service = get_equivalent(comp.service, comp.provider, target_provider)
-                if equiv_service:
-                    new_config = dict(comp.config) if comp.config else {}
-                    new_config = self._map_instance_config(new_config, comp.provider, target_provider)
-                    new_comp = comp.model_copy(
-                        update={
-                            "service": equiv_service,
-                            "provider": target_provider,
-                            "config": new_config,
-                        }
+                source_provider = comp.provider or spec.provider
+                if source_provider == target_provider:
+                    mapped_components.append(comp.model_copy(deep=True, update={"provider": target_provider}))
+                    continue
+                equivalent = get_equivalent(comp.service, source_provider, target_provider)
+                service = equivalent or comp.service
+                config = {key: value for key, value in comp.config.items() if key not in _COMPONENT_LOCATION_KEYS}
+                if equivalent:
+                    vm = (
+                        _VM_SERVICES.get(source_provider) == comp.service
+                        and _VM_SERVICES.get(target_provider) == service
                     )
-                    mapped_components.append(new_comp)
-                    if equiv_service != comp.service:
-                        differences.append(f"{equiv_service} instead of {comp.service}")
+                    config = self._map_instance_config(config, source_provider, target_provider, vm=vm)
+                    if equivalent != comp.service:
+                        differences.append(f"{equivalent} instead of {comp.service}")
                 else:
-                    mapped_components.append(comp.model_copy(update={"provider": target_provider}))
                     differences.append(f"No direct equivalent for {comp.service}")
                     if require_known and self.registry.get(target_provider, comp.service) is None:
                         unmapped.add(comp.id)
+                if target_provider == "gcp":
+                    field = _GCP_COMPARISON_LOCATION_FIELDS.get(service)
+                    if field:
+                        config[field] = _GCP_COMPARISON_ZONES[region] if field == "zone" else region
+                mapped_components.append(
+                    comp.model_copy(update={"service": service, "provider": target_provider, "config": config})
+                )
 
             alt_spec = spec.model_copy(
                 update={
                     "provider": target_provider,
+                    "region": region,
                     "components": mapped_components,
+                    "metadata": metadata,
                 }
             )
             alt_estimate = self.estimate(
@@ -546,7 +610,7 @@ class CostEngine:
             alternatives.append(
                 Alternative(
                     provider=target_provider,
-                    monthly_total=alt_estimate.monthly_total if complete else None,
+                    monthly_total=None if require_known and not complete else alt_estimate.monthly_total,
                     total_complete=complete,
                     priced_subtotal=None if complete else alt_estimate.monthly_total,
                     spec=alt_spec.model_copy(update={"cost_estimate": alt_estimate}),
@@ -558,15 +622,23 @@ class CostEngine:
 
         return alternatives
 
-    def _map_instance_config(self, config: dict, from_provider: str, to_provider: str) -> dict:
+    def _map_instance_config(self, config: dict, from_provider: str, to_provider: str, *, vm: bool = False) -> dict:
         """Map instance type names across clouds using catalog equivalences."""
         instance_key = None
         instance_name = None
-        for key in ("instance_type", "machine_type", "vm_size", "instance_class", "node_type"):
-            if key in config:
-                instance_key = key
-                instance_name = config[key]
-                break
+        if vm:
+            if from_provider == "gcp":
+                instance_name = compute_machine_type(config)
+            elif from_provider == "azure":
+                instance_name = virtual_machine_size(config)
+            else:
+                instance_name = config.get("instance_type", "t3.medium")
+        else:
+            for key in ("instance_type", "machine_type", "vm_size", "instance_class", "node_type"):
+                if key in config:
+                    instance_key = key
+                    instance_name = config[key]
+                    break
 
         if not instance_name:
             return config
@@ -583,6 +655,9 @@ class CostEngine:
                 ).fetchone()
                 if row:
                     equiv_name = row["equiv_id"].split(":", 1)[1] if ":" in row["equiv_id"] else row["equiv_id"]
+                    if vm:
+                        new_config = {key: value for key, value in config.items() if key not in _VM_SKU_KEYS}
+                        return {**new_config, _VM_TARGET_KEYS[to_provider]: equiv_name}
                     target_key = instance_key
                     if to_provider == "gcp":
                         target_key = "machine_type" if instance_key == "instance_type" else instance_key
@@ -657,8 +732,11 @@ class CostEngine:
 
         if base is None and require_known:
             has_named_sku = (
-                comp.service in {"ec2", "compute_engine", "virtual_machines"}
-                and any(config.get(key) for key in ("instance_type", "machine_type", "vm_size"))
+                (provider == "azure" and comp.service == "virtual_machines" and virtual_machine_size(config))
+                or (
+                    comp.service in {"ec2", "compute_engine", "virtual_machines"}
+                    and any(config.get(key) for key in ("instance_type", "machine_type", "vm_size"))
+                )
             ) or (
                 comp.service in {"rds", "aurora", "cloud_sql", "azure_sql", "elasticache", "memorystore", "azure_cache"}
                 and any(config.get(key) for key in ("instance_class", "node_type", "tier"))
@@ -760,6 +838,10 @@ class CostEngine:
             machine_type = compute_machine_type(config)
             if isinstance(machine_type, str):
                 parts.append(machine_type)
+        elif comp.provider == "azure" and comp.service == "virtual_machines":
+            vm_size = virtual_machine_size(config)
+            if isinstance(vm_size, str):
+                parts.append(vm_size)
         elif "instance_type" in config:
             parts.append(config["instance_type"])
         elif "instance_class" in config:

@@ -97,9 +97,7 @@ def _format_validation(data) -> str:
             lines.append("| Check | Severity | Detail |")
             lines.append("|-------|----------|--------|")
             for c in failures[:10]:
-                lines.append(
-                    f"| {c.get('name', '')} | {c.get('severity', '').upper()} | {c.get('detail', '')} |"
-                )
+                lines.append(f"| {c.get('name', '')} | {c.get('severity', '').upper()} | {c.get('detail', '')} |")
             if len(failures) > 10:
                 lines.append(f"| ... | | +{len(failures) - 10} more |")
             lines.append("")
@@ -113,13 +111,12 @@ def _format_cost(data) -> str:
     estimate = data.get("estimate", data) if isinstance(data, dict) else data
     total = estimate.get("monthly_total")
     currency = estimate.get("currency", "USD")
-    tier = estimate.get("pricing_tier", "on_demand")
-    label = "unknown" if total is None else f"${total:,.2f} {currency}"
-    lines.append(
-        f"**Monthly Total: {label}** ({tier.replace('_', ' ').title()})\n"
-    )
+    tier = estimate.get("pricing_tier") or "on_demand"
+    incomplete = total is None or estimate.get("total_complete") is False
+    label = "unknown" if incomplete else f"${total:,.2f} {currency}"
+    lines.append(f"**Monthly Total: {label}** ({tier.replace('_', ' ').title()})\n")
     subtotal = estimate.get("priced_subtotal")
-    if total is None and subtotal is not None:
+    if incomplete and subtotal is not None:
         lines.append(f"Priced subtotal: ${subtotal:,.2f} {currency}\n")
 
     breakdown = estimate.get("breakdown", [])
@@ -215,9 +212,10 @@ def _format_diff(data) -> str:
 
     changed = data.get("changed", [])
     if changed:
-        lines.append(f"**Modified ({len(changed)}):** " + ", ".join(
-            c.get("id", str(c)) if isinstance(c, dict) else str(c) for c in changed
-        ))
+        lines.append(
+            f"**Modified ({len(changed)}):** "
+            + ", ".join(c.get("id", str(c)) if isinstance(c, dict) else str(c) for c in changed)
+        )
 
     impacts = data.get("compliance_impact", [])
     if impacts:
@@ -267,11 +265,7 @@ def _format_analyze(data) -> str:
 
     if components:
         sorted_comps = sorted(
-            (
-                (cid, info.get("blast_radius", 0))
-                for cid, info in components.items()
-                if isinstance(info, dict)
-            ),
+            ((cid, info.get("blast_radius", 0)) for cid, info in components.items() if isinstance(info, dict)),
             key=lambda x: x[1],
             reverse=True,
         )[:5]

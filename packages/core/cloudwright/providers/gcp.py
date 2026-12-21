@@ -155,3 +155,26 @@ def compute_machine_type(config: dict) -> object:
     """Use the Terraform machine type and accept the older instance type alias."""
     default = GCP_SERVICES["compute_engine"]["default_config"]["instance_type"]
     return config.get("machine_type", config.get("instance_type", default))
+
+
+def cloud_sql_tier(config: dict) -> str:
+    """Use the deployment tier, including the legacy instance class alias."""
+    return config.get("tier", config.get("instance_class", "db-f1-micro"))
+
+
+def cloud_sql_availability(config: dict) -> str | None:
+    """Resolve an explicit availability mode before the legacy HA flag."""
+    availability = config.get("availability_type")
+    if availability is None:
+        return "REGIONAL" if config.get("multi_az") is True else None
+    normalized = str(availability).strip().upper()
+    if normalized not in {"ZONAL", "REGIONAL"}:
+        raise ValueError("Cloud SQL availability_type must be ZONAL or REGIONAL.")
+    return normalized
+
+
+def cloud_sql_recovery_setting(database_version: object) -> str:
+    """Use binary logging for MySQL and point-in-time recovery otherwise."""
+    if str(database_version).upper().startswith("MYSQL"):
+        return "binary_log_enabled"
+    return "point_in_time_recovery_enabled"

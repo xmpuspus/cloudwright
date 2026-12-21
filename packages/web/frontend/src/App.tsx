@@ -85,7 +85,7 @@ interface Message {
 }
 
 type ValidationSummary = { passed: number; total: number };
-type Analysis = { estimate?: CostEstimate; requirements?: unknown[]; validation?: ValidationSummary };
+type Analysis = { estimate?: CostEstimate | null; requirements?: unknown[]; validation?: ValidationSummary };
 
 type LoadingStage = "idle" | "generating" | "modifying" | "costing" | "done";
 type TabKey =
@@ -95,6 +95,12 @@ type TabKey =
 const API_BASE = "/api";
 const MAX_FILE_BYTES = 256 * 1024;
 const UNSAFE_ARCHITECTURE_NUMBER = "This architecture contains a number the editor cannot represent safely.";
+
+class UnsafeModelArchitecture extends Error {
+  constructor() {
+    super(UNSAFE_ARCHITECTURE_NUMBER);
+  }
+}
 
 const TABS: { key: TabKey; icon: IconName }[] = [
   { key: "diagram", icon: "grid" },
@@ -194,11 +200,11 @@ async function analyzeSpec(spec: ArchSpec, signal: AbortSignal, refreshPrice = t
 function applyFreshAnalysis(spec: ArchSpec, analysis: Analysis): ArchSpec {
   const metadata = spec.metadata;
   if (!metadata?.design_pricing && !Array.isArray(metadata?.requirements)) {
-    return { ...spec, cost_estimate: analysis.estimate };
+    return { ...spec, cost_estimate: analysis.estimate ?? undefined };
   }
   return {
     ...spec,
-    cost_estimate: analysis.estimate,
+    cost_estimate: analysis.estimate ?? undefined,
     metadata: { ...metadata, requirements: analysis.requirements },
   };
 }
@@ -293,11 +299,13 @@ async function streamDesignOrModify(
       }
       switch (event.stage) {
         case "generating":
+        case "modifying":
         case "costing":
         case "validating":
           callbacks.onStage(event.stage as string, event.message as string | undefined);
           break;
         case "generated":
+        case "modified":
           callbacks.onSpec(event.spec as ArchSpec, event.yaml as string);
           if (event.usage && callbacks.onUsage) callbacks.onUsage(event.usage as UsageInfo);
           break;
@@ -417,6 +425,8 @@ function App() {
     return next;
   }, []);
 
+  const isRevisionCurrent = useCallback((candidate: number) => candidate === revisionRef.current, []);
+
   const beginRevision = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
@@ -494,6 +504,7 @@ function App() {
 
       let finalSpec: ArchSpec | null = null;
       let renderedDraft: string | undefined;
+      let streamValidation: ValidationSummary | undefined;
       let streamFailed = false;
       let streamError: unknown = null;
 
@@ -504,23 +515,29 @@ function App() {
       const callbacks: StreamCallbacks = {
         onStage: (stage) => {
           if (!isCurrent()) return;
-          if (stage === "generating") setLoadingStage(isModify ? "modifying" : "generating");
+          if (stage === "generating" || stage === "modifying") setLoadingStage(isModify ? "modifying" : "generating");
           else if (stage === "costing" || stage === "validating") setLoadingStage("costing");
         },
         onSpec: (spec) => {
           if (!isCurrent()) return;
+          if (hasUnsafeNumber(spec)) throw new UnsafeModelArchitecture();
           turnRevision = advanceRevision();
           clearReviewInspection();
           // Early render, so the diagram appears before pricing finishes.
           const draft = { ...spec, cost_estimate: undefined };
           renderedDraft = JSON.stringify(draft);
+          streamValidation = undefined;
+          setValidationSummary(null);
           authoredSpecRef.current = spec;
           syncSpec(draft);
           finalSpec = spec;
           setLoadingStage("costing");
         },
         onValidation: (passed, total) => {
-          if (isCurrent() && passed !== null) setValidationSummary({ passed, total: total ?? 0 });
+          if (isCurrent() && passed !== null) {
+            streamValidation = { passed, total: total ?? 0 };
+            setValidationSummary(streamValidation);
+          }
         },
         onDone: (spec) => {
           if (!isCurrent()) return;
@@ -535,7 +552,7 @@ function App() {
         try {
           await streamDesignOrModify(isModify, payload, callbacks, controller.signal);
         } catch (err) {
-          if (controller.signal.aborted) throw err;
+          if (controller.signal.aborted || err instanceof UnsafeModelArchitecture) throw err;
           streamFailed = true;
           streamError = err;
         }
@@ -562,21 +579,30 @@ function App() {
 
         const completed = finalSpec as ArchSpec | null;
         if (!completed) throw new Error("The server returned no architecture.");
+        if (hasUnsafeNumber(completed)) throw new UnsafeModelArchitecture();
         const preserveAssessment = Array.isArray(completed.metadata?.requirements);
         const authored = isModify && !preserveAssessment ? preserveModifyPricing(completed, previousSpec) : completed;
         setLoadingStage("costing");
         const analysis = await analyzeSpec({ ...authored, cost_estimate: undefined }, controller.signal, !preserveAssessment);
         if (!isCurrent()) return;
-        const spec = preserveAssessment ? authored : applyFreshAnalysis(authored, analysis);
+        const requestedPricing = pricingOptions(authored.metadata);
+        const completedPricing = pricingOptions(completed.metadata);
+        const samePricing = requestedPricing.pricing_tier === completedPricing.pricing_tier &&
+          requestedPricing.workload_profile === completedPricing.workload_profile;
+        // An explicit unknown total supersedes the stream quote. On an
+        // unavailable refresh, keep a compatible quote without old requirements.
+        const estimate = analysis.estimate === undefined && samePricing ? completed.cost_estimate : analysis.estimate;
+        const spec = preserveAssessment ? authored : applyFreshAnalysis(authored, { ...analysis, estimate });
+        const draftMatches = renderedDraft === JSON.stringify({ ...authored, cost_estimate: undefined });
         // A check can start while the earlier draft is visible. Only a quote
         // change can share the draft's check revision.
-        if (renderedDraft !== JSON.stringify({ ...authored, cost_estimate: undefined })) {
+        if (!draftMatches) {
           turnRevision = advanceRevision();
           clearReviewInspection();
         }
         authoredSpecRef.current = spec;
         syncSpec(spec);
-        setValidationSummary(analysis.validation ?? null);
+        setValidationSummary(analysis.validation ?? (draftMatches ? streamValidation : undefined) ?? null);
         setLoadingStage("done");
 
         const verb = isModify ? "Modified" : "Designed";
@@ -647,18 +673,22 @@ function App() {
 
   const handleDownload = useCallback(
     async (format: string) => {
-      if (!currentSpec) return;
+      const spec = currentSpecRef.current;
+      const requestedRevision = revisionRef.current;
+      if (!spec) return;
       try {
         const res = await fetch(`${API_BASE}/download`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ spec: currentSpec, format }),
+          body: JSON.stringify({ spec, format }),
         });
         if (!res.ok) {
-          notify(await parseApiError(res));
+          const error = await parseApiError(res);
+          if (isRevisionCurrent(requestedRevision)) notify(error);
           return;
         }
         const blob = await res.blob();
+        if (!isRevisionCurrent(requestedRevision)) return;
         const disposition = res.headers.get("Content-Disposition") || "";
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
@@ -667,10 +697,10 @@ function App() {
         a.click();
         URL.revokeObjectURL(url);
       } catch {
-        notify("Download failed. Check that the server is still running.");
+        if (isRevisionCurrent(requestedRevision)) notify("Download failed. Check that the server is still running.");
       }
     },
-    [currentSpec, notify],
+    [isRevisionCurrent, notify],
   );
 
   const commitSpec = useCallback((spec: ArchSpec, preserveSavedQuote = false) => {
@@ -701,10 +731,11 @@ function App() {
   const undo = useCallback(() => {
     const previous = undoHistory.current.pop();
     if (previous) {
+      clearReviewInspection();
       syncFileName(previous.fileName);
       commitSpec(previous.spec, true);
     }
-  }, [commitSpec, syncFileName]);
+  }, [clearReviewInspection, commitSpec, syncFileName]);
 
   const recheck = useCallback(() => {
     const displayed = currentSpecRef.current;
@@ -1081,6 +1112,7 @@ function App() {
                   <ArchitectureDiagram
                     spec={currentSpec}
                     revision={revision}
+                    isRevisionCurrent={isRevisionCurrent}
                     onSpecChange={handleDiagramChange}
                     reviewMode={showReviewDiagram}
                     reviewComponent={reviewActive ? inspection?.component ?? undefined : undefined}

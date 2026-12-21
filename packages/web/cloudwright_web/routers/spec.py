@@ -46,10 +46,15 @@ def _validate_document_values(parsed: object) -> None:
         elif isinstance(value, float) and not isfinite(value):
             location = ".".join(path) or "document"
             raise HTTPException(status_code=422, detail=f"Nonfinite number in ArchSpec field: {location}")
+        elif isinstance(value, str):
+            value.encode("utf-8")
         elif isinstance(value, dict):
             if any(isinstance(key, bytes) for key in value):
                 location = ".".join(path) or "document"
                 raise HTTPException(status_code=422, detail=f"Binary key in ArchSpec field: {location}")
+            for key in value:
+                if isinstance(key, str):
+                    key.encode("utf-8")
             queue.extend((child, (*path, str(key))) for key, child in value.items())
         elif isinstance(value, (list, set, tuple, frozenset)):
             queue.extend((child, (*path, str(index))) for index, child in enumerate(value))
@@ -68,9 +73,9 @@ def open_spec(req: OpenSpecRequest, request: Request):
     check_api_key(request)
     if err := check_rate_limit(request):
         return err
-    if len(req.document.encode("utf-8")) > MAX_SPEC_FILE_BYTES:
-        raise HTTPException(status_code=413, detail="Architecture files must be at most 256 KiB")
     try:
+        if len(req.document.encode("utf-8")) > MAX_SPEC_FILE_BYTES:
+            raise HTTPException(status_code=413, detail="Architecture files must be at most 256 KiB")
         if req.format == "json":
             spec = ArchSpec.model_validate_json(req.document)
         else:
@@ -78,6 +83,8 @@ def open_spec(req: OpenSpecRequest, request: Request):
             _validate_document_values(parsed)
             spec = ArchSpec.model_validate(parsed)
         _validate_document_values(spec.model_dump())
+    except UnicodeEncodeError as exc:
+        raise HTTPException(status_code=422, detail="Architecture files must contain valid UTF-8 text") from exc
     except ValidationError as exc:
         errors = exc.errors(include_input=False, include_context=False, include_url=False)
         # Field paths identify errors without echoing user-supplied values.

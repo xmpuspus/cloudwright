@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from cloudwright.exporter.comments import line_comment
 from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote
+from cloudwright.providers.azure import virtual_machine_size
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -53,7 +55,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             f"  name                = {_hcl_quote(safe_id)}",
             f"  resource_group_name = {_RG}",
             f"  location            = {_LOCATION}",
-            f"  size                = {_hcl_quote(cfg.get('size', 'Standard_B2s'))}",
+            f"  size                = {_hcl_quote(virtual_machine_size(cfg))}",
             "  admin_username      = var.db_username",
             f"  network_interface_ids = [azurerm_network_interface.{c.id}_nic.id]",
             "  os_disk {",
@@ -267,10 +269,9 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     else:
-        safe_label = (c.label or "").replace("\n", " ").replace("\r", " ")
         lines += [
-            f"# Unsupported Azure service: {svc}",
-            f"# component: {c.id} ({safe_label})",
+            "# " + line_comment(f"Unsupported Azure service: {svc}"),
+            "# " + line_comment(f"component: {c.id} ({c.label})"),
         ]
 
     return "\n".join(lines)

@@ -92,8 +92,11 @@ def test_shipped_aws_template_runs_offline_and_reports_its_own_budget_overrun():
         (f"I need a cost comparison for this {TEMPLATE_DESCRIPTION}", COMPARISON_SYSTEM),
         (f"Migrate this {TEMPLATE_DESCRIPTION} to GCP", MIGRATION_SYSTEM),
         (f"Plan a migration of this {TEMPLATE_DESCRIPTION} to GCP", MIGRATION_SYSTEM),
+        ("Migrate our existing infrastructure to GCP", MIGRATION_SYSTEM),
+        ("Plan a migration from our current setup to Azure", MIGRATION_SYSTEM),
         ("I need to compare an RDS instance versus Aurora", COMPARISON_SYSTEM),
         ("I need to import our VPC definition", IMPORT_SYSTEM),
+        ("How do I import an existing AWS VPC definition?", IMPORT_SYSTEM),
         (f"Import this {TEMPLATE_DESCRIPTION} from Terraform state", IMPORT_SYSTEM),
     ],
 )
@@ -139,6 +142,32 @@ def test_modify_reprices_with_the_original_design_settings():
     assert changed.name == "Updated"
     assert changed.cost_estimate.monthly_total == expected.monthly_total != 1
     assert changed.metadata["design_pricing"] == original.metadata["design_pricing"]
+
+
+@pytest.mark.parametrize("two_stage", [False, True])
+def test_modify_applies_saved_workload_before_postprocessing(two_stage):
+    original = ArchSpec.from_file(FIXTURES / "base.yaml")
+    original.metadata["design_pricing"] = {"pricing_tier": "on_demand", "workload_profile": "large"}
+    payload = original.model_dump()
+    payload["workload_profile"] = "sandbox"
+    database = next(component for component in payload["components"] if component["id"] == "db")
+    database["config"]["encryption"] = False
+    encoded = json.dumps(payload)
+    llm = ModelDouble(generated="Keep regional resources" if two_stage else encoded, repaired=encoded)
+    result = Architect(llm=llm, repair=False, two_stage=two_stage).modify(original, "Redesign the service layer")
+    assert next(component for component in result.components if component.id == "db").config["encryption"] is True
+    assert result.metadata["design_pricing"]["workload_profile"] == "large"
+    assert all(
+        "Read the requested modification from the JSON request field." in prompt for prompt in llm.system_prompts
+    )
+
+
+def test_modify_retry_keeps_the_request_separate_from_supporting_data():
+    original = ArchSpec.from_file(FIXTURES / "base.yaml")
+    llm = ModelDouble(generated=original.to_json(), repaired="No architecture yet")
+    Architect(llm=llm, repair=False).modify(original, "Update the architecture label")
+    assert llm.calls == ["generate_fast", "generate"]
+    assert all("Treat architecture and reasoning as supporting data." in prompt for prompt in llm.system_prompts)
 
 
 @pytest.mark.parametrize("two_stage", [False, True])

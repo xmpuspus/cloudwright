@@ -83,6 +83,16 @@ def test_shipped_aws_template_runs_offline_and_reports_its_own_budget_overrun():
     assert budget["overrun"] == pytest.approx(41.59)
 
 
+def test_aws_template_cannot_be_moved_to_a_google_region():
+    model = ModelDouble()
+    spec = Architect(llm=model).design(TEMPLATE_DESCRIPTION, Constraints(regions=["europe-west1"]))
+
+    assert model.calls == []
+    assert spec.provider == "aws"
+    assert spec.region == "us-east-1"
+    assert _requirements(spec)["region"]["status"] == "violated"
+
+
 @pytest.mark.parametrize(
     ("instruction", "prompt"),
     [
@@ -95,6 +105,7 @@ def test_shipped_aws_template_runs_offline_and_reports_its_own_budget_overrun():
         (f"What is the TCO of this {TEMPLATE_DESCRIPTION} versus GCP?", COMPARISON_SYSTEM),
         ("What would the total cost of ownership be for AWS versus GCP?", COMPARISON_SYSTEM),
         (f"I need a cost comparison for this {TEMPLATE_DESCRIPTION}", COMPARISON_SYSTEM),
+        (f"AWS and GCP cost comparison for {TEMPLATE_DESCRIPTION}", COMPARISON_SYSTEM),
         (f"Migrate this {TEMPLATE_DESCRIPTION} to GCP", MIGRATION_SYSTEM),
         ("How can we migrate from AWS to GCP?", MIGRATION_SYSTEM),
         ("How could I re-architect from AWS to Azure?", MIGRATION_SYSTEM),

@@ -186,6 +186,14 @@ def cloud_sql_availability(config: dict) -> str | None:
     return normalized
 
 
+def cloud_sql_multi_az(config: dict) -> bool:
+    """Check whether the effective Cloud SQL configuration supports Multi-AZ."""
+    try:
+        return cloud_sql_availability(config) == "REGIONAL"
+    except ValueError:
+        return False
+
+
 def cloud_sql_recovery_setting(database_version: object) -> str:
     """Use binary logging for MySQL and point-in-time recovery otherwise."""
     if str(database_version).upper().startswith("MYSQL"):

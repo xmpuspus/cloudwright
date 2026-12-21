@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from cloudwright.catalog.formula import default_managed_price as _default_managed_price
+from cloudwright.providers.azure import virtual_machine_size
 from cloudwright.providers.gcp import cloud_sql_availability, cloud_sql_tier
 from cloudwright.registry import ServiceRegistry, get_registry
 
@@ -585,7 +586,10 @@ class Catalog:
 
         # For compute instances, look up by instance_type
         if service in ("ec2", "compute_engine", "virtual_machines"):
-            instance_type = config.get("instance_type", config.get("machine_type", config.get("vm_size")))
+            if provider == "azure" and service == "virtual_machines":
+                instance_type = virtual_machine_size(config)
+            else:
+                instance_type = config.get("instance_type", config.get("machine_type", config.get("vm_size")))
             if instance_type:
                 count = config.get("count", 1)
                 if region:

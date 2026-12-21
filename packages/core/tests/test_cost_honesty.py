@@ -11,9 +11,11 @@ Covers four defects verified in the audit:
 from __future__ import annotations
 
 from datetime import date
+from shutil import copyfile
 
 import pytest
 from cloudwright.catalog import Catalog
+from cloudwright.catalog.store import _BUNDLED_DB
 from cloudwright.cost import CostEngine
 from cloudwright.spec import ArchSpec, Component
 
@@ -405,3 +407,79 @@ def test_comparison_falls_back_to_a_supported_target_region():
     [alternative] = CostEngine().compare_providers(spec, ["gcp"])
     assert alternative.spec.region == "us-central1"
     assert alternative.spec.components[0].config["zone"] == "us-central1-a"
+
+
+@pytest.fixture
+def bundled_engine(tmp_path):
+    db_path = tmp_path / "catalog.db"
+    copyfile(_BUNDLED_DB, db_path)
+    return CostEngine(Catalog(db_path))
+
+
+@pytest.mark.parametrize(
+    ("source", "source_service", "source_config", "target", "selector", "sku", "monthly"),
+    [
+        ("aws", "ec2", {"instance_type": "m5.large"}, "azure", "size", "Standard_D2s_v5", 70.08),
+        ("aws", "ec2", {"instance_type": "m5.large"}, "gcp", "machine_type", "n2-standard-2", 70.88),
+        ("gcp", "compute_engine", {"machine_type": "e2-standard-2"}, "aws", "instance_type", "t3.large", 60.74),
+        ("gcp", "compute_engine", {"machine_type": "e2-standard-2"}, "azure", "size", "Standard_D2s_v5", 70.08),
+        ("azure", "virtual_machines", {"size": "Standard_D2s_v5"}, "gcp", "machine_type", "e2-standard-2", 48.92),
+        (
+            "azure",
+            "virtual_machines",
+            {"size": "Standard_D2s_v5", "vm_size": "Standard_B2s"},
+            "aws",
+            "instance_type",
+            "m5.large",
+            70.08,
+        ),
+    ],
+)
+def test_vm_comparison_prices_the_sku_exported_by_the_target(
+    bundled_engine, source, source_service, source_config, target, selector, sku, monthly
+):
+    from cloudwright.exporter.pulumi import render_pulumi_python, render_pulumi_ts
+    from cloudwright.exporter.terraform import render
+
+    regions = {"aws": "us-east-1", "azure": "eastus", "gcp": "us-central1"}
+    spec = ArchSpec(
+        name="VM comparison",
+        provider=source,
+        region=regions[source],
+        components=[
+            Component(id="web", service=source_service, provider=source, label="Web", config=source_config),
+        ],
+    )
+    [alternative] = bundled_engine.compare_providers(spec, [target], require_known=True)
+
+    assert alternative.total_complete
+    assert alternative.monthly_total == pytest.approx(monthly)
+    assert f'{selector}="{sku}"' in render(alternative.spec).replace(" ", "")
+    if target == "azure":
+        assert f'vm_size="{sku}"' in render_pulumi_python(alternative.spec)
+        assert f'vmSize: "{sku}"' in render_pulumi_ts(alternative.spec)
+    assert spec.components[0].config == source_config
+
+
+@pytest.mark.parametrize(
+    "config",
+    [{"size": "Standard_D2s_v5", "instance_type": "Standard_B2s"}, {"vm_size": "Standard_D2s_v5"}],
+)
+def test_azure_vm_pricing_and_export_share_the_legacy_size_selectors(bundled_engine, config):
+    from cloudwright.exporter.pulumi import render_pulumi_python, render_pulumi_ts
+    from cloudwright.exporter.terraform import render
+
+    spec = ArchSpec(
+        name="Azure VM",
+        provider="azure",
+        region="eastus",
+        components=[Component(id="web", service="virtual_machines", provider="azure", label="Web", config=config)],
+    )
+
+    assert bundled_engine.estimate(spec, require_known=True).monthly_total == pytest.approx(70.08)
+    assert 'size="Standard_D2s_v5"' in render(spec).replace(" ", "")
+    assert 'vm_size="Standard_D2s_v5"' in render_pulumi_python(spec)
+    assert 'vmSize: "Standard_D2s_v5"' in render_pulumi_ts(spec)
+
+    spec.components[0].config["size"] = "Unknown_Azure_VM_SKU"
+    assert bundled_engine.estimate(spec, require_known=True).unpriced_components == ["web"]

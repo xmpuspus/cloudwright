@@ -10,6 +10,8 @@ import re
 _UNSAFE = re.compile(
     "[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]"
 )
+# A diagram label drops these marks. They have no width, so a space in their place would show.
+_DIRECTION_MARKS = re.compile("[\u061c\u200e\u200f]")
 _HCL_ESCAPES = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 # The one-word names in d2ast/keywords.go of D2 0.7.1 and of its main branch on 2026-12-22.
@@ -44,13 +46,14 @@ def hcl_quoted(value: object) -> str:
 
 def d2_quoted(value: object) -> str:
     """A double-quoted D2 string with no live substitution. A line feed stays a line break in the label."""
-    lines = ("" if value is None else str(value)).split("\n")
+    lines = _DIRECTION_MARKS.sub("", "" if value is None else str(value)).split("\n")
     return '"' + "\\n".join(re.sub(r'[\\"$]', r"\\\g<0>", comment_text(line)) for line in lines) + '"'
 
 
 def d2_id(value: str) -> str:
     """A D2 key that names a node. D2 reads a keyword as a setting and a lone underscore as the parent."""
-    name = re.sub(r"[^a-zA-Z0-9_]", "_", value)
+    # A cleaned name never has a dash, so "no-name" stays apart from the others.
+    name = re.sub(r"[^a-zA-Z0-9_]", "_", value) or "no-name"
     # "link_" also gets one, so that it stays apart from "link".
     word = name.rstrip("_").lower()
     return f"{name}_" if word in _D2_KEYWORDS or not word else name

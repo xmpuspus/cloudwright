@@ -81,7 +81,7 @@ def _reserved_names(typescript: bool) -> frozenset[str]:
     source = "\n".join(
         [
             *header(""),
-            *aws.render_aws_preamble(),
+            *aws.render_aws_preamble(needs_default_subnets=True, needs_default_ami=True),
             *gcp.render_gcp_preamble(spec),
             *azure.render_azure_preamble(),
         ]
@@ -130,6 +130,18 @@ def _var_name(component: Component, spec: ArchSpec, *, typescript: bool) -> str:
 def _dns_name(component_id: str) -> str:
     """DNS-safe label (lowercase, dash-separated) for resource ``name`` props."""
     return component_id.replace("_", "-").lower()
+
+
+def aws_preamble_lookups(spec: ArchSpec) -> tuple[bool, bool]:
+    """Report whether the AWS resources use the default subnets and AMI."""
+    components = [component for component in spec.components if component.provider.lower() == "aws"]
+    needs_default_subnets = any(
+        component.service in ("alb", "nlb", "eks")
+        or (component.service == "ecs" and component.config.get("launch_type", "FARGATE") == "FARGATE")
+        for component in components
+    )
+    needs_default_ami = any(component.service == "ec2" for component in components)
+    return needs_default_subnets, needs_default_ami
 
 
 def header_ts(spec_name: str) -> list[str]:

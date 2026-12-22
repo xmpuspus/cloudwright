@@ -158,11 +158,11 @@ Control-mapped compliance scanning with optional OSCAL output. Offline, no API k
 
 ### plan (1 tool)
 
-Read-only deployability check. Never applies changes.
+Read-only validation and preview. This tool never applies changes.
 
 | Tool | Description |
 |---|---|
-| `plan_infrastructure` | Export an ArchSpec and run `terraform`/`tofu` `init -backend=false` + `validate` (default), or a full `plan`/`preview` with `run_plan=true`. Returns a structured result. Degrades to `{available: false}` when the IaC toolchain is absent; there is no apply path. |
+| `plan_infrastructure` | Export an ArchSpec and run `terraform`/`tofu` `init -backend=false` + `validate` (default), or a full `plan`/`preview` with `run_plan=true`. Pulumi targets run only with `run_plan=true`. The Terraform target returns an error for a spec with a module block. Returns a structured result. Degrades to `{available: false}` when the IaC toolchain is absent; there is no apply path. |
 
 ---
 

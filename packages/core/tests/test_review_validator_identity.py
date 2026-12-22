@@ -270,7 +270,7 @@ def test_gdpr_keeps_the_new_aws_occurrence_when_the_same_region_is_already_repor
         ("fedramp", "us-central1", "us-central1-a", "authorized_regions"),
     ],
 )
-def test_missing_exported_gcp_zone_cannot_pass_regional_policy(framework, region, test_zone, control):
+def test_unreadable_exported_gcp_zone_cannot_pass_regional_policy(framework, region, test_zone, control):
     base = ArchSpec(
         name="Scoped regional design",
         provider="gcp",
@@ -284,7 +284,7 @@ def test_missing_exported_gcp_zone_cannot_pass_regional_policy(framework, region
     assert next(item for item in valid.checks if item.name == control).passed
 
     head = base.model_copy(deep=True)
-    head.components[0].config["zone"] = None
+    head.components[0].config["zone"] = 7
     [unresolved] = Validator().validate(head, compliance=[framework])
     check = next(item for item in unresolved.checks if item.name == control)
     assert not check.passed

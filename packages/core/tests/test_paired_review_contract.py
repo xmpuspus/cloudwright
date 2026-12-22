@@ -29,7 +29,7 @@ def test_direct_catalog_cloud_sql_rejects_non_deployable_storage():
     catalog = Catalog()
     assert catalog.get_service_pricing_with_match("cloud_sql", "gcp", valid, require_known_sku=True)[0] is not None
     with pytest.raises(ValueError, match="Cloud SQL storage"):
-        catalog.get_service_pricing_with_match("cloud_sql", "gcp", {**valid, "storage_gb": 9}, require_known_sku=True)
+        catalog.get_service_pricing_with_match("cloud_sql", "gcp", {**valid, "storage_gb": 9.5}, require_known_sku=True)
 
 
 def test_catalog_gke_hourly_formula_uses_node_pool_size():

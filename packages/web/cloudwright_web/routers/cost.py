@@ -6,7 +6,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import math
 import time
 
 from cloudwright import ArchSpec
@@ -14,7 +13,6 @@ from cloudwright.catalog import _PRICING_MULTIPLIERS
 from cloudwright.cost import MAX_COMPARISON_PROVIDERS, VALID_WORKLOAD_PROFILES, check_pricing_quantities
 from cloudwright.errors import SpecValueError
 from cloudwright.providers import PROVIDERS
-from cloudwright.spec import CostEstimate
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
@@ -118,11 +116,6 @@ class CostRequest(BaseModel):
         return value
 
 
-def _check_estimate(estimate: CostEstimate) -> None:
-    if not math.isfinite(estimate.monthly_total):
-        raise HTTPException(status_code=422, detail="Pricing quantities exceed the supported estimate range.")
-
-
 @router.post("/cost")
 async def cost(req: CostRequest, request: Request):
     check_api_key(request)
@@ -142,7 +135,6 @@ async def cost(req: CostRequest, request: Request):
         cached = cache.get_cost(spec_dict, **pricing)
         if cached is None:
             estimate = await asyncio.to_thread(_singletons.get_cost_engine().estimate, spec, **pricing)
-            _check_estimate(estimate)
             cached = estimate.model_dump()
             cache.set_cost(spec_dict, cached, **pricing)
         result = {"estimate": cached}
@@ -150,8 +142,6 @@ async def cost(req: CostRequest, request: Request):
             alternatives = await asyncio.to_thread(
                 _singletons.get_cost_engine().compare_providers, spec, req.compare_providers, **pricing
             )
-            for alternative in alternatives:
-                _check_estimate(alternative.spec.cost_estimate)
             result["alternatives"] = [
                 {**alt.model_dump(exclude_none=True), "monthly_total": alt.monthly_total} for alt in alternatives
             ]

@@ -53,11 +53,18 @@ def per_zone(config: dict[str, Any], base_rate: float = 0.50) -> float:
     return round(zone_cost + query_cost, 2)
 
 
+def rule_count(config: dict[str, Any]) -> float:
+    """Count the rules of a firewall. A design can hold their number, their names or one name."""
+    rules = config.get("rules", config.get("policies", 1))
+    if isinstance(rules, (list, dict)):
+        return len(rules)
+    return rules if type(rules) in (int, float) else 1
+
+
 def fixed_plus_request(config: dict[str, Any], base_rate: float = 5.0) -> float:
     """Fixed monthly + per-request (WAF, etc.)."""
-    rules = config.get("rules", config.get("policies", 1))
     monthly_requests = config.get("monthly_requests", 10_000_000)
-    fixed = rules * base_rate
+    fixed = rule_count(config) * base_rate
     request_cost = (monthly_requests / 1_000_000) * 0.60
     return round(fixed + request_cost, 2)
 

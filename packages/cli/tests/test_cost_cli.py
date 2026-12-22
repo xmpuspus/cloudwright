@@ -141,8 +141,8 @@ def test_the_price_covers_the_machines_that_the_export_creates(tmp_path):
 @pytest.mark.parametrize(
     ("service", "config", "reason"),
     [
-        ("gke", {"node_count": 1.5}, "GKE node count must be a non-negative integer."),
-        ("cloud_sql", {"storage_gb": 10.5}, "Cloud SQL storage must be zero or a whole number of GB."),
+        ("gke", {"node_count": 1.5}, "GKE node count must be a whole number, zero or more."),
+        ("cloud_sql", {"storage_gb": 10.5}, "Cloud SQL storage in GB must be a whole number, zero or more."),
         ("cloud_sql", {"availability_type": "GLOBAL"}, "Cloud SQL availability_type must be ZONAL or REGIONAL."),
     ],
 )
@@ -155,4 +155,29 @@ def test_cost_says_which_value_the_exporters_refuse(tmp_path, command, service, 
     result = CliRunner().invoke(app, ["--json", command[0], str(path), *command[1:]])
 
     assert result.exit_code == 1
-    assert json.loads(result.output)["error"]["message"] == reason
+    assert json.loads(result.output)["error"]["message"] == f"{reason} Check part."
+
+
+def test_a_focus_export_warns_about_a_part_without_a_price(tmp_path):
+    spec = _spec()
+    spec.components[0].config["instance_type"] = "m5.unlisted"
+    path = tmp_path / "spec.yaml"
+    path.write_text(spec.to_yaml())
+
+    result = CliRunner().invoke(app, ["cost", str(path), "--focus"])
+
+    assert [row["ResourceId"] for row in csv.DictReader(StringIO(result.stdout))] == ["api"]
+    assert "the CSV has no row for web" in " ".join(result.stderr.split())
+    assert "Warning" not in CliRunner().invoke(app, ["cost", str(path), "--focus", "--saved"]).stderr
+
+
+def test_the_compare_tables_show_text_in_square_brackets(tmp_path):
+    spec = _spec(name="Two [red]VMs[/red]")
+    spec.components[0].label = "Web [blue]"
+    spec.components[1].config["instance_type"] = "m5[/dim]"
+
+    shown = _cost(tmp_path, spec, "--providers", "gcp", command="compare")
+
+    assert "Two [red]VMs[/red]" in shown
+    assert _row(shown, "web")[1] == "Web [blue]"
+    assert "(m5[/dim])" in shown

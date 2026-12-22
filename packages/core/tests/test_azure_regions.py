@@ -15,6 +15,9 @@ _CASES = [
     ("europe-west4", "eastus", "East US"),
     ("global", "eastus", "East US"),
     ("auto", "eastus", "East US"),
+    ("europe", "eastus", "East US"),
+    ("us", "eastus", "East US"),
+    ("multiregion", "eastus", "East US"),
 ]
 
 

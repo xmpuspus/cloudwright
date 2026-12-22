@@ -6,7 +6,9 @@ import logging
 import math
 import re
 from datetime import date
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
+
+from pydantic import BeforeValidator
 
 from cloudwright.catalog import _PRICING_MULTIPLIERS, REGION_MAP, Catalog
 from cloudwright.catalog.formula import PRICING_FORMULAS, default_managed_price, has_managed_fallback
@@ -18,23 +20,26 @@ from cloudwright.deployment_regions import (
     gke_nodes,
 )
 from cloudwright.errors import SpecValueError
-from cloudwright.providers import VM_SERVICES, get_equivalent, supports_service, valid_vm_count, vm_count
-from cloudwright.providers.aws import ec2_instance_type
-from cloudwright.providers.azure import virtual_machine_size
-from cloudwright.providers.gcp import (
-    GKE_NODE_COUNT_KEYS,
-    cloud_sql_availability,
-    cloud_sql_storage_gb,
-    compute_machine_type,
-    gke_node_count,
+from cloudwright.providers import (
+    VM_SERVICES,
+    check_exported_sizes,
+    get_equivalent,
+    supports_service,
+    vm_count,
 )
-from cloudwright.providers.numbers import read_number
+from cloudwright.providers.aws import ec2_instance_type, ecs_task_count, rds_storage_gb
+from cloudwright.providers.azure import virtual_machine_size
+from cloudwright.providers.gcp import GKE_NODE_COUNT_KEYS, cloud_sql_storage_gb, compute_machine_type, gke_node_count
+from cloudwright.quantities import PRICING_QUANTITIES
 from cloudwright.registry import ServiceRegistry, get_registry
 from cloudwright.spec import Alternative, ArchSpec, Component, ComponentCost, Connection, CostEstimate
 
 log = logging.getLogger(__name__)
 
-ProviderComparisonTarget = Literal["aws", "gcp", "azure", "databricks"]
+ProviderComparisonTarget = Annotated[
+    Literal["aws", "gcp", "azure", "databricks"],
+    BeforeValidator(lambda name: name.strip().lower() if isinstance(name, str) else name),
+]
 MAX_COMPARISON_PROVIDERS = 16
 
 # These zones cover the four GCP regions in the bundled comparison catalog.
@@ -71,6 +76,8 @@ _AREAS = {
 _VM_TARGET_KEYS = {"aws": "instance_type", "gcp": "machine_type", "azure": "vm_size"}
 _VM_SKU_KEYS = {"instance_type", "machine_type", "vm_size", "size"}
 _RELATIONAL_DATABASES = {"rds", "aurora", "cloud_sql", "azure_sql"}
+_CACHES = {"elasticache", "memorystore", "azure_cache"}
+_CLASS_NAMES = ("instance_class", "node_type", "tier")
 
 _CONTAINER_ORCHESTRATION = {"eks", "aks", "ecs", "databricks_cluster"}
 
@@ -367,37 +374,6 @@ _PROFILE_COMPONENT_VALUES = {
     for key, value in service.items()
 }
 
-_PRICING_QUANTITIES = {
-    "avg_duration_ms",
-    "count",
-    "dbu_per_hour",
-    "desired_count",
-    "estimated_gb",
-    "hosted_zones",
-    "hours_per_month",
-    "initial_node_count",
-    "instance_count",
-    "memory_gb",
-    "memory_mb",
-    "min_instances",
-    "min_tasks",
-    "monthly_active_users",
-    "monthly_queries",
-    "monthly_query_tb",
-    "monthly_requests",
-    "node_count",
-    "num_nodes",
-    "policies",
-    "price_per_hour",
-    "read_capacity",
-    "rules",
-    "shards",
-    "storage_gb",
-    "throughput_units",
-    "write_capacity",
-}
-
-
 _PRICING_NAMES = (
     "compute_type",
     "instance_class",
@@ -410,40 +386,25 @@ _PRICING_NAMES = (
 )
 
 
-def _pricing_config(config: dict[str, Any]) -> dict[str, Any]:
-    """Read each quantity as a number. A null is a missing value, and a list of rules counts its entries."""
-    read = {}
-    for key, value in config.items():
-        if key in _PRICING_QUANTITIES:
-            value = read_number(value)
-            if key in ("policies", "rules") and (isinstance(value, bool) or not isinstance(value, (int, float))):
-                value = len(value) if isinstance(value, (dict, list)) else None
-            if value is None:
-                continue
-        read[key] = value
-    return read
-
-
-def _invalid_quantity(spec: ArchSpec) -> tuple[str, str] | None:
-    """Return the component and the key of the first quantity that would give a negative or nonfinite charge."""
+def check_pricing_quantities(spec: ArchSpec) -> None:
+    """Refuse a quantity that gives a negative or nonfinite charge, or a size that an export cannot write."""
     for component in spec.components:
-        for key, value in _pricing_config(component.config).items():
-            if key in _PRICING_QUANTITIES and (
-                not _valid_pricing_quantity(value)
-                or (key == "count" and component.service in VM_SERVICES.values() and not valid_vm_count(value))
-            ):
-                return component.id, key
-    return None
+        for key, value in component.config.items():
+            if key in ("policies", "rules") and type(value) not in (int, float):
+                continue  # rule_count reads a list or a text.
+            if key in PRICING_QUANTITIES and not _valid_pricing_quantity(value):
+                raise SpecValueError(
+                    f"Pricing quantities must be finite and non-negative. Check {key} of {component.id}."
+                )
+    check_exported_sizes(spec)
 
 
 def has_invalid_pricing_quantities(spec: ArchSpec) -> bool:
-    return _invalid_quantity(spec) is not None
-
-
-def check_pricing_quantities(spec: ArchSpec) -> None:
-    if invalid := _invalid_quantity(spec):
-        component, key = invalid
-        raise SpecValueError(f"Pricing quantities must be finite and non-negative. Check {key} of {component}.")
+    try:
+        check_pricing_quantities(spec)
+    except SpecValueError:
+        return True
+    return False
 
 
 def _has_unreadable_name(component: Component) -> bool:
@@ -477,9 +438,9 @@ def _apply_profile(comp: Component, profile: str) -> Component:
     if not svc_defaults:
         return comp
     merged = dict(svc_defaults)
-    if comp.service == "gke" and any(comp.config.get(key) is not None for key in GKE_NODE_COUNT_KEYS):
+    if comp.service == "gke" and any(key in comp.config for key in GKE_NODE_COUNT_KEYS):
         merged.pop("node_count", None)
-    merged.update({key: value for key, value in comp.config.items() if value is not None or key not in merged})
+    merged.update(comp.config or {})
     return comp.model_copy(update={"config": merged})
 
 
@@ -561,11 +522,7 @@ def _materialize_workload(spec: ArchSpec, profile: str, estimate: CostEstimate) 
     for component in spec.components:
         effective = _apply_profile(component, profile) if component.id not in unpriced else component
         components.append(effective)
-        inserted = {
-            key: value
-            for key, value in effective.config.items()
-            if value is not None and component.config.get(key) is None
-        }
+        inserted = {key: value for key, value in effective.config.items() if key not in component.config}
         if inserted:
             component_defaults[component.id] = inserted
 
@@ -616,6 +573,30 @@ def _comparison_region(spec: ArchSpec, target_provider: str) -> str:
     return next((region for region, placement in target_regions.items() if placement[0] == area), first)
 
 
+def _exported_config(component: Component, spec: ArchSpec, *, defaults: bool = True) -> dict[str, Any]:
+    """Return the config with the counts and the disk size that an export of the component creates.
+
+    Without ``defaults``, a size that the design leaves out stays out, so a workload profile can still set it.
+    """
+    config = component.config
+    part = ((component.provider or spec.provider).lower(), component.service)
+    if part == ("gcp", "gke"):
+        # Each zone gets the same number of nodes, so the total can be higher. The export ignores the other two.
+        unused = {"count", "multi_az", *GKE_NODE_COUNT_KEYS}
+        kept = {key: value for key, value in config.items() if key not in unused}
+        if defaults or any(key in config for key in GKE_NODE_COUNT_KEYS):
+            kept["node_count"] = gke_nodes(component, spec)[1]
+        return kept
+    if part == ("gcp", "cloud_sql") and (defaults or "storage_gb" in config):
+        return {**config, "storage_gb": cloud_sql_storage_gb(config)}
+    if part == ("aws", "rds") and (defaults or "storage_gb" in config or "allocated_storage" in config):
+        kept = {key: value for key, value in config.items() if key != "allocated_storage"}
+        return {**kept, "storage_gb": rds_storage_gb(config)}
+    if part == ("aws", "ecs") and "desired_count" in config:
+        return {**config, "count": ecs_task_count(config)}
+    return config
+
+
 def _source_vm_sku(config: dict, provider: str) -> object:
     if provider == "gcp":
         return compute_machine_type(config)
@@ -651,8 +632,8 @@ class CostEngine:
             spec = _authored_workload(spec)
         if require_known:
             check_pricing_quantities(spec)
-        components = [comp.model_copy(update={"config": _pricing_config(comp.config)}) for comp in spec.components]
-        spec = spec.model_copy(update={"components": components})
+        else:
+            check_exported_sizes(spec)
         breakdown: list[ComponentCost] = []
         unpriced_components: list[str] = []
         spec_provider = spec.provider.lower()
@@ -682,15 +663,9 @@ class CostEngine:
             provider = effective.provider.lower() or spec_provider
             if provider == "gcp":
                 component_region = gcp_deployment_region(effective, spec) or region
-                if comp.service == "gke":
-                    # The export can start more nodes than the design asks for, because each zone gets the same number.
-                    # It ignores "count".
-                    unused = {"count", *GKE_NODE_COUNT_KEYS}
-                    sizes = {key: value for key, value in effective.config.items() if key not in unused}
-                    sizes["node_count"] = gke_nodes(effective, spec)[1]
-                    effective = effective.model_copy(update={"config": sizes})
             elif provider == "azure":
                 component_region = azure_resource_group_region(spec)
+            effective = effective.model_copy(update={"config": _exported_config(effective, spec)})
             monthly, confidence, is_estimated = self._price_component_with_meta(
                 effective,
                 spec_provider,
@@ -715,6 +690,7 @@ class CostEngine:
                     notes=notes,
                     confidence=confidence,
                     estimated=is_estimated,
+                    region=component_region,
                 )
             )
 
@@ -723,6 +699,8 @@ class CostEngine:
             spec, workload_profile=workload_profile, _unmapped=frozenset(unmapped)
         )
         total = round(component_total + data_transfer, 2)
+        if not math.isfinite(total):
+            raise SpecValueError("Pricing quantities exceed the supported estimate range.")
 
         # Aggregate confidence: "high" only when every billed line item is catalog-backed
         # (not formula/fallback). A "medium" per-line confidence — a real catalog price
@@ -813,6 +791,8 @@ class CostEngine:
         """
         alternatives: list[Alternative] = []
 
+        # An alternative does not read every value of the design, so check the design first.
+        check_exported_sizes(spec)
         if workload_profile:
             spec = _authored_workload(spec)
         spec_provider = spec.provider.lower()
@@ -838,7 +818,11 @@ class CostEngine:
                     continue
                 equivalent = get_equivalent(comp.service, source_provider, target_provider)
                 service = equivalent or comp.service
-                config = {key: value for key, value in comp.config.items() if key not in _COMPONENT_LOCATION_KEYS}
+                config = {
+                    key: value
+                    for key, value in _exported_config(comp, spec, defaults=False).items()
+                    if key not in _COMPONENT_LOCATION_KEYS
+                }
                 if equivalent:
                     vm = (
                         VM_SERVICES.get(source_provider) == comp.service and VM_SERVICES.get(target_provider) == service
@@ -921,11 +905,10 @@ class CostEngine:
         unmapped_config: dict | None = config
         if vm:
             instance_name = _source_vm_sku(config, from_provider)
-            count = config.get("count", 1)
             # No VM consumes the source SKU when the workload has zero replicas.
             unmapped_config = (
                 {key: value for key, value in config.items() if key not in _VM_SKU_KEYS}
-                if valid_vm_count(count) and count == 0
+                if vm_count(config) == 0
                 else None
             )
         else:
@@ -1007,12 +990,7 @@ class CostEngine:
             if provider != "azure":
                 config = {**config, "instance_type": sku}
         cloud_sql = provider == "gcp" and comp.service == "cloud_sql"
-        if cloud_sql:
-            # The exports refuse these values also for a tier that the catalog does not have.
-            cloud_sql_availability(config)
-            storage_gb = cloud_sql_storage_gb(config)
-            if "storage_gb" in config:
-                config = {**config, "storage_gb": storage_gb}
+        by_class = comp.service in _RELATIONAL_DATABASES or comp.service in _CACHES
         base: float | None = None
         from_catalog = False
         confidence = "low"
@@ -1029,16 +1007,18 @@ class CostEngine:
             config,
             pricing_tier=pricing_tier,
             region=region,
-            require_known_sku=require_known or cloud_sql,
+            require_known_sku=require_known or by_class,
         )
-        modeled_cloud_sql = cloud_sql and base is None and not require_known
-        if modeled_cloud_sql:
+        # The catalog returns a typical price for a database or a cache without a class, or with an unknown one.
+        typical = by_class and not cloud_sql and not any(config.get(key) for key in _CLASS_NAMES)
+        if by_class and base is None and not require_known:
+            typical = True
             base, region_matched = self.catalog.get_service_pricing_with_match(
                 comp.service, provider, config, pricing_tier=pricing_tier, region=region
             )
         if base is not None:
             from_catalog = True
-            if modeled_cloud_sql:
+            if typical:
                 base *= region_mult
                 is_estimated = True
             elif region_matched:
@@ -1060,10 +1040,7 @@ class CostEngine:
                     comp.service in {"ec2", "compute_engine", "virtual_machines"}
                     and any(config.get(key) for key in ("instance_type", "machine_type", "vm_size"))
                 )
-            ) or (
-                comp.service in {"rds", "aurora", "cloud_sql", "azure_sql", "elasticache", "memorystore", "azure_cache"}
-                and any(config.get(key) for key in ("instance_class", "node_type", "tier"))
-            )
+            ) or (by_class and any(config.get(key) for key in _CLASS_NAMES))
             # Cloud SQL exports a concrete tier even when the design omits it.
             if has_named_sku or cloud_sql:
                 return None, "unknown", False

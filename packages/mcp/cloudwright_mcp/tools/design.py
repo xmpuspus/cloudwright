@@ -175,12 +175,17 @@ def register(mcp: FastMCP) -> None:
         `compare_provider_costs` returns only numeric **cost totals** per
         provider — use that when you only care about the bill, not the shape.
 
-        Behavior: Calls an LLM to resolve ambiguous service mappings where the
-        static equivalence table is insufficient. Does not deploy.
+        The totals can hold placeholder prices. Tell the user about a low
+        `pricing_confidence`, and about each service without an equivalent and
+        each size or region change in `key_differences`.
+
+        Behavior: Pure computation — no LLM, no network, no API costs. Uses the
+        static equivalence table. Does not deploy.
         """
-        from cloudwright.architect import Architect
+        from cloudwright.cost import CostEngine, check_pricing_quantities
         from cloudwright.spec import ArchSpec
 
         spec = ArchSpec.model_validate(spec_json)
-        alternatives = Architect().compare(spec, providers)
+        check_pricing_quantities(spec)
+        alternatives = CostEngine().compare_providers(spec, providers)
         return [a.model_dump(exclude_none=True) for a in alternatives]

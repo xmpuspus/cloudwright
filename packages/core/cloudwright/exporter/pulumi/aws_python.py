@@ -12,7 +12,7 @@ from cloudwright.exporter.pulumi.common import _dns_name, _py_string, _var_name,
 from cloudwright.exporter.replicas import ReplicaNames
 from cloudwright.exporter.text import db_identifier
 from cloudwright.providers import vm_count
-from cloudwright.providers.aws import ec2_instance_type
+from cloudwright.providers.aws import ec2_instance_type, ecs_task_count, rds_storage_gb
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -94,7 +94,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
             f"    identifier={_py_string(db_identifier(c, spec.components, lower=True))},",
             f"    engine={_py_string(engine)},",
             f"    instance_class={_py_string(instance_class)},",
-            f"    allocated_storage={int(cfg.get('allocated_storage', 20))},",
+            f"    allocated_storage={rds_storage_gb(cfg)},",
             "    username=db_username,",
             '    password=pulumi.Config().require_secret("dbPassword"),',
             "    storage_encrypted=True,",
@@ -285,7 +285,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
             f"    {_py_string(c.id + '-service')},",
             f"    name={_py_string(c.id + '-service')},",
             f"    cluster={var}_cluster.id,",
-            f"    desired_count={int(cfg.get('desired_count', 1))},",
+            f"    desired_count={ecs_task_count(cfg)},",
             f"    launch_type={_py_string(launch_type)},",
             "    task_definition=task_definition_arn,",
         ]

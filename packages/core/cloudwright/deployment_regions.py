@@ -65,7 +65,7 @@ def gke_nodes(component: Component, spec: ArchSpec) -> tuple[int, int]:
     zones = 1 if isinstance(location, str) and _GCP_ZONE.fullmatch(location) else 3
     config = component.config
     in_each_zone = gke_node_count(config)
-    if config.get("initial_node_count") is None and any(config.get(key) is not None for key in GKE_NODE_COUNT_KEYS):
+    if "initial_node_count" not in config and any(key in config for key in GKE_NODE_COUNT_KEYS):
         in_each_zone = -(-in_each_zone // zones)
     return in_each_zone, in_each_zone * zones
 

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from cloudwright.errors import SpecValueError
+from cloudwright.providers import check_exported_sizes
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec
@@ -29,6 +30,17 @@ FORMATS = (
     "compliance",
     "html",
 )
+_INFRASTRUCTURE_FORMATS = {
+    "terraform",
+    "opentofu",
+    "tofu",
+    "pulumi-ts",
+    "pulumi-typescript",
+    "pulumi-python",
+    "pulumi-py",
+    "cloudformation",
+    "cfn",
+}
 
 
 class ExporterPlugin(ABC):
@@ -107,6 +119,8 @@ def export_spec(
     # Validate all component configs before exporting (prevents injection in any format)
     for comp in spec.components:
         validate_export_config(comp.config, path=f"component[{comp.id}].config")
+    if fmt in _INFRASTRUCTURE_FORMATS:
+        check_exported_sizes(spec)
 
     if fmt in ("terraform", "opentofu", "tofu"):
         # OpenTofu consumes the same generated HCL; the alias just signals intent.

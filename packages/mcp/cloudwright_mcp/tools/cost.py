@@ -36,7 +36,8 @@ def register(mcp: FastMCP) -> None:
             Field(
                 description=(
                     "Leave a part without a real price out of the total, and list it in "
-                    "'unpriced_components'. Without this, such a part gets a placeholder price."
+                    "'unpriced_components'. Without this, such a part gets a placeholder price. "
+                    "A VM or a database on the wrong provider, or with an unreadable size, never has a price."
                 )
             ),
         ] = False,
@@ -95,7 +96,9 @@ def register(mcp: FastMCP) -> None:
 
         Returns one cost summary per provider. Incomplete prices retain a
         priced subtotal. Require known prices to return an unknown monthly total
-        instead of the permissive numeric estimate.
+        instead of the permissive numeric estimate, which can hold placeholder
+        prices. Tell the user about a low `pricing_confidence`, and about each
+        size or region change in `key_differences`.
 
         When to use vs `compare_providers`: This tool returns only **cost numbers**.
         `compare_providers` returns full alternative **architectures** (components,
@@ -111,8 +114,5 @@ def register(mcp: FastMCP) -> None:
 
         spec = ArchSpec.model_validate(spec_json)
         check_pricing_quantities(spec)
-        engine = CostEngine()
-        # An alternative does not read every value of the design, so price the design first.
-        engine.estimate(spec)
-        comparisons = engine.compare_providers(spec, providers, require_known=require_known)
+        comparisons = CostEngine().compare_providers(spec, providers, require_known=require_known)
         return [c.model_dump(exclude_none=True) | {"monthly_total": c.monthly_total} for c in comparisons]

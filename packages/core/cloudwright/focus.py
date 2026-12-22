@@ -9,7 +9,7 @@ Column mapping:
     ServiceName         — cloud service name (e.g. "ec2", "rds")
     ServiceCategory     — FOCUS category inferred from service name
     ResourceId          — component_id from the ArchSpec
-    RegionId            — region from the estimate
+    RegionId            — region of the component, or of the estimate
     ChargePeriodStart   — first day of current month (ISO 8601)
     ChargePeriodEnd     — last day of current month (ISO 8601)
     BillingCurrency     — always "USD"
@@ -177,7 +177,7 @@ def to_focus_csv(estimate: CostEstimate, pricing_tier: str = "on_demand") -> str
                 "ServiceName": item.service,
                 "ServiceCategory": _service_category(item.service),
                 "ResourceId": item.component_id,
-                "RegionId": region,
+                "RegionId": item.region or region,
                 "ChargePeriodStart": period_start,
                 "ChargePeriodEnd": period_end,
                 "BillingCurrency": currency,

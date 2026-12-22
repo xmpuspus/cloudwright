@@ -8,9 +8,10 @@ import typer
 from cloudwright import ArchSpec
 from cloudwright.cost import CostEngine
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
-from cloudwright_cli.output import emit_success, is_json_mode
+from cloudwright_cli.output import emit_success, err_console, is_json_mode
 
 console = Console()
 
@@ -80,6 +81,11 @@ def cost(
             console.print(f"FOCUS CSV written to {output}")
         else:
             sys.stdout.write(csv_text)
+        if spec.cost_estimate.unpriced_components:
+            parts = escape(", ".join(spec.cost_estimate.unpriced_components))
+            err_console.print(
+                f"[yellow]Warning:[/yellow] the CSV has no row for {parts}, because the price is unknown."
+            )
         return
 
     if is_json_mode(ctx):

@@ -553,23 +553,29 @@ def test_strict_estimate_rejects_a_negative_non_vm_quantity(bundled_engine):
         bundled_engine.estimate(spec, require_known=True)
 
 
-def test_strict_comparison_keeps_explicitly_null_source_vm_size_unpriced(bundled_engine):
-    spec = ArchSpec(
-        name="Unknown Azure VM",
-        provider="azure",
-        region="eastus",
-        components=[
-            Component(id="vm", provider="azure", service="virtual_machines", label="VM", config={"size": None}),
-        ],
-    )
-    [unknown] = bundled_engine.compare_providers(spec, ["gcp"], require_known=True)
-    assert unknown.monthly_total is None
-    assert not unknown.total_complete
-    assert unknown.spec.cost_estimate.unpriced_components == ["vm"]
-    spec.components[0].config.clear()
-    [default] = bundled_engine.compare_providers(spec, ["gcp"], require_known=True)
-    assert default.total_complete
-    assert default.spec.components[0].service == "compute_engine"
+@pytest.mark.parametrize("size", [None, "", "  "])
+@pytest.mark.parametrize(
+    ("provider", "service", "key"),
+    [
+        ("aws", "ec2", "instance_type"),
+        ("gcp", "compute_engine", "machine_type"),
+        ("azure", "virtual_machines", "size"),
+    ],
+)
+def test_an_empty_vm_size_is_the_default_size_in_the_price_and_the_export(bundled_engine, provider, service, key, size):
+    from cloudwright.exporter.terraform import render
+
+    def spec(config):
+        part = Component(id="vm", provider=provider, service=service, label="VM", config=config)
+        return ArchSpec(name="Default VM", provider=provider, region="us-east-1", components=[part])
+
+    quote = bundled_engine.estimate(spec({key: size}), require_known=True)
+    assert quote.breakdown == bundled_engine.estimate(spec({}), require_known=True).breakdown
+    assert quote.monthly_total > 0
+    assert render(spec({key: size})) == render(spec({}))
+    target = "aws" if provider != "aws" else "gcp"
+    [alternative] = bundled_engine.compare_providers(spec({key: size}), [target], require_known=True)
+    assert alternative.total_complete
 
 
 @pytest.mark.parametrize(
@@ -658,6 +664,8 @@ def test_provider_comparison_materializes_profile_sizing_in_the_exportable_desig
         ({"node_count": None}, "large", 5, 15),
         ({"node_count": 4, "location": "us-central1-a"}, None, 4, 4),
         ({"node_count": 0}, None, 0, 0),
+        # The export already has three zones, so this flag adds nothing.
+        ({"node_count": 3, "multi_az": True}, None, 1, 3),
     ],
 )
 def test_gke_quote_and_export_use_the_same_node_count(bundled_engine, config, profile, in_each_zone, nodes):
@@ -694,8 +702,17 @@ def test_gke_quote_and_export_use_the_same_node_count(bundled_engine, config, pr
         ("gcp", "cloud_sql", {"tier": "db-f1-micro", "storage_gb": 5}, {"tier": "db-f1-micro", "storage_gb": 10}),
         ("gcp", "cloud_storage", {"storage_gb": "2.5"}, {"storage_gb": 2.5}),
         ("aws", "waf", {"rules": ["common", "sql"]}, {"rules": 2}),
-        ("aws", "waf", {"rules": "https-redirect"}, {}),
+        ("aws", "waf", {"rules": "https-redirect"}, {"rules": 1}),
         ("aws", "s3", {"storage_gb": 100, "rules": ["expire-90d"]}, {"storage_gb": 100}),
+        ("aws", "rds", {"instance_class": "db.t3.medium", "storage_gb": 5}, {"instance_class": "db.t3.medium"}),
+        (
+            "aws",
+            "rds",
+            {"instance_class": "db.t3.medium", "allocated_storage": "300", "storage_gb": 50},
+            {"instance_class": "db.t3.medium", "storage_gb": 300},
+        ),
+        ("aws", "ecs", {"count": 4}, {"desired_count": 4}),
+        ("aws", "ecs", {"count": 9, "desired_count": 4}, {"desired_count": 4}),
     ],
 )
 def test_a_quoted_or_missing_quantity_gives_the_same_price_and_export(bundled_engine, provider, service, written, read):
@@ -715,14 +732,136 @@ def test_a_quoted_or_missing_quantity_gives_the_same_price_and_export(bundled_en
 def test_a_null_count_takes_the_profile_and_keeps_it_in_the_design(bundled_engine):
     from cloudwright.exporter.terraform import render
 
-    spec = _ec2_spec(instance_type="m5.large")
-    spec.components[0].config["count"] = None
-    priced = bundled_engine.price(spec, workload_profile="medium", require_known=True)
+    design = _ec2_spec(instance_type="m5.large").model_dump()
+    design["components"][0]["config"]["count"] = None
+    priced = bundled_engine.price(ArchSpec(**design), workload_profile="medium", require_known=True)
     assert priced.components[0].config["count"] == 3
     assert priced.cost_estimate.monthly_total == pytest.approx(210.24)
     assert "count         = 3" in render(priced)
     resized = bundled_engine.price(priced, workload_profile="large", require_known=True)
     assert resized.components[0].config["count"] == 6
+
+
+def test_an_rds_disk_and_an_ecs_task_count_reach_each_export(bundled_engine):
+    from cloudwright.exporter.cloudformation import render as render_cloudformation
+    from cloudwright.exporter.pulumi import render_pulumi_python, render_pulumi_ts
+    from cloudwright.exporter.terraform import render
+
+    parts = [
+        Component(id="db", service="rds", provider="aws", label="DB", config={"storage_gb": 500}),
+        Component(id="app", service="ecs", provider="aws", label="App", config={"count": 4}),
+    ]
+    spec = ArchSpec(name="Sizes", provider="aws", region="us-east-1", components=parts)
+    hcl = render(spec).replace(" ", "")
+    assert "allocated_storage=500\n" in hcl and "desired_count=4\n" in hcl
+    python = render_pulumi_python(spec)
+    assert "allocated_storage=500," in python and "desired_count=4," in python
+    typescript = render_pulumi_ts(spec)
+    assert "allocatedStorage: 500," in typescript and "desiredCount: 4," in typescript
+    assert "AllocatedStorage: '500'" in render_cloudformation(spec)
+    notes = {line.component_id: line.notes for line in bundled_engine.estimate(spec).breakdown}
+    assert notes == {"db": "500GB storage", "app": "4x"}
+
+
+@pytest.mark.parametrize(
+    ("service", "config", "name"),
+    [("rds", {"storage_gb": "lots"}, "RDS storage in GB"), ("ecs", {"count": 1.5}, "ECS task count")],
+)
+def test_an_aws_size_that_no_export_can_write_is_refused(bundled_engine, service, config, name):
+    from cloudwright.exporter import export_spec
+
+    part = Component(id="part", service=service, provider="aws", label="Part", config=config)
+    spec = ArchSpec(name="Refused", provider="aws", region="us-east-1", components=[part])
+    reason = f"{name} must be a whole number, zero or more. Check part."
+    for fmt in ("terraform", "opentofu", "pulumi-ts", "pulumi-python", "cloudformation"):
+        with pytest.raises(ValueError, match=reason):
+            export_spec(spec, fmt)
+    assert export_spec(spec, "mermaid")
+    with pytest.raises(ValueError, match=reason):
+        bundled_engine.estimate(spec)
+    with pytest.raises(ValueError, match=reason):
+        bundled_engine.compare_providers(spec, ["gcp"])
+
+
+@pytest.mark.parametrize(
+    ("provider", "service", "config"),
+    [
+        ("aws", "rds", {}),
+        ("aws", "rds", {"instance_class": "db.unlisted"}),
+        ("aws", "aurora", {}),
+        ("azure", "azure_sql", {"tier": "unlisted"}),
+        ("aws", "elasticache", {}),
+        ("aws", "elasticache", {"node_type": "cache.unlisted"}),
+        ("gcp", "memorystore", {}),
+        ("gcp", "cloud_sql", {"tier": "db-unlisted"}),
+    ],
+)
+def test_a_typical_price_of_a_database_or_a_cache_has_low_confidence(bundled_engine, provider, service, config):
+    part = Component(id="part", service=service, provider=provider, label="Part", config=config)
+    spec = ArchSpec(name="Typical", provider=provider, region="us-east-1", components=[part])
+    quote = bundled_engine.estimate(spec)
+    assert quote.monthly_total > 0
+    assert (quote.breakdown[0].confidence, quote.breakdown[0].estimated) == ("low", True)
+    assert quote.pricing_confidence == "low"
+
+
+def test_a_cloud_sql_tier_without_a_price_still_has_its_disk_and_its_real_size_in_the_note(bundled_engine):
+    def line(**config):
+        part = Component(id="db", service="cloud_sql", provider="gcp", label="DB", config=config)
+        spec = ArchSpec(name="Disk", provider="gcp", region="us-central1", components=[part])
+        return bundled_engine.estimate(spec).breakdown[0]
+
+    assert line(tier="db-unlisted").monthly == line(tier="db-unlisted", storage_gb=20).monthly
+    assert line(tier="db-unlisted").monthly > line(tier="db-unlisted", storage_gb=0).monthly
+    assert line(tier="db-f1-micro").notes == "db-f1-micro, 20GB storage"
+    assert line(tier="db-f1-micro", storage_gb=5).notes == "db-f1-micro, 10GB storage"
+
+
+def test_a_gke_comparison_keeps_the_number_of_nodes_that_google_starts(bundled_engine):
+    config = {"initial_node_count": 2, "num_nodes": 7, "count": 5}
+    part = Component(id="cluster", service="gke", provider="gcp", label="Cluster", config=config)
+    spec = ArchSpec(name="Cluster", provider="gcp", region="us-central1", components=[part])
+    for alternative in bundled_engine.compare_providers(spec, ["aws", "azure"]):
+        assert alternative.spec.components[0].config == {"node_count": 6}
+    # Without a node count in the design, the profile sets it on the other cloud too.
+    spec.components[0].config = {"count": 5}
+    [aws] = bundled_engine.compare_providers(spec, ["aws"], "large")
+    assert aws.spec.components[0].config["node_count"] == 15
+
+
+def test_a_database_comparison_keeps_the_disk_that_the_design_exports(bundled_engine):
+    config = {"allocated_storage": 300, "storage_gb": 50}
+    part = Component(id="db", service="rds", provider="aws", label="DB", config=config)
+    spec = ArchSpec(name="Disk", provider="aws", region="us-east-1", components=[part])
+    [gcp] = bundled_engine.compare_providers(spec, ["gcp"])
+    assert gcp.spec.components[0].config == {"storage_gb": 300}
+    spec.components[0].config = {}
+    [gcp] = bundled_engine.compare_providers(spec, ["gcp"], "large")
+    own = bundled_engine.price(spec, workload_profile="large").components[0].config["storage_gb"]
+    assert gcp.spec.components[0].config["storage_gb"] == own > 20
+
+
+def test_a_quote_without_a_finite_total_is_refused(bundled_engine):
+    part = Component(id="files", service="s3", provider="aws", label="Files", config={"storage_gb": 1e308})
+    more = part.model_copy(update={"id": "cdn", "service": "waf", "config": {"rules": 1e308}})
+    spec = ArchSpec(name="Too large", provider="aws", region="us-east-1", components=[part, more])
+    with pytest.raises(ValueError, match="exceed the supported estimate range"):
+        bundled_engine.estimate(spec)
+
+
+def test_a_focus_row_has_the_region_of_its_component(bundled_engine):
+    import csv
+    from io import StringIO
+
+    from cloudwright.focus import to_focus_csv
+
+    parts = [
+        Component(id="near", service="cloud_run", provider="gcp", label="Near"),
+        Component(id="far", service="cloud_run", provider="gcp", label="Far", config={"region": "europe-west1"}),
+    ]
+    spec = ArchSpec(name="Regions", provider="gcp", region="us-central1", components=parts)
+    rows = csv.DictReader(StringIO(to_focus_csv(bundled_engine.estimate(spec))))
+    assert {row["ResourceId"]: row["RegionId"] for row in rows} == {"near": "us-central1", "far": "europe-west1"}
 
 
 def test_a_refused_quantity_names_its_key_and_component(bundled_engine):

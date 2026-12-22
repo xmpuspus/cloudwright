@@ -11,7 +11,7 @@ import yaml
 from cloudwright.errors import SpecValueError
 from cloudwright.exporter.text import db_identifier
 from cloudwright.providers import vm_count
-from cloudwright.providers.aws import ec2_instance_type
+from cloudwright.providers.aws import ec2_instance_type, rds_storage_gb
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -37,6 +37,7 @@ _CFN_TYPES: dict[str, str] = {
 }
 # https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cloudformation-limits.html
 _MAX_RESOURCES = 500
+_MAX_CHARACTERS = 1_000_000
 
 
 def _to_pascal(s: str) -> str:
@@ -79,7 +80,7 @@ def _build_properties(c: "Component", components: list["Component"]) -> dict[str
             "DBInstanceIdentifier": db_identifier(c, components, lower=False),
             "DBInstanceClass": cfg.get("instance_class", "db.t3.medium"),
             "Engine": cfg.get("engine", "mysql"),
-            "AllocatedStorage": str(cfg.get("allocated_storage", 20)),
+            "AllocatedStorage": str(rds_storage_gb(cfg)),
             "MasterUsername": {"Ref": "DBUsername"},
             "MasterUserPassword": {"Ref": "DBPassword"},
             "Tags": tags,
@@ -211,11 +212,15 @@ def render(spec: "ArchSpec") -> str:
     resources: dict[str, Any] = {}
     supported = [c for c in aws_components if c.service in _CFN_TYPES]
     counts = [vm_count(c.config) if c.service == "ec2" else 1 for c in supported]
-    if sum(counts) > _MAX_RESOURCES:
+    # Each copy of a VM repeats its label, so also a small design can give a very large template.
+    copied = sum((n - 1) * len(repr(_build_properties(c, supported))) for n, c in zip(counts, supported) if n > 1)
+    if sum(counts) > _MAX_RESOURCES or copied > _MAX_CHARACTERS:
         raise SpecValueError(
-            f"A CloudFormation template holds at most {_MAX_RESOURCES} resources. "
+            f"A CloudFormation template holds at most {_MAX_RESOURCES} resources and 1 MB. "
             "Lower the VM counts, or export the design to Terraform."
         )
+    if supported and not sum(counts):
+        raise SpecValueError("A CloudFormation template needs a resource, but each VM count of the design is zero.")
     keys = _resource_keys(supported)
     for key, count, c in zip(keys, counts, supported):
         # The first machine keeps the key of the component, so an existing stack keeps that machine.

@@ -20,9 +20,14 @@ A replaced database or bucket can lose its data.
   Cloud Functions and Memorystore always used `us-central1` if the component did not set a place. They now follow a
   Google Cloud region in the design, such as `europe-west4`. Cloud Storage and BigQuery also follow it outside the
   United States, and use `US` inside.
-- **To keep a Google Cloud resource in its old place, set `region: us-central1` in its config.** A bucket or a dataset
-  then stays in `US`. Before, only Memorystore read `region`. If another service in your design has this key, its
-  resource can also move.
+- **To keep one of these seven resources in its old place, set `region: us-central1` in its config.** A bucket or a
+  dataset then stays in `US`. Do not add the key to a Cloud SQL instance, because it already used the region of the
+  design. Before, only Memorystore read `region`. If another service in your design has this key, its resource can
+  also move.
+- **An RDS export now reads `storage_gb`, so an existing disk can grow.** Before, it read only `allocated_storage` and
+  used 20 GB without it. AWS cannot make the disk smaller again. To keep the old disk, set `allocated_storage: 20`.
+- **An ECS export now reads `count` if the design does not have `desired_count`.** Before, it started one task. To keep
+  one task, set `desired_count: 1`.
 - With an AWS or Azure region name in the design, such as `us-east-1`, these resources stay in `us-central1`. The
   Terraform provider then uses `GOOGLE_REGION`, and a Pulumi export uses `us-central1`.
 - A Pulumi export now sets the region of each Cloud SQL instance. Before, the stack configuration set it.
@@ -66,16 +71,24 @@ A replaced database or bucket can lose its data.
   both the export and the price. In a cluster with a zone as `location`, the number stays as written.
   `initial_node_count` is the number in each zone.
 - **A Cloud SQL disk has 20 GB by default, and 10 GB at least.** Terraform and Pulumi ignore later size changes.
-- **Pricing and exports say which value they refuse.** A VM count and a GKE node count must be whole numbers.
-  `availability_type` must be `ZONAL` or `REGIONAL`. An export also refuses config text with a character such as `&`
-  or `;`. The CLI and the MCP tools show the reason. The web API returns 422 with it. The MCP cost tools now refuse a
-  negative or non-numeric quantity, as the CLI and the web API do.
-- A number in quotes, such as `count: "3"`, now counts as the number. An empty value counts as a missing one, and a
-  list of WAF rules counts its entries.
+- **An RDS disk and an ECS task count are the same in the price and the export.** An RDS disk has 20 GB at least, unless
+  the design sets `allocated_storage`.
+- **Pricing and exports say which value they refuse, and in which component.** VM, GKE node and ECS task counts must be
+  whole numbers. The same applies to the disk size of Cloud SQL and RDS. `availability_type` must be `ZONAL` or
+  `REGIONAL`. An export also refuses config text with a character such as `&` or `;`. The CLI and the MCP tools show
+  the reason. The web API returns 422 with it. The MCP cost tools now refuse a negative or non-numeric quantity, as the
+  CLI and the web API do.
+- **Cloudwright reads a number in quotes as a number when it loads a design.** An example is `count: "3"`. A null or
+  blank value counts as a missing one, so an export and a price use the default. A list of WAF rules counts its entries.
+- **A CloudFormation export stops at 500 resources or 1 MB, which are the limits of AWS.** It also stops if each VM
+  count is zero, because a template needs a resource.
 - **A price covers the machines that the export creates.** A `workload_profile` name in the metadata does not change
   the counts by itself. Use `--workload-profile` to see the price for another size.
 - **A comparison stays in the same part of the world.** A design in `europe-west4` compares with `eu-west-1`, not with
-  `us-east-1`. If the catalog does not have the region of the design, the list of differences shows which one it uses.
+  `us-east-1`. South America and Canada compare with the United States. If the catalog does not have the region of the
+  design, `compare` shows which one it uses. `cost --compare` does not show the region.
+- **A comparison with another cloud keeps the node count and the disk size of the design.** The MCP tool
+  `compare_providers` no longer needs a model key.
 - A list or a mapping as a size or database class no longer stops an estimate. The estimate lists that
   component as unpriced.
 - **`cloudwright cost` calculates the price again by default.** Use `--saved` to see the price in the file.
@@ -84,6 +97,10 @@ A replaced database or bucket can lose its data.
   a real price and list it in `unpriced_components`. Without it, that part has a placeholder price with low confidence.
 - **A price for a Google Cloud or Azure region without catalog prices has low confidence.** The estimate shows
   the region. An AWS price for such a region has medium confidence at most.
+- **A typical price for a database or a cache has low confidence.** The estimate uses one if the design does not have a
+  class, or if the catalog does not have the class. Before, it looked like a catalog price.
+- **`cost --focus` writes the region of each component.** It warns about each part without a price, because the CSV
+  does not have a row for it.
 
 ### Added
 

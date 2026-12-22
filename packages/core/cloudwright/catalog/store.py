@@ -157,7 +157,10 @@ REGION_MAP = {
 
 _GCP_REGION = re.compile(r"[a-z]+-[a-z]+[0-9]+")
 _AZURE_REGION = re.compile(r"[a-z]+[0-9]*")
-_NOT_A_REGION = {"any", "auto", "default", "global", "local", "multi", "none", "unknown"}
+# Words that a design can have in place of a region. Some of them are the name of a part of the world.
+_NOT_A_REGION = set(
+    "africa any asia auto default emea eu europe global local multi multiregion none uk unknown us usa".split()
+)
 
 
 def is_gcp_region(value: object) -> bool:

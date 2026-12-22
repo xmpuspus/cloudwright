@@ -171,6 +171,14 @@ is 10 GB. Zero requests a compute-only estimate and leaves storage allocation to
 exports keep automatic growth and ignore later disk-size differences on existing instances. Resize an
 existing disk using your database change process.
 
+## RDS storage and ECS tasks
+
+For `rds`, `config.storage_gb` sets the disk size in the exports and the estimate. The default is 20 GB, and the
+exports use 20 GB for a smaller value. `config.allocated_storage` sets the exact size and comes first. AWS can make a
+disk larger, but not smaller.
+
+For `ecs`, `config.desired_count` sets the number of tasks. Without it, `config.count` sets the number.
+
 ## Google Cloud places and GKE nodes
 
 A Google Cloud resource follows the region of the design. To put one resource in another region, set

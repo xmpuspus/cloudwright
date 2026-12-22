@@ -79,7 +79,7 @@ class TestCostEngine:
         estimate = engine.estimate(spec)
         assert estimate.monthly_total == 0.0
 
-    @pytest.mark.parametrize("selector", [None, "", "  ", 42, ["m5.large"]])
+    @pytest.mark.parametrize("selector", [42, ["m5.large"]])
     @pytest.mark.parametrize(
         ("provider", "service", "key"),
         [

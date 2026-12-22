@@ -1,5 +1,7 @@
 """AWS service definitions."""
 
+from cloudwright.quantities import whole_number
+
 AWS_SERVICES = {
     "ec2": {
         "name": "Amazon EC2",
@@ -176,3 +178,16 @@ def ec2_instance_type(config: dict) -> object:
     """Read the EC2 instance type or a legacy VM size alias."""
     default = AWS_SERVICES["ec2"]["default_config"]["instance_type"]
     return config.get("instance_type", config.get("machine_type", config.get("vm_size", default)))
+
+
+def rds_storage_gb(config: dict) -> int:
+    """Read the disk size of an RDS database. The estimate and most designs call it ``storage_gb``."""
+    if "allocated_storage" in config:
+        return whole_number(config["allocated_storage"], "RDS storage in GB")
+    # AWS gives a new disk at least 20 GB.
+    return max(whole_number(config.get("storage_gb", 20), "RDS storage in GB"), 20)
+
+
+def ecs_task_count(config: dict) -> int:
+    """Read the number of ECS tasks. An import and older designs call it ``count``."""
+    return whole_number(config.get("desired_count", config.get("count", 1)), "ECS task count")

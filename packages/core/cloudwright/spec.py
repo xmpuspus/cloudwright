@@ -14,6 +14,8 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from cloudwright.quantities import read_settings
+
 # Connection kinds — describes the shape of the interaction, not just protocol/port.
 # Used by exporters to choose between sync HTTP, queue-based async, streaming, etc.
 ConnectionKind = Literal["sync_request", "async_event", "stream", "replication", "batch"]
@@ -50,6 +52,11 @@ class Component(BaseModel):
         if not _ID_PATTERN.fullmatch(v):
             raise ValueError(f"Component id {v!r} is not IaC-safe (must match [a-zA-Z_][a-zA-Z0-9_-]*)")
         return v
+
+    @field_validator("config")
+    @classmethod
+    def read_config(cls, v: dict[str, Any]) -> dict[str, Any]:
+        return read_settings(v)
 
 
 class Connection(BaseModel):
@@ -99,6 +106,7 @@ class ComponentCost(BaseModel):
     # region; "low" = formula/fallback, not catalog data at all.
     confidence: str = "high"
     estimated: bool = False  # True when price comes from a fallback, not catalog data
+    region: str | None = None  # The region of the export, which a component can choose for itself
 
 
 class CostEstimate(BaseModel):

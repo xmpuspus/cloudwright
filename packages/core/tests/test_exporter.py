@@ -284,9 +284,10 @@ def test_a_cloudformation_component_keeps_the_key_that_it_had():
 def test_cloudformation_creates_each_machine_of_a_vm_count():
     from cloudwright.exporter.cloudformation import render
 
-    def machines(**counts):
+    def machines(label="VM", **counts):
+        config = {"machine_type": "m5.large"}
         parts = [
-            Component(id=i, service="ec2", provider="aws", label=i, config={"machine_type": "m5.large", "count": count})
+            Component(id=i, service="ec2", provider="aws", label=label, config={**config, "count": count})
             for i, count in counts.items()
         ]
         text = render(ArchSpec(name="x", components=parts))
@@ -296,11 +297,17 @@ def test_cloudformation_creates_each_machine_of_a_vm_count():
         return list(resources)
 
     assert machines(web=3) == ["Web", "WebReplica2", "WebReplica3"]
-    assert machines(web=0) == []
+    assert machines(web=0, api=1) == ["Api"]
     assert machines(web=2, web_replica2=1) == ["Web", "WebReplica3", "WebReplica2"]
     assert len(machines(web=500)) == 500
-    with pytest.raises(ValueError, match="at most 500 resources"):
+    with pytest.raises(ValueError, match="at most 500 resources and 1 MB"):
         machines(web=10**9)
+    # Each copy repeats the label, so 400 copies of a long one do not fit.
+    assert len(machines(label="x" * 100_000, web=2)) == 2
+    with pytest.raises(ValueError, match="at most 500 resources and 1 MB"):
+        machines(label="x" * 100_000, web=400)
+    with pytest.raises(ValueError, match="each VM count of the design is zero"):
+        machines(web=0)
 
 
 class TestMermaidExporter:

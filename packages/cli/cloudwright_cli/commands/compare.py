@@ -8,6 +8,7 @@ from cloudwright import ArchSpec
 from cloudwright.cost import CostEngine
 from cloudwright.spec import Alternative
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from cloudwright_cli.output import emit_success, err_console, is_json_mode
@@ -64,17 +65,17 @@ def compare(
         return
 
     # Side-by-side service comparison
-    table = Table(title=f"Provider Comparison — {spec.name}")
+    table = Table(title=f"Provider Comparison — {escape(spec.name)}")
     table.add_column("Component", style="cyan")
     table.add_column("Original Label")
     for alt in comparisons:
         table.add_column(alt.provider.upper())
 
     for comp in spec.components:
-        row = [comp.id, comp.label]
+        row = [comp.id, escape(comp.label)]
         for alt in comparisons:
             mapped = next((c for c in alt.spec.components if c.id == comp.id), None) if alt.spec else None
-            row.append(mapped.service if mapped else "-")
+            row.append(escape(mapped.service) if mapped else "-")
         table.add_row(*row)
 
     console.print(table)
@@ -94,7 +95,7 @@ def compare(
             f"${alt.monthly_total:,.2f}" if alt.monthly_total is not None else "Unknown",
             f"${alt.priced_subtotal:,.2f}" if alt.priced_subtotal is not None else "-",
             alt.pricing_confidence,
-            diffs,
+            escape(diffs),
         )
 
     console.print(totals_table)

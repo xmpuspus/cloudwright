@@ -143,9 +143,10 @@ class TestCostAPI:
     @pytest.mark.parametrize(
         ("service", "config", "reason"),
         [
-            ("gke", {"node_count": 1.5}, "GKE node count must be a non-negative integer."),
-            ("cloud_sql", {"storage_gb": 10.5}, "Cloud SQL storage must be zero or a whole number of GB."),
+            ("gke", {"node_count": 1.5}, "GKE node count must be a whole number, zero or more."),
+            ("cloud_sql", {"storage_gb": 10.5}, "Cloud SQL storage in GB must be a whole number, zero or more."),
             ("cloud_sql", {"availability_type": "GLOBAL"}, "Cloud SQL availability_type must be ZONAL or REGIONAL."),
+            ("compute_engine", {"count": 1.5}, "VM count must be a whole number, zero or more."),
         ],
     )
     def test_cost_says_which_value_the_exporters_refuse(self, client, sample_spec, service, config, reason):
@@ -155,14 +156,15 @@ class TestCostAPI:
         ]
         response = client.post("/api/cost", json={"spec": sample_spec})
         assert response.status_code == 422
-        assert response.json()["detail"] == reason
+        assert response.json()["detail"] == f"{reason} Check part."
 
     def test_cost_comparison_says_which_value_pricing_refuses(self, client, sample_spec):
         # Only the Google alternative reads this value.
         sample_spec["components"][1]["config"] = {"engine": "postgres", "availability_type": "GLOBAL"}
         response = client.post("/api/cost", json={"spec": sample_spec, "compare_providers": ["gcp"]})
         assert response.status_code == 422
-        assert response.json()["detail"] == "Cloud SQL availability_type must be ZONAL or REGIONAL."
+        part = sample_spec["components"][1]["id"]
+        assert response.json()["detail"] == f"Cloud SQL availability_type must be ZONAL or REGIONAL. Check {part}."
 
     @pytest.mark.parametrize(
         ("service", "config"),
@@ -202,10 +204,18 @@ class TestCostAPI:
     @pytest.mark.parametrize(
         ("service", "config", "reason"),
         [
-            ("gke", {"node_count": 1.5}, "GKE node count must be a non-negative integer."),
-            ("cloud_sql", {"storage_gb": 10.5}, "Cloud SQL storage must be zero or a whole number of GB."),
-            ("cloud_sql", {"availability_type": "GLOBAL"}, "Cloud SQL availability_type must be ZONAL or REGIONAL."),
-            ("compute_engine", {"count": 1.5}, "VM count must be a non-negative integer."),
+            ("gke", {"node_count": 1.5}, "GKE node count must be a whole number, zero or more. Check part."),
+            (
+                "cloud_sql",
+                {"storage_gb": 10.5},
+                "Cloud SQL storage in GB must be a whole number, zero or more. Check part.",
+            ),
+            (
+                "cloud_sql",
+                {"availability_type": "GLOBAL"},
+                "Cloud SQL availability_type must be ZONAL or REGIONAL. Check part.",
+            ),
+            ("compute_engine", {"count": 1.5}, "VM count must be a whole number, zero or more. Check part."),
             ("compute_engine", {"count": 10**60}, "The VM count leaves no room for unique replica names."),
             (
                 "gke",

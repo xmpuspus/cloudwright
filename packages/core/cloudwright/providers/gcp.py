@@ -1,7 +1,7 @@
 """GCP service definitions."""
 
 from cloudwright.errors import SpecValueError
-from cloudwright.providers.numbers import read_number
+from cloudwright.quantities import whole_number
 
 GCP_SERVICES = {
     "compute_engine": {
@@ -160,16 +160,8 @@ GKE_ZONES_NOTE = "A cluster in a region starts this number of nodes in each of t
 
 def gke_node_count(config: dict) -> int:
     """Resolve the node count of the design, including legacy sizing keys."""
-    counts = (read_number(config.get(key)) for key in GKE_NODE_COUNT_KEYS)
-    value = next((count for count in counts if count is not None), 1)
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or value < 0
-        or (isinstance(value, float) and not value.is_integer())
-    ):
-        raise SpecValueError("GKE node count must be a non-negative integer.")
-    return int(value)
+    value = config.get("initial_node_count", config.get("node_count", config.get("num_nodes", 1)))
+    return whole_number(value, "GKE node count")
 
 
 def compute_machine_type(config: dict) -> object:
@@ -185,18 +177,9 @@ def cloud_sql_tier(config: dict) -> str:
 
 def cloud_sql_storage_gb(config: dict) -> int:
     """Resolve Cloud SQL sizing, including an explicit compute-only quote."""
-    value = read_number(config.get("storage_gb"))
-    if value is None:
-        return 20
-    if (
-        not isinstance(value, (int, float))
-        or isinstance(value, bool)
-        or value < 0
-        or (isinstance(value, float) and not value.is_integer())
-    ):
-        raise SpecValueError("Cloud SQL storage must be zero or a whole number of GB.")
+    size = whole_number(config.get("storage_gb", 20), "Cloud SQL storage in GB")
     # Google gives a disk at least 10 GB, so the export and the price use 10 for a smaller one.
-    return max(int(value), 10) if value else 0
+    return max(size, 10) if size else 0
 
 
 def cloud_sql_availability(config: dict) -> str | None:

@@ -7,7 +7,7 @@ import math
 import re
 
 from cloudwright.cost import workload_component_defaults
-from cloudwright.edits import keep_links, keep_original
+from cloudwright.edits import Edit, keep_links
 from cloudwright.logging import get_logger
 from cloudwright.prompts import (
     ALL_VALID_SERVICES,
@@ -295,18 +295,11 @@ def _parse_arch_spec(
     constraints: Constraints | None,
     *,
     workload_profile: str | None = None,
-    before: ArchSpec | None = None,
-    instruction: str = "",
+    edit: Edit | None = None,
 ) -> ArchSpec:
-    """Parse a JSON dict (from LLM output) into a validated ArchSpec.
-
-    An edit gives the design from ``before`` and its ``instruction``. The result keeps what the edit did not change.
-    """
-    if before is not None:
-        whole = before.model_dump(
-            include={"name", "provider", "region", "connections", "boundaries"}, exclude_none=True
-        )
-        data = {**whole, **data}
+    """Parse a JSON dict (from LLM output) into a validated ArchSpec. With ``edit``, keep what it did not change."""
+    if edit:
+        data = edit.complete(data)
     components = [
         Component(
             id=c["id"],
@@ -415,8 +408,9 @@ def _parse_arch_spec(
             )
         )
 
-    if before is not None:
-        connections = keep_links(before.connections, connections)
+    if edit:
+        fields = ("label", "protocol", "port", "estimated_monthly_gb", "kind")
+        connections = keep_links(edit.before.connections, connections, fields)
 
     # v1.4: parse boundaries (VPC/subnet/SG) when present.
     boundaries: list[Boundary] = []
@@ -470,11 +464,9 @@ def _parse_arch_spec(
         boundaries=boundaries,
         metadata=metadata,
     )
-    spec = _enforce_connections(spec, before)
+    spec = _enforce_connections(spec, edit.before if edit else None)
     checked = _post_validate(spec, constraints)
-    if before is None:
-        return checked
-    return keep_original(before, data, spec, checked, instruction, _framework_requires_encryption(constraints))
+    return edit.keep(spec, checked, encrypt=_framework_requires_encryption(constraints)) if edit else checked
 
 
 def _infer_service_provider(service: str) -> str:

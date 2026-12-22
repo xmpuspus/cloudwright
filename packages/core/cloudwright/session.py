@@ -6,7 +6,7 @@ import json
 import time
 from collections.abc import AsyncIterator, Iterator
 
-from cloudwright.edits import restore_parts, shown_settings
+from cloudwright.edits import Edit, model_view
 from cloudwright.llm import get_llm
 from cloudwright.llm.base import BaseLLM
 from cloudwright.logging import get_logger
@@ -193,9 +193,9 @@ class ConversationSession:
             self.history.append({"role": "assistant", "content": text})
             data = _extract_json(text)
 
-        edited = _parse_arch_spec(data, self.constraints, before=old_spec, instruction=instruction)
-        updated = restore_parts(old_spec, edited, instruction)
-        if updated is not edited:
+        edit = Edit(old_spec, instruction)
+        updated = _parse_arch_spec(data, self.constraints, edit=edit)
+        if edit.restored:
             self._add_error_hint("Do not remove existing components unless explicitly asked")
 
         updated = carry_workload_defaults(old_spec, updated)
@@ -403,10 +403,9 @@ class ConversationSession:
 
 
 def _slim_for_modify(spec: ArchSpec) -> str:
-    data = spec.model_dump(exclude_none=True)
-    data.pop("cost_estimate", None)
-    data.pop("metadata", None)
-    for comp in data.get("components", []):
-        comp.pop("description", None)
-        comp["config"] = shown_settings(comp.get("config", {}))
+    data = model_view(spec)
+    for name in ("cost_estimate", "alternatives"):
+        data.pop(name, None)
+    for comp in data["components"]:
+        del comp["description"]
     return json.dumps(data, indent=2)

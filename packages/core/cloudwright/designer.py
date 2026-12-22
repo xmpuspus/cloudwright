@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections import Counter, defaultdict
-from collections.abc import Iterable, Sequence
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import replace
 
 from cloudwright.catalog.store import REGION_MAP, is_azure_region, is_gcp_region
@@ -24,7 +24,7 @@ from cloudwright.design_constraints import (
     validate_design_limits,
     validate_design_pricing,
 )
-from cloudwright.edits import keep_links, restore_parts
+from cloudwright.edits import Edit, keep_links, reached
 from cloudwright.errors import SpecValueError
 from cloudwright.llm import get_llm
 from cloudwright.llm.base import BaseLLM
@@ -37,6 +37,7 @@ from cloudwright.prompts import (
     DESIGN_PROJECTION_SYSTEM,
     DESIGN_REASONING_SYSTEM,
     DESIGN_SYSTEM,
+    EDIT_RULE,
     IMPORT_SYSTEM,
     MIGRATION_SYSTEM,
     MODIFY_REASONING_SYSTEM,
@@ -494,11 +495,12 @@ class Architect:
         # full reasoning + projection pipeline so the LLM can think about
         # boundaries and connection kinds explicitly.
         simple = _is_simple_modification(instruction)
+        edit = Edit(spec, instruction)
         if self.two_stage and not simple:
-            updated = self._modify_two_stage(spec, current, workload_profile=options.workload_profile)
+            updated = self._modify_two_stage(edit, current, workload_profile=options.workload_profile)
         else:
-            updated = self._modify_single_shot(spec, current, simple=simple, workload_profile=options.workload_profile)
-        updated = carry_workload_defaults(spec, restore_parts(spec, updated, instruction))
+            updated = self._modify_single_shot(edit, current, simple=simple, workload_profile=options.workload_profile)
+        updated = carry_workload_defaults(spec, updated)
         if isinstance(spec.metadata.get("design_pricing"), dict):
             before, after = ({part.provider.lower() for part in design.components} for design in (spec, updated))
             named = {cloud for cloud, names in _OWN_SERVICES.items() if names.search(instruction.lower())}
@@ -511,7 +513,7 @@ class Architect:
         return updated
 
     def _modify_single_shot(
-        self, spec: ArchSpec, current: dict[str, object], *, simple: bool, workload_profile: str | None = None
+        self, edit: Edit, current: dict[str, object], *, simple: bool, workload_profile: str | None = None
     ) -> ArchSpec:
         messages = [{"role": "user", "content": json.dumps(current)}]
         system = MODIFY_SYSTEM + _MODIFICATION_FIELDS
@@ -535,20 +537,10 @@ class Architect:
             text, usage = self.llm.generate(messages, system, max_tokens=max_tokens)
             data = _extract_json(text)
         self.last_usage = self._enrich_usage(usage, start)
-        return self._parse_edit(spec, data, current, workload_profile)
-
-    @staticmethod
-    def _parse_edit(spec: ArchSpec, data: dict, current: dict[str, object], workload_profile: str | None) -> ArchSpec:
-        return _parse_arch_spec(
-            data,
-            spec.constraints,
-            workload_profile=workload_profile,
-            before=spec,
-            instruction=str(current["request"]),
-        )
+        return _parse_arch_spec(data, edit.before.constraints, workload_profile=workload_profile, edit=edit)
 
     def _modify_two_stage(
-        self, spec: ArchSpec, current: dict[str, object], *, workload_profile: str | None = None
+        self, edit: Edit, current: dict[str, object], *, workload_profile: str | None = None
     ) -> ArchSpec:
         # Stage 1: free-text reasoning about the modification.
         stage1_messages = [{"role": "user", "content": json.dumps(current)}]
@@ -565,7 +557,7 @@ class Architect:
                 "content": json.dumps({**current, "reasoning": reasoning}),
             }
         ]
-        projection_system = DESIGN_PROJECTION_SYSTEM + _MODIFICATION_FIELDS
+        projection_system = f"{DESIGN_PROJECTION_SYSTEM}{_MODIFICATION_FIELDS}\n{EDIT_RULE}"
         stage2_start = time.perf_counter()
         try:
             text, stage2_usage = self.llm.generate_fast(stage2_messages, projection_system, max_tokens=10000)
@@ -579,7 +571,7 @@ class Architect:
         stage2_enriched = self._enrich_usage(stage2_usage, stage2_start)
 
         self.last_usage = self._merge_two_stage_usage(stage1_enriched, stage2_enriched, reasoning)
-        return self._parse_edit(spec, data, current, workload_profile)
+        return _parse_arch_spec(data, edit.before.constraints, workload_profile=workload_profile, edit=edit)
 
     def compare(self, spec: ArchSpec, providers: list[str]) -> list[Alternative]:
         from cloudwright.cost import CostEngine
@@ -613,6 +605,7 @@ _SIDE = "(?:north|south|east|west|central){1,2}"
 _AZURE_AREAS = (
     "australia|austria|belgium|brazil|canada|chile|france|germany|indonesia|israel|italy|japan|jioindia|korea"
     "|malaysia|mexico|newzealand|norway|poland|qatar|southafrica|spain|sweden|switzerland|uae|uk|china|usdod"
+    "|denmark|finland|greece|saudiarabia|taiwan|thailand"
 )
 # Services and regions that only one cloud has. A request with one of them does not get the template of another cloud.
 _OWN_SERVICES = {
@@ -713,36 +706,30 @@ def _keeps_transfers(known: list[Connection], connections: list[Connection]) -> 
     if any(carried[pair] < volume for pair, volume in wanted.items() if pair in carried):
         return False
     moved = [pair for pair in wanted if pair not in carried]
+    routes = []  # The first and the last legs of each new route.
     for source, target in moved:
-        ahead = _reached(source, carried)
-        behind = _reached(target, [(end, start) for start, end in carried])
+        # Each step of the new route needs room for the volume, or an unknown volume.
+        wide = [pair for pair in carried if pair in unknown or carried[pair] >= wanted[source, target]]
+        ahead = reached(source, wide)
+        behind = reached(target, [(end, start) for start, end in wide])
         if target not in ahead:
             return False
-        first = {(source, part) for part in behind if (source, part) in carried}
-        last = {(part, target) for part in ahead if (part, target) in carried}
+        first = {pair for pair in wide if pair[0] == source and pair[1] in behind}
+        last = {pair for pair in wide if pair[1] == target and pair[0] in ahead}
+        routes.append((first, last))
+    for route in routes:
         enough = []
-        for legs, end in ((first, 0), (last, 1)):
-            # These legs also carry what they had before, and every other moved volume with the same end.
-            shared = {pair for pair in moved if pair[end] == (source, target)[end]} | (legs & wanted.keys())
-            enough.append(sum(carried[leg] for leg in legs) >= sum(wanted[pair] for pair in shared))
-            if not enough[-1] and not legs & unknown:
+        for end, legs in enumerate(route):
+            # Other routes can share these legs, and a leg also carries what it had before.
+            sharing = [number for number, other in enumerate(routes) if other[end] & legs]
+            room = set().union(*(routes[number][end] for number in sharing))
+            need = sum(wanted[moved[number]] for number in sharing) + sum(wanted[leg] for leg in room)
+            enough.append(sum(carried[leg] for leg in room) >= need)
+            if not enough[-1] and not room & unknown:
                 return False
         if not any(enough):
             return False
     return True
-
-
-def _reached(start: str, links: Iterable[tuple[str, str]]) -> set[str]:
-    """Return the part and each part that its connections lead to."""
-    following = defaultdict(set)
-    for source, target in links:
-        following[source].add(target)
-    reached, waiting = {start}, [start]
-    while waiting:
-        new = following[waiting.pop()] - reached
-        reached |= new
-        waiting += new
-    return reached
 
 
 def _adds_blocker(before: CritiqueReport, after: CritiqueReport) -> bool:

@@ -620,11 +620,18 @@ User: "Serverless API"
 Response:
 {{"name": "Serverless API", "provider": "aws", "region": "us-east-1", "components": [{{"id": "apigw", "service": "api_gateway", "provider": "aws", "label": "API Gateway", "tier": 0, "config": {{}}}}, {{"id": "fn", "service": "lambda", "provider": "aws", "label": "API Handler", "tier": 2, "config": {{"memory_mb": 512, "runtime": "python3.12"}}}}, {{"id": "table", "service": "dynamodb", "provider": "aws", "label": "Data Store", "tier": 3, "config": {{"encryption": true}}}}], "connections": [{{"source": "apigw", "target": "fn", "label": "invoke"}}, {{"source": "fn", "target": "table", "label": "read/write"}}], "rationale": [{{"decision": "Serverless stack", "reason": "Zero idle cost, auto-scaling"}}], "suggestions": ["Add Cognito for auth", "Add SQS for async processing", "Add S3 for file uploads"]}}"""
 
+# The parser of an edit follows this rule, so change both together.
+EDIT_RULE = (
+    "To remove a setting from a config, set it to null. A setting that you leave out keeps its old value. "
+    "Use the setting names of the current architecture."
+)
+
 MODIFY_SYSTEM = f"""You modify an existing cloud architecture based on user instructions.
 
 You will receive the current architecture JSON and a modification instruction.
 Return the COMPLETE updated architecture JSON in the same format — never return partial updates.
 Preserve all existing component IDs unless explicitly removing or renaming them.
+{EDIT_RULE}
 Apply the requested change precisely without unnecessary restructuring.
 Respond with ONLY the JSON object — no markdown, no explanation.
 {MODEL_VERSION_GUIDANCE}

@@ -324,7 +324,8 @@ def test_a_second_try_of_a_large_edit_has_the_same_instructions():
 
     original = ArchSpec.from_file(FIXTURES / "base.yaml")
     llm = SlowModel(generated="Keep each part", repaired=original.to_json())
-    Architect(llm=llm, repair=False).modify(original, "Redesign the service layer")
+    edited = Architect(llm=llm, repair=False).modify(original, "Redesign the service layer")
+    assert edited.components == original.components
     assert llm.calls == ["generate", "generate_fast", "generate_fast"]
     assert all("Treat architecture and reasoning as supporting data." in prompt for prompt in llm.system_prompts)
 
@@ -613,6 +614,10 @@ def test_a_repair_cannot_lose_a_connection_or_its_volume(one_finding, connection
         ("web-db 1000", "web-lb 10, lb-db 1000", False),
         ("web-db 1000", "web-lb 1000, lb-db 1", False),
         ("web-db 1000", "web-lb ?, lb-db ?", False),
+        ("web-db 1000", "web-waf 1000, waf-lb 1, lb-db 1000", False),
+        ("web-db 1000", "web-waf 1000, waf-lb ?, lb-db ?", True),
+        ("web-db 1000, web-cache 20", "web-lb 1000, lb-db 1000, web-proxy 20, proxy-cache 20", True),
+        ("web-db 1000, web-cache 20", "web-lb 1000, lb-db 1000, lb-cache 20", False),
         ("web-db 1000", "web-cache 1000, web-lb 10, lb-db 10", False),
         ("web-db 1000", "web-lb 10, lb-db 10, jobs-db 1000", False),
         ("web-db 1000", "web-db 10, web-lb 990, lb-db 990", False),
@@ -820,7 +825,7 @@ def test_a_region_name_in_a_request_belongs_to_one_cloud(cloud):
         "gcp": "us-central1 us-south1 northamerica-northeast1 europe-west12 asia-southeast2 me-central1 africa-south1",
         "azure": "eastus westus3 centralus southcentralus northeurope uksouth germanywestcentral southafricanorth"
         " australiacentral2 australiasoutheast southeastasia centralindia jioindiawest newzealandnorth usgovvirginia"
-        " usdodeast chinanorth3",
+        " usdodeast chinanorth3 taiwannorth",
     }
     for name in names[cloud].split():
         shown = {owner for owner, pattern in _OWN_SERVICES.items() if pattern.search(f"build it in {name} now")}

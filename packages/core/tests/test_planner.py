@@ -102,6 +102,7 @@ _REASON_WORDS = (
     "Failed to load plugin schemas",
     "Missing required configuration variable",
     "registry.terraform.io/hashicorp/aws",
+    "E401",
 )
 
 
@@ -146,10 +147,12 @@ def test_tool_output_keeps_a_carriage_return_inside_a_line(tmp_path):
         ("pulumi preview", "\nDiagnostics:\n    error: {word}\n"),
     ],
 )
-def test_text_from_the_spec_never_selects_the_reason(name, output, word):
+@pytest.mark.parametrize("setup", [False, True])
+def test_text_from_the_spec_never_selects_the_reason(name, output, word, setup):
     def step(text):
         export = f"label = {json.dumps(text)}"
-        return planner._diagnostic(name, output.format(word=text), 0.1, exported=export, provider_mirror=True)
+        text = output.format(word=text)
+        return planner._diagnostic(name, text, 0.1, exported=export, provider_mirror=True, setup=setup)
 
     general = planner._diagnostic(name, "", 0.1, exported="")
     assert general.reason == "tool_failure"
@@ -169,13 +172,20 @@ def test_text_from_the_spec_never_selects_the_reason(name, output, word):
         'the "forbidden" ${zone}',
     ],
 )
-@pytest.mark.parametrize("target", ["terraform", "pulumi-python", "pulumi-ts"])
-def test_an_error_that_repeats_a_label_gets_the_general_reason(target, text):
+@pytest.mark.parametrize(
+    ("target", "command"),
+    [
+        *(("terraform", command) for command in ("init", "validate", "plan")),
+        *(("pulumi-python", command) for command in ("stack", "preview")),
+        *(("pulumi-ts", command) for command in ("install", "preview")),
+    ],
+)
+def test_an_error_that_repeats_a_label_gets_the_general_reason(target, command, text):
     spec = _spec()
     spec.components[1].label = text
 
     def runner(cmd, cwd, timeout, env):
-        if cmd[1] in ("plan", "preview"):
+        if cmd[1] == command:
             message = f"Error: Invalid value\n\nThe name is {text}\n\nError: expected a name, got {text}\n"
             return subprocess.CompletedProcess(cmd, 1, "", message)
         return subprocess.CompletedProcess(cmd, 0, "", "")
@@ -185,12 +195,33 @@ def test_an_error_that_repeats_a_label_gets_the_general_reason(target, text):
         mock.patch("cloudwright.planner._run", side_effect=runner),
     ):
         result = plan(spec, target)
-    assert (result.preview.status, result.preview.reason) == ("failed", "tool_failure")
+    failed = {"validate": result.validation, "plan": result.preview, "preview": result.preview}
+    step = failed.get(command, result.initialization)
+    assert (step.status, step.reason) == ("failed", "tool_failure")
+
+
+def test_letter_case_and_look_alike_letters_do_not_hide_text_from_the_spec():
+    for exported, output in (
+        ('id = "Credentials_Store"', "error: credentials_store is not valid"),
+        (r'label = "acce\u017f\u017f \u212aey"', "error: acce\u017f\u017f \u212aey is not valid"),
+    ):
+        assert planner._diagnostic("pulumi preview", output, 0.1, exported=exported).reason == "tool_failure"
 
 
 @pytest.mark.parametrize(
     ("name", "output", "expected"),
     [
+        (
+            "terraform plan",
+            "Error: Provider error\n\n    Warning: this line is part of the message\n\nNo valid credentials.\n",
+            ("blocked", "credentials"),
+        ),
+        (
+            "pulumi preview",
+            ' +  aws:appsync:GraphQLApi create\n      authenticationType: "API_KEY"\n\nDiagnostics:\n'
+            "    error: Only one item exists.\n",
+            ("failed", "tool_failure"),
+        ),
         (
             "terraform plan",
             "╷\n│ Error: Provider error\n│ \n│ No valid credentials were found.\n╵\n",
@@ -250,7 +281,7 @@ def test_an_offline_provider_mirror_replaces_the_registry(monkeypatch, tmp_path,
         assert "registry.terraform.io/hashicorp/aws" in result.initialization.message
 
 
-@pytest.mark.parametrize("missing", ["mirror", "lock"])
+@pytest.mark.parametrize("missing", ["mirror", "lock file at", "Set CLOUDWRIGHT_TF_LOCK_FILE"])
 def test_a_missing_mirror_or_lock_file_stops_before_terraform_starts(monkeypatch, tmp_path, missing):
     mirror, lock = tmp_path / "mirror", tmp_path / "provider.lock"
     if missing == "mirror":
@@ -258,7 +289,8 @@ def test_a_missing_mirror_or_lock_file_stops_before_terraform_starts(monkeypatch
     else:
         mirror.mkdir()
     monkeypatch.setenv("CLOUDWRIGHT_TF_MIRROR", str(mirror))
-    monkeypatch.setenv("CLOUDWRIGHT_TF_LOCK_FILE", str(lock))
+    if not missing.startswith("Set"):
+        monkeypatch.setenv("CLOUDWRIGHT_TF_LOCK_FILE", str(lock))
     with (
         mock.patch("cloudwright.planner._terraform_binary", return_value=("terraform", "terraform")),
         mock.patch("cloudwright.planner._run") as runner,

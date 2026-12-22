@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from cloudwright.catalog import _PRICING_MULTIPLIERS, REGION_MAP, Catalog
 from cloudwright.catalog.formula import PRICING_FORMULAS, default_managed_price, has_managed_fallback
-from cloudwright.catalog.store import is_gcp_region
+from cloudwright.catalog.store import is_azure_region, is_gcp_region
 from cloudwright.deployment_regions import azure_resource_group_region, gcp_deployment_region, gcp_provider_region
 from cloudwright.errors import SpecValueError
 from cloudwright.providers import VM_SERVICES, get_equivalent, supports_service, valid_vm_count, vm_count
@@ -174,7 +174,8 @@ def _region_multiplier(region: str) -> float:
 
 
 def _has_no_region_prices(provider: str, region: str) -> bool:
-    return provider == "gcp" and is_gcp_region(region) and region not in REGION_MAP["gcp"]
+    is_region = {"azure": is_azure_region, "gcp": is_gcp_region}.get(provider)
+    return is_region is not None and is_region(region) and region not in REGION_MAP[provider]
 
 
 # ---------------------------------------------------------------------------

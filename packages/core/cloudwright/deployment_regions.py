@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from cloudwright.catalog.store import REGION_MAP, is_gcp_region
+from cloudwright.catalog.store import is_azure_region, is_gcp_region
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -51,9 +51,8 @@ def gcp_deployment_region(component: Component, spec: ArchSpec) -> str | None:
 
 
 def azure_resource_group_region(spec: ArchSpec) -> str:
-    """Choose the supported Azure region for the shared resource group."""
-    regions = REGION_MAP["azure"]
-    if spec.provider.lower() == "azure" and spec.region in regions:
+    """Choose the Azure region for the shared resource group."""
+    if spec.provider.lower() == "azure" and is_azure_region(spec.region):
         return spec.region
     return "eastus"
 

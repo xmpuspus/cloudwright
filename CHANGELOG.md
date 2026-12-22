@@ -34,8 +34,9 @@ Read the plan before you apply a new export over old resources.
 A cloud resource cannot move to another region. Terraform and Pulumi replace it.
 A replaced database or bucket can lose its data.
 
-- **An Azure export can move its resource group.** Before, it always used East US. An Azure design in `westus2`,
-  `westeurope` or `southeastasia` now exports that region. All other Azure regions still give East US.
+- **An Azure export can move its resource group.** Before, it always used East US. An Azure design now exports
+  its own region, such as `northeurope`, `eastus2` or `westeurope`. A region name without the Azure form, such as
+  `us-east-1` or `North Europe`, still gives East US.
 - A Google Cloud design with an AWS or Azure region name, such as `us-east-1`, now exports `us-central1`.
   A design with a Google Cloud region keeps it.
 - A Pulumi export now sets the region of each Cloud SQL instance. Before, the stack configuration set it.
@@ -61,7 +62,8 @@ A replaced database or bucket can lose its data.
 - **`cloudwright cost` calculates the price again by default.** Use `--saved` to see the price in the file.
 - **A total with an unknown price says so.** The `cost` and `compare` commands show `Unknown` or a subtotal.
   The web API keeps a numeric `estimate.monthly_total`. It lists the parts without a price in `unpriced_components`.
-- **A price for a Google Cloud region without catalog prices has low confidence.** The estimate shows the region.
+- **A price for a Google Cloud or Azure region without catalog prices has low confidence.** The estimate shows
+  the region.
 
 ### Added
 

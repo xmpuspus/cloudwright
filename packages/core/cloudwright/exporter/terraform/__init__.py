@@ -162,7 +162,9 @@ def render(spec: "ArchSpec") -> str:
         parts.append("")
 
     if "azure" in providers:
-        _, location = REGION_MAP["azure"][azure_resource_group_region(spec)]
+        region = azure_resource_group_region(spec)
+        # The catalog regions keep their display names, because a changed location text can show up in a plan.
+        _, location = REGION_MAP["azure"].get(region, (None, region))
         parts.append('resource "azurerm_resource_group" "main" {')
         parts.append('  name     = "rg-cloudwright"')
         parts.append(f"  location = {_hcl_quote(location)}")

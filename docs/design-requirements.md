@@ -15,7 +15,7 @@ Explicit comparison, migration, and infrastructure import descriptions use their
 
 | Requirement | How to read it |
 |---|---|
-| Budget | A modeled amount above the cap is violated. Below the cap, unpriced components or omitted transfers leave the result unknown. A complete modeled amount within the cap is met. |
+| Budget | A modeled amount above the cap is violated. Below the cap, unpriced components or omitted transfers leave the result unknown. A complete modeled amount within the cap is met. The reason then counts the component prices that are rough estimates. |
 | Region | Evaluates the component and architecture locations declared in the design against the requested scope. |
 | Availability | With a target of 99.5% or more, a database that the design declares as single-zone is a violation. In all other cases the result is unknown, because a design cannot show operational availability. |
 | Policy | Evaluates the selected frameworks' design checks. A failed check produces a violation. Missing framework coverage can leave the result unknown. |

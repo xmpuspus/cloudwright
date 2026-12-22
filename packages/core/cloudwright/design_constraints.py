@@ -163,10 +163,15 @@ def _budget(spec: ArchSpec, constraints: Constraints, refused: str) -> Requireme
             limit=limit,
             observed=total,
         )
+    charged = [item for item in estimate.breakdown if item.monthly > 0]
+    rough = sum(item.estimated for item in charged)
+    reason = "Modeled monthly charges fit the budget."
+    if rough:
+        reason += f" Rough estimates: {rough} of {len(charged)} component prices."
     return RequirementResult(
         name=name,
         status="met",
-        reason="Modeled monthly charges fit the budget.",
+        reason=reason,
         limit=limit,
         observed=total,
         overrun=0,

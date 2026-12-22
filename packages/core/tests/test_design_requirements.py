@@ -226,6 +226,23 @@ def test_a_part_without_a_price_leaves_a_budget_under_the_cap_unknown():
     assert "no price" in budget["reason"]
 
 
+def test_a_met_budget_counts_the_prices_that_are_rough_estimates():
+    server = Component(
+        id="web", service="ec2", provider="aws", label="Web", config={"instance_type": "t3.medium", "count": 1}
+    )
+    cache = Component(id="cache", service="elasticache", provider="aws", label="Cache")
+    limits = Constraints(budget_monthly=5000)
+
+    def reason(*components):
+        spec = ArchSpec(name="Rough", region="us-east-1", components=list(components), constraints=limits)
+        budget = _requirements(assess_design(spec, DesignOptions()))["budget"]
+        assert budget["status"] == "met"
+        return budget["reason"]
+
+    assert reason(server) == "Modeled monthly charges fit the budget."
+    assert reason(server, cache).endswith("Rough estimates: 1 of 2 component prices.")
+
+
 def test_a_stale_saved_quote_cannot_satisfy_the_budget():
     saved = ArchSpec.from_file(FIXTURES / "base.yaml")
     saved.cost_estimate = saved.cost_estimate.model_copy(update={"monthly_total": 1})

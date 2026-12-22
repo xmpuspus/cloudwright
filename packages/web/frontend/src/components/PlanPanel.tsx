@@ -3,6 +3,7 @@ import { parseApiError } from "../lib/apiError";
 import {
   apiKeyRequest, isSameOriginApi, savedApiKey, saveApiKey, UNSENDABLE_KEY_MESSAGE,
 } from "../lib/sessionApiKey";
+import { withoutLayout } from "../lib/withoutLayout";
 import EmptyState from "./EmptyState";
 
 interface PlanStep {
@@ -26,7 +27,6 @@ interface PlanResult {
 interface PlanPanelProps {
   spec: Record<string, unknown>;
   apiBase: string;
-  revision?: number;
 }
 
 const TARGETS = [
@@ -35,7 +35,7 @@ const TARGETS = [
   { key: "pulumi-ts", label: "Pulumi (TS)" },
 ];
 
-export default function PlanPanel({ spec, apiBase, revision }: PlanPanelProps) {
+export default function PlanPanel({ spec, apiBase }: PlanPanelProps) {
   const [target, setTarget] = useState("terraform");
   const [result, setResult] = useState<PlanResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -44,7 +44,7 @@ export default function PlanPanel({ spec, apiBase, revision }: PlanPanelProps) {
   const [keyDraft, setKeyDraft] = useState("");
   const keyInput = useRef<HTMLInputElement>(null);
   const pending = useRef<AbortController | null>(null);
-  const requestScope = useMemo(() => revision ?? JSON.stringify({ ...spec, cost_estimate: undefined }), [revision, spec]);
+  const requestScope = useMemo(() => withoutLayout<Record<string, unknown>>({ ...spec, cost_estimate: undefined }), [spec]);
 
   useEffect(() => {
     setResult(null);

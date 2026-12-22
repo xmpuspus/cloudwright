@@ -16,6 +16,7 @@ import { parseApiError } from "./lib/apiError";
 import { fetchWithApiKey, saveApiKey, UNSENDABLE_KEY_MESSAGE } from "./lib/sessionApiKey";
 import { useTheme } from "./lib/theme";
 import { useToast } from "./lib/toast";
+import { withoutLayout } from "./lib/withoutLayout";
 
 interface ArchSpec {
   name: string;
@@ -197,6 +198,7 @@ async function enrichSpec(
 }
 
 interface StreamCallbacks {
+  onStart: () => void;
   onStage: (stage: string, message?: string) => void;
   onSpec: (spec: ArchSpec, yaml: string) => void;
   onCost: (estimate: CostEstimate | null) => void;
@@ -205,8 +207,9 @@ interface StreamCallbacks {
   onUsage?: (usage: UsageInfo) => void;
 }
 
-/** Reads the SSE stream. Throws on a transport failure or a server `error` event,
- *  so the caller can decide whether a retry is safe. */
+/** Reads the SSE stream. The server runs the model once a stream starts, so `onStart` tells
+ *  the caller that a second request would pay for the model again. A dropped connection ends
+ *  the read like a short stream. A server `error` event throws its message. */
 async function streamDesignOrModify(
   path: ArchitectureTurn["path"],
   payload: object,
@@ -218,12 +221,16 @@ async function streamDesignOrModify(
 
   const reader = response.body?.getReader();
   if (!reader) throw new Error("Streaming is not available in this browser.");
+  callbacks.onStart();
 
   const decoder = new TextDecoder();
   let buffer = "";
 
   while (true) {
-    const { done, value } = await reader.read();
+    const { done, value } = await reader.read().catch((err) => {
+      if (signal?.aborted) throw err;
+      return { done: true, value: undefined };
+    });
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
 
@@ -245,6 +252,7 @@ async function streamDesignOrModify(
           callbacks.onStage(event.stage as string, event.message as string | undefined);
           break;
         case "generated":
+        case "modified":
           callbacks.onSpec(event.spec as ArchSpec, event.yaml as string);
           if (event.usage && callbacks.onUsage) callbacks.onUsage(event.usage as UsageInfo);
           break;
@@ -263,11 +271,6 @@ async function streamDesignOrModify(
       }
     }
   }
-}
-
-/** The spec as text, without the node positions that a drag saves. */
-function withoutLayout(spec: ArchSpec): string {
-  return JSON.stringify({ ...spec, metadata: { ...spec.metadata, canvas: undefined } });
 }
 
 function App() {
@@ -349,16 +352,21 @@ function App() {
       let finalSpec: ArchSpec | null = null;
       let finalYaml = "";
       let streaming = turn.streaming;
+      let started = false;
 
       const callbacks: StreamCallbacks = {
+        onStart: () => {
+          started = true;
+        },
         onStage: (stage) => {
           if (stage === "generating") setLoadingStage(isModify ? "modifying" : "generating");
           else if (stage === "costing" || stage === "validating") setLoadingStage("costing");
         },
-        onSpec: (spec) => {
+        onSpec: (spec, yaml) => {
           // Early render, so the diagram appears before pricing finishes.
           showSpec(spec);
           finalSpec = spec;
+          finalYaml = yaml;
           setLoadingStage("costing");
         },
         onCost: (estimate) => {
@@ -384,7 +392,7 @@ function App() {
           try {
             await streamDesignOrModify(turn.path, payload, callbacks, controller.signal);
           } catch (err) {
-            if (controller.signal.aborted || err instanceof ArchitectureKeyRequired || finalSpec !== null) throw err;
+            if (controller.signal.aborted || err instanceof ArchitectureKeyRequired || started) throw err;
             streaming = false;
           }
         }
@@ -408,7 +416,11 @@ function App() {
         }
 
         const spec = finalSpec as ArchSpec | null;
-        if (!spec) throw new Error("The server returned no architecture.");
+        if (!spec) {
+          throw new Error(streaming
+            ? "The connection closed before the design was ready. Send the request again if you still need it."
+            : "The server returned no architecture.");
+        }
 
         const verb = isModify ? "Modified" : "Designed";
         const cost = spec.cost_estimate
@@ -540,7 +552,8 @@ function App() {
         const enriched = await enrichSpec(updatedSpec, (summary) => {
           if (isCurrent()) setValidationSummary(summary);
         });
-        if (isCurrent()) setCurrentSpec(enriched);
+        // A node dragged during a turn does not move the revision, so the layout on screen wins.
+        if (isCurrent()) setCurrentSpec((shown) => ({ ...enriched, metadata: shown?.metadata }));
       } catch {
         // Keep the deterministic canvas edit even if cost or validation refresh fails.
       }

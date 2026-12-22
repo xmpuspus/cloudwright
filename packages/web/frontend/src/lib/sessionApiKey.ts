@@ -1,25 +1,32 @@
 const STORAGE_KEY = "cloudwright-api-key";
 let unsavedKey: string | null = null;
 
+function canSend(key: string): boolean {
+  try {
+    new Headers({ "X-API-Key": key });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function savedApiKey(): string {
   if (unsavedKey !== null) return unsavedKey;
   try {
-    return sessionStorage.getItem(STORAGE_KEY) ?? "";
+    // An older canvas saved keys without this check, and one bad character breaks every request.
+    const stored = sessionStorage.getItem(STORAGE_KEY) ?? "";
+    return canSend(stored) ? stored : "";
   } catch {
     return "";
   }
 }
 
 export const UNSENDABLE_KEY_MESSAGE =
-  "The browser cannot send this key. Remove any emoji, line break or other unusual character.";
+  "The browser cannot send this key. Remove any emoji or other unusual character.";
 
 /** Saves nothing and returns false when the browser cannot put the key in a header. */
 export function saveApiKey(key: string): boolean {
-  try {
-    new Headers({ "X-API-Key": key });
-  } catch {
-    return false;
-  }
+  if (!canSend(key)) return false;
   try {
     sessionStorage.setItem(STORAGE_KEY, key);
     unsavedKey = null;

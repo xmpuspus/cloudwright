@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Web canvas
+
+- **The chat and Plan tab ask for the server key.** The browser tab keeps it. The canvas ignores
+  a saved key that the browser cannot send.
+- **One action sends one paid request.** A started stream is never sent again. The canvas keeps
+  a design that arrived, or shows the error.
+- **A late reply does not replace a newer design.** A design edit stops the running chat request,
+  and the chat says so. It also cancels a running Plan check. A node drag stops neither.
+- **The Plan tab shows each step.** Terraform has a **Validate configuration** button. The title is now
+  "Infrastructure Preview". The "Deployable" badge is gone.
+
 ## [1.10.1] - 2026-12-22
 
 ### Security

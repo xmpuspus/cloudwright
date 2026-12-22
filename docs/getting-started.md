@@ -208,6 +208,9 @@ cloudwright chat --web
 Opens `http://localhost:8765`. Chat to design, then drag components, edit fields, and add
 resources from the catalog drawer. Compliance, Migration, Plan, Review and Export all run in the UI.
 
+If the server sets `CLOUDWRIGHT_API_KEY`, the canvas asks for the key and keeps it in the browser tab.
+The Plan tab shows the status of initialization, validation and preview.
+
 Use a different port:
 
 ```bash

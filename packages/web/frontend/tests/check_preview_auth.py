@@ -12,7 +12,6 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parents[4]
 STATIC = ROOT / "packages/web/cloudwright_web/static"
 ORIGIN = "http://127.0.0.1:19817"
-OTHER = "http://127.0.0.1:19818"
 SPEC = {
     "name": "Plan fixture",
     "version": 1,
@@ -23,9 +22,65 @@ SPEC = {
 }
 DESCRIPTION = "Show a local plan fixture"
 MODIFICATION = "Add a local backup"
-UNSENDABLE = "The browser cannot send this key. Remove any emoji, line break or other unusual character."
+UNSENDABLE = "The browser cannot send this key. Remove any emoji or other unusual character."
 UNSENDABLE_KEYS = ("fixture-\U0001f511", "fixture\x00key")
 STOPPED_BY_EDIT = "The canvas changed, so this request stopped. Send it again if you still need it."
+CLOSED_EARLY = "The connection closed before the design was ready. Send the request again if you still need it."
+# Hands the page a stream that breaks off, or stays open, after the bytes that the fixture server sent.
+CUT_STREAM = """
+const send = window.fetch;
+window.fetch = async (input, init) => {
+    const response = await send(input, init);
+    const cut = window.fixtureCut;
+    if (!cut || !String(input).endsWith("/stream") || !response.ok) return response;
+    if (cut === "unsupported") return new Response(null);
+    const chunk = new Uint8Array(await response.arrayBuffer());
+    let delivered = false;
+    return new Response(new ReadableStream({
+        start(controller) {
+            init.signal.addEventListener("abort", () => controller.error(new DOMException("Aborted", "AbortError")));
+        },
+        pull(controller) {
+            if (!delivered) {
+                delivered = true;
+                controller.enqueue(chunk);
+            } else if (cut === "drop") {
+                controller.error(new TypeError("network error"));
+            } else {
+                return new Promise(() => {});
+            }
+        },
+    }));
+};
+"""
+SAVED_KEY = "fixture-saved-key"
+RECORD_FETCHES = f"""
+sessionStorage.setItem("cloudwright-api-key", "{SAVED_KEY}");
+window.fixtureFetches = [];
+const send = window.fetch;
+window.fetch = (input, init = {{}}) => {{
+    const key = new Headers(init.headers).get("X-API-Key");
+    window.fixtureFetches.push([String(input).split("?")[0], key, init.redirect ?? null]);
+    return send(input, init);
+}};
+"""
+KEYED_PATHS = {
+    "/api/design/stream",
+    "/api/modify/stream",
+    "/api/modify",
+    "/api/cost",
+    "/api/validate",
+    "/api/compliance",
+    "/api/plan",
+    "/api/review",
+    "/api/export",
+    "/api/download",
+    "/api/catalog/services",
+    "/api/modules",
+    "/api/modules/fixture-queue",
+    "/api/canvas/validate",
+    "/api/migration/demo",
+}
 MODULE = {
     "id": "fixture-queue",
     "name": "Fixture queue",
@@ -81,9 +136,13 @@ def serve_static(route, path):
     return route.fulfill(path=file)
 
 
+def events(route, *sent):
+    body = "".join(f"data: {json.dumps(event)}\n\n" for event in sent)
+    return route.fulfill(content_type="text/event-stream", body=body)
+
+
 def stream(route, spec):
-    event = {"stage": "done", "spec": spec, "yaml": "name: Plan fixture"}
-    return route.fulfill(content_type="text/event-stream", body=f"data: {json.dumps(event)}\n\n")
+    return events(route, {"stage": "done", "spec": spec, "yaml": "name: Plan fixture"})
 
 
 def open_panel(browser, key, *, storage_fails=False, protected_design=False, design_fallback=False):
@@ -101,14 +160,10 @@ def open_panel(browser, key, *, storage_fails=False, protected_design=False, des
             };
         """)
     requests = []
-    other_requests = []
-    state = {"redirect": False, "key": key, "design_requests": [], "analysis_requests": []}
+    state = {"key": key, "design_requests": [], "analysis_requests": []}
 
     def reply(route):
         request = route.request
-        if request.url.startswith(OTHER + "/"):
-            other_requests.append(True)
-            return route.abort()
         if not request.url.startswith(ORIGIN + "/"):
             return route.abort()
         path = request.url[len(ORIGIN) :]
@@ -136,8 +191,6 @@ def open_panel(browser, key, *, storage_fails=False, protected_design=False, des
             requests.append((data["target"], data["run_plan"], accepted))
             if not accepted:
                 return route.fulfill(status=401, json={"detail": "Invalid or missing API key"})
-            if state["redirect"]:
-                return route.fulfill(status=302, headers={"Location": OTHER + "/redirect-fixture"})
             stage = {"status": "passed", "message": "Fixture passed"}
             preview = stage if data["run_plan"] else {"status": "skipped", "message": "Fixture skipped"}
             return route.fulfill(json={"initialization": None, "validation": stage, "preview": preview})
@@ -152,25 +205,29 @@ def open_panel(browser, key, *, storage_fails=False, protected_design=False, des
         prompt.fill(DESCRIPTION)
         prompt.press("Enter")
         page.locator("#tab-plan").click()
-    return page, requests, other_requests, state
+    return page, requests, state
 
 
 class Canvas:
     """A page on the fixture server that can hold a response back until the check releases it."""
 
-    def __init__(self, browser):
+    def __init__(self, browser, script=None):
         self.hold = set()
         self.held = {}
         self.sent = []
+        self.keys = []
         self.errors = []
         self.key = None
         self.modified = None
+        self.events = None
         self.stream_fails = False
         self.plan = None
         self.plan_status = 200
         self.page = browser.new_page(viewport={"width": 1280, "height": 900})
         self.page.set_default_timeout(8_000)
         self.page.on("pageerror", lambda error: self.errors.append(str(error)))
+        if script:
+            self.page.add_init_script(script)
         self.page.route("**/*", self.reply)
         self.page.goto(ORIGIN)
 
@@ -184,17 +241,21 @@ class Canvas:
         path = path.partition("?")[0]
         body = route.request.post_data_json
         self.sent.append((path, body))
+        self.keys.append((path, route.request.header_value("x-api-key")))
         if path in self.hold:
             self.hold.remove(path)
             self.held[path] = route
             return None
+        # A stream that is down answers before the key check, so only the plain request can ask for the key.
+        if path == "/api/modify/stream" and self.stream_fails:
+            return route.fulfill(status=503, json={"detail": "Fixture stream unavailable"})
         if self.key and route.request.header_value("x-api-key") != self.key:
             return route.fulfill(status=401, json={"detail": "Invalid or missing API key"})
+        if path.endswith("/stream") and self.events is not None:
+            return events(route, *self.events)
         if path == "/api/design/stream":
             return stream(route, SPEC)
         if path == "/api/modify/stream":
-            if self.stream_fails:
-                return route.fulfill(status=503, json={"detail": "Fixture stream unavailable"})
             return stream(route, self.modified or body["spec"])
         if path == "/api/modify":
             return route.fulfill(json={"spec": self.modified or body["spec"], "yaml": "name: Plan fixture"})
@@ -246,6 +307,27 @@ class Canvas:
     def paths(self, *names):
         return [path for path, _ in self.sent if path in names]
 
+    def paid(self):
+        return self.paths("/api/design/stream", "/api/design", "/api/modify/stream", "/api/modify")
+
+    def reply_text(self):
+        return self.page.get_by_test_id("msg-assistant").last.inner_text()
+
+    def drag(self):
+        self.page.locator("#tab-diagram").click()
+        # A diagram that was hidden measures itself again before a node can take a drag.
+        self.settle()
+        node = self.page.locator('.react-flow__node[data-id="web"]')
+        before = node.bounding_box()
+        self.page.mouse.move(before["x"] + 20, before["y"] + 20)
+        self.page.mouse.down()
+        self.page.mouse.move(before["x"] + 140, before["y"] + 100, steps=8)
+        self.page.mouse.up()
+        self.settle()
+        after = node.bounding_box()
+        assert (round(after["x"] - before["x"]), round(after["y"] - before["y"])) != (0, 0), "the drag moved nothing"
+        return node
+
 
 def renamed(label):
     return {**SPEC, "components": [{**SPEC["components"][0], "label": label}]}
@@ -283,15 +365,7 @@ def check_dragged_node_keeps_the_request(browser):
     canvas.hold.add("/api/modify/stream")
     canvas.say(MODIFICATION)
     late = canvas.wait_for_held("/api/modify/stream")
-    node = canvas.page.locator('.react-flow__node[data-id="web"]')
-    before = node.bounding_box()
-    canvas.page.mouse.move(before["x"] + 20, before["y"] + 20)
-    canvas.page.mouse.down()
-    canvas.page.mouse.move(before["x"] + 140, before["y"] + 100, steps=8)
-    canvas.page.mouse.up()
-    canvas.settle()
-    after = node.bounding_box()
-    assert (round(after["x"] - before["x"]), round(after["y"] - before["y"])) != (0, 0), "the drag moved nothing"
+    canvas.drag()
     assert canvas.page.get_by_text(STOPPED_BY_EDIT, exact=True).count() == 0, "a drag stopped the request"
     stream(late, renamed("Server label"))
     canvas.page.get_by_text("Modified", exact=False).wait_for()
@@ -462,6 +536,217 @@ def check_plan_without_steps(browser):
     assert not canvas.errors, canvas.errors
 
 
+def check_stream_cut_after_design(browser, cut):
+    canvas = Canvas(browser, CUT_STREAM).design()
+    canvas.events = [{"stage": "modified", "spec": renamed("Server label"), "yaml": "name: Plan fixture"}]
+    canvas.page.evaluate("cut => { window.fixtureCut = cut; }", cut)
+    canvas.say(MODIFICATION)
+    canvas.page.get_by_text("Modified", exact=False).wait_for()
+    canvas.settle()
+    assert canvas.paid() == ["/api/design/stream", "/api/modify/stream"], canvas.paid()
+    assert canvas.node("Server label").count() == 1
+
+
+def check_stream_error(browser, path, *, partial_design=False):
+    canvas = Canvas(browser)
+    if path == "modify":
+        canvas.design()
+    canvas.events = [{"stage": "error", "code": "llm_timeout", "message": "Request timed out"}]
+    if partial_design:
+        design = {"stage": "modified", "spec": renamed("Server label"), "yaml": "name: Plan fixture"}
+        canvas.events.insert(0, design)
+    before = canvas.paid()
+    canvas.say(MODIFICATION if path == "modify" else DESCRIPTION)
+    canvas.page.locator(".msg--error").wait_for()
+    canvas.settle()
+    assert canvas.paid() == [*before, f"/api/{path}/stream"], canvas.paid()
+    assert canvas.reply_text() == "Error: Request timed out"
+    if partial_design:
+        assert canvas.node("Server label").count() == 1
+
+
+def check_stream_without_design(browser, path, cut):
+    canvas = Canvas(browser, CUT_STREAM)
+    if path == "modify":
+        canvas.design()
+    canvas.events = [{"stage": "generating", "message": "Working"}]
+    canvas.page.evaluate("cut => { window.fixtureCut = cut; }", cut)
+    before = canvas.paid()
+    canvas.say(MODIFICATION if path == "modify" else DESCRIPTION)
+    canvas.page.locator(".msg--error").wait_for()
+    canvas.settle()
+    assert canvas.paid() == [*before, f"/api/{path}/stream"], canvas.paid()
+    assert canvas.reply_text() == f"Error: {CLOSED_EARLY}", canvas.reply_text()
+
+
+def check_browser_without_streams(browser):
+    canvas = Canvas(browser, CUT_STREAM).design()
+    canvas.page.evaluate("() => { window.fixtureCut = 'unsupported'; }")
+    canvas.say(MODIFICATION)
+    canvas.page.get_by_text("Modified", exact=False).wait_for()
+    assert canvas.paid()[1:] == ["/api/modify/stream", "/api/modify"], canvas.paid()
+
+
+def check_retry_after_plain_401(browser):
+    canvas = Canvas(browser).design()
+    canvas.stream_fails = True
+    canvas.key = "fixture-plain-key"
+    canvas.say(MODIFICATION)
+    field = canvas.page.get_by_label("Server API key")
+    field.wait_for()
+    field.fill(canvas.key)
+    canvas.page.get_by_role("button", name="Retry modification", exact=True).click()
+    canvas.page.get_by_text("Modified", exact=False).wait_for()
+    assert canvas.paid()[1:] == ["/api/modify/stream", "/api/modify", "/api/modify"], canvas.paid()
+
+
+def check_stop(browser):
+    canvas = Canvas(browser).design()
+    canvas.hold.add("/api/modify/stream")
+    canvas.say(MODIFICATION)
+    canvas.wait_for_held("/api/modify/stream")
+    before = len(canvas.sent)
+    canvas.page.get_by_role("button", name="Stop", exact=True).click()
+    canvas.page.get_by_text("Stopped.", exact=True).wait_for()
+    canvas.settle()
+    assert len(canvas.sent) == before, canvas.sent[before:]
+
+
+def check_stop_after_design(browser):
+    canvas = Canvas(browser, CUT_STREAM).design()
+    canvas.events = [{"stage": "modified", "spec": renamed("Server label"), "yaml": "name: Plan fixture"}]
+    canvas.page.evaluate("() => { window.fixtureCut = 'open'; }")
+    canvas.say(MODIFICATION)
+    canvas.node("Server label").wait_for()
+    before = len(canvas.sent)
+    canvas.page.get_by_role("button", name="Stop", exact=True).click()
+    canvas.page.get_by_text("Stopped.", exact=True).wait_for()
+    canvas.settle()
+    assert len(canvas.sent) == before, canvas.sent[before:]
+    assert canvas.page.get_by_text("Modified", exact=False).count() == 0
+
+
+def check_drag_keeps_plan_result(browser):
+    canvas = open_plan(browser, plan_body(VALID, PREVIEWED, INITIALIZED))
+    canvas.page.get_by_role("button", name="Run preview", exact=True).click()
+    canvas.page.get_by_text(PREVIEWED["message"], exact=True).wait_for()
+    canvas.drag()
+    canvas.page.locator("#tab-plan").click()
+    assert canvas.page.locator("#panel-plan dl > div").count() == 3, "a drag cleared the plan result"
+
+
+def check_drag_keeps_running_preview(browser):
+    canvas = open_plan(browser, None)
+    canvas.hold.add("/api/plan")
+    canvas.page.get_by_role("button", name="Run preview", exact=True).click()
+    late = canvas.wait_for_held("/api/plan")
+    canvas.drag()
+    canvas.page.locator("#tab-plan").click()
+    late.fulfill(json=plan_body(VALID, PREVIEWED, INITIALIZED))
+    canvas.page.get_by_text(PREVIEWED["message"], exact=True).wait_for()
+    assert canvas.paths("/api/plan") == ["/api/plan"]
+
+
+def check_late_plan_after_edit(browser):
+    canvas = open_plan(browser, None)
+    canvas.hold.add("/api/plan")
+    canvas.page.get_by_role("button", name="Run preview", exact=True).click()
+    late = canvas.wait_for_held("/api/plan")
+    canvas.page.locator("#tab-diagram").click()
+    canvas.relabel("New local label")
+    late.fulfill(json=plan_body(VALID, PREVIEWED, INITIALIZED))
+    canvas.settle()
+    canvas.page.locator("#tab-plan").click()
+    assert canvas.page.get_by_text(PREVIEWED["message"], exact=True).count() == 0, "a late plan result showed"
+
+
+def check_late_price_keeps_positions(browser):
+    canvas = Canvas(browser).design()
+    canvas.hold.add("/api/cost")
+    canvas.relabel("New local label")
+    late = canvas.wait_for_held("/api/cost")
+    canvas.page.get_by_role("button", name="Close panel", exact=True).click()
+    canvas.hold.add("/api/modify/stream")
+    canvas.say(MODIFICATION)
+    canvas.wait_for_held("/api/modify/stream")
+    node = canvas.drag()
+    dragged = node.bounding_box()
+    late.fulfill(json={"estimate": None})
+    canvas.settle()
+    assert node.bounding_box() == dragged, "a late price moved the dragged node"
+
+
+def check_stored_unsendable_key(browser):
+    canvas = Canvas(browser).design()
+    canvas.page.evaluate("() => sessionStorage.setItem('cloudwright-api-key', 'fixture-\\u{1F511}')")
+    canvas.page.locator("#tab-spec").click()
+    canvas.page.get_by_role("tab", name="YAML Source", exact=True).click()
+    canvas.settle()
+    assert not canvas.errors, canvas.errors
+    assert canvas.paths("/api/download") == ["/api/download"]
+    canvas.say(MODIFICATION)
+    canvas.page.get_by_text("Modified", exact=False).wait_for()
+
+
+def use_every_panel(browser):
+    """Sends each kind of canvas request to a server that needs the saved key."""
+    canvas = Canvas(browser, RECORD_FETCHES)
+    canvas.key = SAVED_KEY
+    canvas.plan = plan_body(VALID, NOT_REQUESTED)
+    page = canvas.design().page
+
+    def click(tab, name, path):
+        if tab:
+            page.locator(f"#tab-{tab}").click()
+        page.get_by_role("button", name=name, exact=True).click()
+        for _ in range(160):
+            if canvas.paths(path):
+                return
+            page.wait_for_timeout(50)
+        raise AssertionError(f"The page never requested {path}")
+
+    canvas.say(MODIFICATION)
+    page.get_by_text("Modified", exact=False).wait_for()
+    canvas.stream_fails = True
+    canvas.say(MODIFICATION)
+    page.get_by_text("Modified", exact=False).nth(1).wait_for()
+    click("validate", "HIPAA", "/api/validate")
+    click("compliance", "Run compliance scan", "/api/compliance")
+    click("plan", "Validate configuration", "/api/plan")
+    click("review", "Run review", "/api/review")
+    page.locator("#tab-export").click()
+    page.locator("#panel-export button").first.click()
+    click(None, "Download Terraform", "/api/download")
+    page.locator("#tab-diagram").click()
+    canvas.relabel("New local label")
+    page.get_by_role("button", name="Close panel", exact=True).click()
+    page.get_by_title("Download the diagram as SVG").click()
+    click(None, "Add Resource", "/api/modules")
+    page.get_by_role("tab", name="modules").click()
+    page.get_by_role("button", name="Fixture queue").click()
+    canvas.node("Job queue").wait_for()
+    page.get_by_role("tab", name="standards").click()
+    click(None, "Check Standards", "/api/canvas/validate")
+    click("migration", "Run PH telco proof project", "/api/migration/demo")
+    canvas.settle()
+    assert {path for path, _ in canvas.keys} == KEYED_PATHS, KEYED_PATHS ^ {path for path, _ in canvas.keys}
+    return canvas
+
+
+def check_every_request_has_the_key(browser):
+    canvas = use_every_panel(browser)
+    missing = [path for path, key in canvas.keys if key != SAVED_KEY]
+    assert not missing, f"no key on {missing}"
+
+
+def check_keyed_requests_refuse_redirects(browser):
+    canvas = use_every_panel(browser)
+    fetches = canvas.page.evaluate("() => window.fixtureFetches")
+    assert len(fetches) == len(canvas.keys), (len(fetches), len(canvas.keys))
+    followed = [url for url, key, redirect in fetches if key and redirect != "error"]
+    assert not followed, f"a redirect can carry the key from {followed}"
+
+
 def load_script(name):
     spec = importlib.util.spec_from_file_location(name, ROOT / f"scripts/{name}.py")
     module = importlib.util.module_from_spec(spec)
@@ -505,7 +790,7 @@ def enter_design_key(page, key, action):
 
 
 def check_protected_design(browser, key, *, fallback):
-    page, requests, _, state = open_panel(browser, key, protected_design=True, design_fallback=fallback)
+    page, requests, state = open_panel(browser, key, protected_design=True, design_fallback=fallback)
     assert page.evaluate("() => sessionStorage.getItem('cloudwright-api-key') === null")
     prompt = page.get_by_label("Describe your architecture")
     prompt.fill(DESCRIPTION)
@@ -548,20 +833,16 @@ def check_protected_design(browser, key, *, fallback):
 
 
 def check_stage_retry(browser, key, action, retry, outcome, run_plan):
-    page, requests, redirect_requests, state = open_panel(browser, key)
+    page, requests, _ = open_panel(browser, key)
     screenshot = os.environ.get("CLOUDWRIGHT_PREVIEW_AUTH_SCREENSHOT") if not run_plan else None
     retry_stage(page, key, action, retry, outcome, screenshot)
     assert requests == [("terraform", run_plan, False), ("terraform", run_plan, True)]
     assert page.evaluate("key => sessionStorage.getItem('cloudwright-api-key') === key", key)
     assert page.evaluate("() => localStorage.getItem('cloudwright-api-key') === null")
-    state["redirect"] = True
-    page.get_by_role("button", name=action, exact=True).click()
-    page.get_by_role("alert").wait_for()
-    assert len(requests) == 3 and requests[-1] == ("terraform", run_plan, True) and not redirect_requests
 
 
 def check_target_change(browser, key):
-    page, requests, _, _ = open_panel(browser, key)
+    page, requests, _ = open_panel(browser, key)
     page.get_by_role("button", name="Validate configuration", exact=True).click()
     page.get_by_role("button", name="Retry validation", exact=True).wait_for()
     page.get_by_role("button", name="Pulumi (Python)", exact=True).click()
@@ -571,7 +852,7 @@ def check_target_change(browser, key):
 
 
 def check_blocked_storage(browser, key):
-    page, requests, _, _ = open_panel(browser, key, storage_fails=True)
+    page, requests, _ = open_panel(browser, key, storage_fails=True)
     retry_stage(page, key, "Validate configuration", "Retry validation", "Preview skipped")
     page.get_by_role("button", name="Run preview", exact=True).click()
     page.get_by_text("Preview passed", exact=True).wait_for()
@@ -579,7 +860,7 @@ def check_blocked_storage(browser, key):
 
 
 def check_open_server(browser):
-    page, requests, _, _ = open_panel(browser, None)
+    page, requests, _ = open_panel(browser, None)
     page.get_by_role("button", name="Validate configuration", exact=True).click()
     page.get_by_text("Preview skipped", exact=True).wait_for()
     page.get_by_role("button", name="Run preview", exact=True).click()
@@ -615,8 +896,27 @@ def cases(browser, key):
         check_unsendable_design_key,
         check_unsendable_plan_key,
         check_unsendable_migration_key,
+        check_browser_without_streams,
+        check_retry_after_plain_401,
+        check_stop,
+        check_stop_after_design,
+        check_drag_keeps_plan_result,
+        check_drag_keeps_running_preview,
+        check_late_plan_after_edit,
+        check_late_price_keeps_positions,
+        check_stored_unsendable_key,
+        check_every_request_has_the_key,
+        check_keyed_requests_refuse_redirects,
     ):
         yield check.__name__.removeprefix("check_").replace("_", " "), partial(check, browser)
+
+    for cut, name in (("", "ends"), ("drop", "drops")):
+        yield f"stream {name} after a change", partial(check_stream_cut_after_design, browser, cut)
+        for path in ("design", "modify"):
+            yield f"stream {name} without a {path}", partial(check_stream_without_design, browser, path, cut)
+    for path in ("design", "modify"):
+        yield f"stream error: {path}", partial(check_stream_error, browser, path)
+    yield "stream error after a change", partial(check_stream_error, browser, "modify", partial_design=True)
 
     for name, validation, preview in (
         ("preview blocked for credentials", VALID, NEEDS_CREDENTIALS),

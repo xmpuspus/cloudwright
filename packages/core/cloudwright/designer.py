@@ -42,7 +42,7 @@ from cloudwright.prompts import (
 )
 from cloudwright.providers import PROVIDERS, get_equivalent
 from cloudwright.quantities import INSTANCE_COUNTS
-from cloudwright.spec import Alternative, ArchSpec, Component, Constraints
+from cloudwright.spec import Alternative, ArchSpec, Component, Connection, Constraints
 
 log = get_logger(__name__)
 
@@ -65,9 +65,9 @@ _SENTENCE_START = r"(?:^|[.!?](?=\s))\s*"
 _COMPARISON_REQUEST = re.compile(
     _SENTENCE_START + r"(?:then\s+)?(?:please\s+)?"
     r"(?:(?:help (?:me|us)|(?:can|could|should|would) (?:you|we)|how (?:can|could|do|should) (?:i|we|you)|"
-    r"(?:i|we) (?:want|need|would like)(?: you)?(?: to)?|(?:give|show) (?:me|us))\s+)?"
+    r"(?:i|we)(?:'d like| (?:want|need|would like))(?: you)?(?: to)?|(?:give|show) (?:me|us))\s+)?"
     r"(?:please\s+)?"
-    r"(?:compar(?:e|ing)|(?:(?:do|run|make|get|create|prepare)\s+)?(?:an?\s+)?"
+    r"(?:compar(?:e|ing)|(?:(?:do|run|make|get|create|prepare|generate)\s+)?(?:an?\s+)?"
     rf"(?:cost|{_COMPARISON_CLOUD}\s+(?:and|vs\.?|versus)\s+{_COMPARISON_CLOUD}) comparison|"
     r"(?:(?:calculate|estimate|what is|what would(?: be)?|what's) the )?(?:tco|total cost of ownership))\b"
 )
@@ -82,7 +82,7 @@ _INFRASTRUCTURE_OBJECT = (
 )
 _EXPLICIT_MIGRATION_PREFIX = (
     r"^\s*(?:(?:please|help (?:me|us)|(?:can|could|should|would) (?:you|i|we)|"
-    r"how (?:can|could|do|should) (?:i|we|you)|(?:i|we) (?:want|need|would like) to)\s+)?"
+    r"how (?:can|could|do|should) (?:i|we|you)|(?:i|we)(?:'d like| (?:want|need|would like)) to|plan to)\s+)?"
 )
 _MIGRATION_REQUEST = re.compile(
     _EXPLICIT_MIGRATION_PREFIX + r"(?:migrat(?:e|ing)|re-architect(?:ing)?|moderniz(?:e|ing))\b"
@@ -612,13 +612,14 @@ def _is_simple_modification(instruction: str) -> bool:
 
 
 _AWS_REGION = re.compile(r"[a-z]{2}(?:-[a-z]+)+-[0-9]")
-# Services that only one cloud has. A request with one of them does not get the template of another cloud.
+# Services and regions that only one cloud has. A request with one of them does not get the template of another cloud.
 _OWN_SERVICES = {
     "aws": re.compile(r"\b(?:eks|ecs|ec2|fargate|dynamodb|cloudfront|redshift|eventbridge)\b"),
     "gcp": re.compile(
-        r"\b(?:gke|google kubernetes engine|cloud run|cloud sql|cloud functions|bigquery|firestore|gcs)\b"
+        r"\b(?:gke|google kubernetes engine|cloud run|cloud sql|cloud functions|bigquery|firestore|gcs"
+        r"|(?:us|europe|asia|australia|northamerica|southamerica)-[a-z]+[0-9])\b"
     ),
-    "azure": re.compile(r"\b(?:aks|cosmos ?db)\b"),
+    "azure": re.compile(r"\b(?:aks|cosmos ?db|(?:east|west)us[0-9]?|(?:north|west)europe)\b"),
 }
 
 
@@ -680,7 +681,28 @@ def _keep_request(spec: ArchSpec, repaired: ArchSpec) -> ArchSpec | None:
         config |= {key: value for key, value in original.config.items() if key in fixed}
         kept[original.id] = component.model_copy(update={"config": config})
     components = [kept.get(component.id, component) for component in repaired.components]
-    return repaired.model_copy(update={"provider": spec.provider, "region": spec.region, "components": components})
+    volumes = {(edge.source, edge.target): edge.estimated_monthly_gb for edge in spec.connections}
+    connections = [
+        edge.model_copy(update={"estimated_monthly_gb": volumes.get((edge.source, edge.target))})
+        if edge.estimated_monthly_gb is None
+        else edge
+        for edge in repaired.connections
+    ]
+    # A lost connection or volume would make the design look cheaper than it is.
+    if len(connections) < len(spec.connections) or _known_transfer(connections) < _known_transfer(spec.connections):
+        return None
+    return repaired.model_copy(
+        update={
+            "provider": spec.provider,
+            "region": spec.region,
+            "components": components,
+            "connections": connections,
+        }
+    )
+
+
+def _known_transfer(connections: list[Connection]) -> float:
+    return sum(edge.estimated_monthly_gb or 0 for edge in connections)
 
 
 def _adds_blocker(before: CritiqueReport, after: CritiqueReport) -> bool:

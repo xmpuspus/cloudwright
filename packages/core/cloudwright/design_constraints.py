@@ -81,9 +81,11 @@ def design_options(
 
 
 def saved_design_options(spec: ArchSpec) -> DesignOptions:
-    """Read the provider, the rate and the workload that the last assessment used."""
+    """Read the provider, the rate and the workload that the last assessment used. An older design has only its quote."""
     saved = spec.metadata.get("design_pricing")
-    saved = saved if isinstance(saved, dict) else {}
+    quote = spec.cost_estimate
+    if not isinstance(saved, dict):
+        saved = {"pricing_tier": quote.pricing_tier, "workload_profile": quote.workload_profile} if quote else {}
     provider, tier, profile = saved.get("provider"), saved.get("pricing_tier"), saved.get("workload_profile")
     return design_options(
         spec,
@@ -222,8 +224,8 @@ def _region(spec: ArchSpec, constraints: Constraints, provider: str | None) -> R
         cloud = cloud.lower()
         if not isinstance(region, str) or not region.strip():
             return RequirementResult(name=name, status="unknown", reason="A required region was not declared.")
-        if residency is not None and cloud == "gcp" and region in {"EU", "US"}:
-            continue
+        if cloud == "gcp" and region in {"EU", "US"}:
+            continue  # A Cloud Storage bucket can be in a group of regions.
         if cloud in REGION_MAP and region not in REGION_MAP[cloud]:
             if any(region in known for known in REGION_MAP.values()):
                 return RequirementResult(

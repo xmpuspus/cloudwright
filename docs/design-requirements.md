@@ -15,7 +15,7 @@ Explicit comparison, migration, and infrastructure import descriptions use their
 
 If the description does not mention a provider, a bundled template that matches comes first. Cloudwright skips a template if the region in the request, or a well-known service such as GKE or AKS, belongs to another cloud. In other cases, the model chooses the cloud from the services and the region. If they do not show a cloud, it uses AWS. The region result then does not check the provider.
 
-A bundled template has its own instance counts and sizes. If your request names another number, change it with `cloudwright modify` or in the file.
+A bundled template has its own region, instance counts and sizes. Set the region with `--region`. If your request names another number, change it with `cloudwright modify` or in the file.
 
 | Requirement | How to read it |
 |---|---|
@@ -40,6 +40,7 @@ Cloudwright keeps the design from before in these cases:
 
 - The repair adds a high or critical problem, or raises one to critical.
 - The repair removes a component or replaces its service.
+- The repair has fewer connections, or a lower known transfer volume.
 - The repair gives a component a size that the catalog cannot price.
 - A requirement result gets worse. `met` is best, then `unknown`, then `violated`.
 

@@ -269,9 +269,12 @@ def test_design_route_checks_the_requested_availability(client, monkeypatch):
     assert next(item for item in results if item["name"] == "availability")["limit"] == pytest.approx(0.9999)
 
 
-def test_cost_route_assesses_with_the_saved_rate_unless_the_request_sets_one(client):
+@pytest.mark.parametrize("only_a_quote", [False, True])
+def test_cost_route_assesses_with_the_saved_rate_unless_the_request_sets_one(client, only_a_quote):
     options = DesignOptions(pricing_tier="reserved_3yr", workload_profile="large")
     saved = assess_design(_spec(), options)
+    if only_a_quote:
+        saved.metadata.pop("design_pricing")
     result = _cost_request(client, saved, assess_requirements=True)
     assert result["estimate"]["monthly_total"] == saved.cost_estimate.monthly_total
     chosen = _cost_request(client, saved, assess_requirements=True, pricing_tier="on_demand", workload_profile="small")[

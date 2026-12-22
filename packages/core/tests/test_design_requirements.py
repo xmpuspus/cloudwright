@@ -102,6 +102,9 @@ def test_aws_template_cannot_be_moved_to_a_google_region():
         (f"Please compare this {TEMPLATE_DESCRIPTION} to a second design", COMPARISON_SYSTEM),
         (f"Can you do a cost comparison of this {TEMPLATE_DESCRIPTION}?", COMPARISON_SYSTEM),
         (f"I want you to compare the {TEMPLATE_DESCRIPTION} against GCP", COMPARISON_SYSTEM),
+        (f"I'd like to compare this {TEMPLATE_DESCRIPTION} with GCP", COMPARISON_SYSTEM),
+        (f"Generate a cost comparison for a {TEMPLATE_DESCRIPTION}", COMPARISON_SYSTEM),
+        ("Plan to migrate from AWS to GCP", MIGRATION_SYSTEM),
         (f"Please give me an AWS versus GCP comparison for an {TEMPLATE_DESCRIPTION}", COMPARISON_SYSTEM),
         (f"Can you please compare this {TEMPLATE_DESCRIPTION} with GCP?", COMPARISON_SYSTEM),
         ("How can we compare RDS and Aurora?", COMPARISON_SYSTEM),
@@ -548,6 +551,26 @@ def test_a_repair_cannot_replace_a_component(one_finding, change):
     assert _repair(original, candidate).name == "Before"
 
 
+@pytest.mark.parametrize(
+    ("connections", "name"),
+    [
+        ([], "Before"),
+        ([{"source": "web", "target": "db", "estimated_monthly_gb": 1}], "Before"),
+        ([{"source": "web", "target": "db", "protocol": "TLS"}], "After"),
+        ([{"source": "web", "target": "lb", "estimated_monthly_gb": 1000}, {"source": "lb", "target": "db"}], "After"),
+    ],
+)
+def test_a_repair_cannot_lose_a_connection_or_its_volume(one_finding, connections, name):
+    original = _small_design()
+    original.connections = [Connection(source="web", target="db", estimated_monthly_gb=1000)]
+    candidate = original.model_copy(deep=True)
+    candidate.components.append(Component(id="lb", service="alb", provider="aws", label="LB"))
+    candidate.connections = [Connection(**connection) for connection in connections]
+    result = _repair(original, candidate)
+    assert result.name == name
+    assert sum(connection.estimated_monthly_gb or 0 for connection in result.connections) == 1000
+
+
 def test_a_repair_cannot_list_a_component_twice(one_finding):
     original = _small_design()
     candidate = original.model_copy(deep=True)
@@ -673,7 +696,15 @@ def test_common_words_do_not_leave_out_the_aws_template(words):
     assert llm.calls == [] and spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
 
 
-@pytest.mark.parametrize("service", ["on GKE", "on AKS"])
+@pytest.mark.parametrize("location", [None, "US"])
+def test_a_provider_requirement_accepts_a_group_of_google_regions(location):
+    bucket = Component(id="store", service="cloud_storage", provider="gcp", label="Store")
+    bucket.config = {"location": location} if location else {}
+    spec = ArchSpec(name="Files", provider="gcp", region="us-central1", components=[bucket])
+    assert _requirements(assess_design(spec, DesignOptions(provider="gcp")))["region"]["status"] == "met"
+
+
+@pytest.mark.parametrize("service", ["on GKE", "on AKS", "in europe-west1", "in westeurope"])
 def test_a_service_of_another_cloud_leaves_out_the_aws_template(service):
     request = "Build a Kubernetes deployment {} with k8s, containers, Docker, Helm and pods"
     google = ArchSpec(name="Cluster", provider="gcp", region="us-central1")
@@ -726,7 +757,9 @@ def test_an_explicit_modify_request_can_remove_a_component():
 def test_equal_finding_count_repair_cannot_drop_known_pricing(monkeypatch):
     original = ArchSpec.from_file(FIXTURES / "base.yaml")
     components = [
-        node.model_copy(update={"service": "unpriced_example"}) if node.id == "web" else node
+        node.model_copy(update={"config": {**node.config, "instance_type": "m9.unpriced"}})
+        if node.id == "web"
+        else node
         for node in original.components
     ]
     repaired = original.model_copy(update={"name": "unpriced", "components": components})

@@ -1,5 +1,6 @@
 import React, { useState, useCallback, useRef, useMemo, useEffect } from "react";
 import Icon from "./Icon";
+import { fetchWithApiKey } from "../lib/sessionApiKey";
 
 interface Component {
   id: string;
@@ -130,7 +131,7 @@ export default function SpecPanel({ spec, yaml, apiBase }: SpecPanelProps) {
     if (tab !== "yaml") return;
     let cancelled = false;
     setYamlLoading(true);
-    fetch(`${apiBase}/download`, {
+    fetchWithApiKey(`${apiBase}/download`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ spec, format: "yaml" }),

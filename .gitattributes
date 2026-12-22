@@ -1,0 +1,2 @@
+# npm run build in packages/web/frontend makes these files. CI compares them with a new build.
+packages/web/cloudwright_web/static/assets/* -diff linguist-generated

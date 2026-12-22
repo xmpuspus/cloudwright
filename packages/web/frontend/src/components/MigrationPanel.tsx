@@ -1,5 +1,8 @@
 import React, { useCallback, useMemo, useState } from "react";
 import { parseApiError } from "../lib/apiError";
+import {
+  apiKeyRequest, isSameOriginApi, savedApiKey, saveApiKey, UNSENDABLE_KEY_MESSAGE,
+} from "../lib/sessionApiKey";
 import Icon from "./Icon";
 
 type Scalar = boolean | number | string | null;
@@ -87,16 +90,6 @@ interface MigrationPanelProps {
   apiBase: string;
 }
 
-const API_KEY_STORAGE = "cloudwright-api-key";
-
-function savedApiKey() {
-  try {
-    return sessionStorage.getItem(API_KEY_STORAGE) ?? "";
-  } catch {
-    return "";
-  }
-}
-
 function money(value: number, currency: string) {
   return new Intl.NumberFormat("en-US", {
     style: "currency",
@@ -115,15 +108,14 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
   const [result, setResult] = useState<MigrationDemoResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [apiKey, setApiKey] = useState(savedApiKey);
-  const [apiKeyDraft, setApiKeyDraft] = useState(apiKey);
+  const [apiKeyDraft, setApiKeyDraft] = useState("");
   const [needsApiKey, setNeedsApiKey] = useState(false);
 
   const [scenario, setScenario] = useState<Scenario>("complete");
   const activeRequest = React.useRef<AbortController | null>(null);
   React.useEffect(() => () => activeRequest.current?.abort(), []);
 
-  const runDemo = useCallback(async (key = apiKey) => {
+  const runDemo = useCallback(async (key = savedApiKey()) => {
     activeRequest.current?.abort();
     const request = new AbortController();
     activeRequest.current = request;
@@ -133,13 +125,14 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
     setError(null);
     try {
       const query = scenario === "complete" ? "" : "?scenario=missing-evidence";
-      const response = await fetch(`${apiBase}/migration/demo${query}`, {
+      const endpoint = `${apiBase}/migration/demo${query}`;
+      const response = await fetch(endpoint, {
         signal: request.signal,
-        headers: key ? { "X-API-Key": key } : undefined,
+        ...apiKeyRequest(endpoint, key),
       });
       if (request.signal.aborted) return;
       if (response.status === 401) {
-        setNeedsApiKey(true);
+        setNeedsApiKey(isSameOriginApi(endpoint));
         throw new Error("This server requires its API key.");
       }
       if (!response.ok) throw new Error(await parseApiError(response));
@@ -152,18 +145,17 @@ export default function MigrationPanel({ apiBase }: MigrationPanelProps) {
     } finally {
       if (!request.signal.aborted) setLoading(false);
     }
-  }, [apiBase, apiKey, scenario]);
+  }, [apiBase, scenario]);
 
   const submitApiKey = useCallback((event: React.FormEvent) => {
     event.preventDefault();
     const key = apiKeyDraft.trim();
     if (!key) return;
-    try {
-      sessionStorage.setItem(API_KEY_STORAGE, key);
-    } catch {
-      // The key still works for this page when browser storage is unavailable.
+    if (!saveApiKey(key)) {
+      setError(UNSENDABLE_KEY_MESSAGE);
+      return;
     }
-    setApiKey(key);
+    setApiKeyDraft("");
     setNeedsApiKey(false);
     void runDemo(key);
   }, [apiKeyDraft, runDemo]);

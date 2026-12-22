@@ -160,7 +160,7 @@ cloudwright plan spec.yaml --no-plan
 cloudwright plan spec.yaml
 ```
 
-Terraform initialization can download providers and modules, even with `--no-plan`. The CLI displays `DEPLOYABLE` or `NOT DEPLOYABLE`. Validation alone can produce the first label. A plan or Pulumi preview can need cloud credentials and shows proposed changes when it succeeds. Applying those changes is a separate step.
+Terraform initialization can download providers and modules, even with `--no-plan`. The CLI reports initialization, validation, and preview separately. With `--no-plan`, it reports that preview was skipped. A plan or Pulumi preview can need cloud credentials and shows proposed changes when it succeeds. Applying those changes is a separate step.
 
 ---
 

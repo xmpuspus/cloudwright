@@ -4,7 +4,7 @@
 
 [![PyPI](https://img.shields.io/pypi/v/cloudwright-ai.svg)](https://pypi.org/project/cloudwright-ai/) [![CI](https://github.com/xmpuspus/cloudwright/actions/workflows/ci.yml/badge.svg)](https://github.com/xmpuspus/cloudwright/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Python 3.12+](https://img.shields.io/pypi/pyversions/cloudwright-ai)](https://pypi.org/project/cloudwright-ai/) [![xmpuspus/cloudwright MCP server](https://glama.ai/mcp/servers/xmpuspus/cloudwright/badges/score.svg)](https://glama.ai/mcp/servers/xmpuspus/cloudwright)
 
-<p align="center"><img src="examples/cloudwright-hero.gif" alt="A terminal runs cloudwright init, cost, compliance and plan. The compliance table maps every finding to a HIPAA and SOC 2 control ID. The plan step ends on a DEPLOYABLE verdict from terraform validate." width="820"></p>
+<p align="center"><img src="examples/cloudwright-hero.gif" alt="An earlier Cloudwright demo shows architecture setup, cost estimates, HIPAA and SOC 2 control IDs, and Terraform validation." width="820"></p>
 
 ```bash
 pip install 'cloudwright-ai[cli]'
@@ -75,7 +75,7 @@ domain-pack format, limits, and recording commands.
 
 ## Every finding carries the control ID it violates
 
-<p align="center"><img src="examples/cloudwright-controls-web-demo.gif" alt="The web canvas Compliance tab shows a per-framework table for HIPAA, SOC 2 and FedRAMP. Each row carries satisfied and violated control IDs. The Plan tab then returns a DEPLOYABLE verdict." width="820"></p>
+<p align="center"><img src="examples/cloudwright-controls-web-demo.gif" alt="The web canvas Compliance tab shows per-framework check and control IDs for HIPAA, SOC 2 and FedRAMP." width="820"></p>
 
 Other tools scan infrastructure after you deploy it. Cloudwright maps each finding to its control before any
 resource exists. The fix then costs a spec edit instead of a change ticket. HIPAA `164.312(a)(2)(iv)`, SOC 2 `CC6.1`
@@ -84,7 +84,7 @@ when it sits on your PATH.
 
 - `--oscal` writes an OSCAL 1.1.2 component-definition with deterministic UUIDs.
 - `--traceability` prints the chain from component to resource to control to status.
-- `cloudwright plan` checks the exported configuration against provider schemas. The displayed `DEPLOYABLE` verdict can mean validation alone passed. A full plan can require cloud credentials and shows proposed changes. Only a separate apply deploys resources.
+- `cloudwright plan` reports infrastructure validation and preview separately. A completed preview shows proposed changes and can need cloud credentials. Deployment requires a separate apply.
 
 ## The review needs no API key and no network
 

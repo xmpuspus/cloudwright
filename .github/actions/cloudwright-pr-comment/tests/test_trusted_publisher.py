@@ -105,6 +105,7 @@ def test_validated_archive_is_rendered_locally_and_never_repeats_candidate_free_
     assert "`SOC 2:access_controls`, high, existing" in comment and "Introduced blockers: 0" in comment
     assert "PRIVATE" not in comment and "<img" not in comment
     assert f"/actions/runs/{RUN}/attempts/1)" in comment
+    assert f"/actions/runs/{RUN}/attempts/2)" in publisher.render({**checked, "source_run_attempt": 2}, REPO, RUN, PAIR)
     with pytest.raises(publisher.PublishError, match="identities"):
         publisher.render(checked, REPO, RUN, tuple(reversed(PAIR)))
 
@@ -143,6 +144,33 @@ def test_two_partial_prices_that_leave_out_the_same_transfers_show_a_change():
     assert "USD 500.00 → USD 600.00 (change USD +100.00)" in body
 
 
+PARTS = "### Monthly price of the parts with a known price"
+
+
+@pytest.mark.parametrize(
+    ("base", "head", "heading", "line"),
+    [
+        ({**COMPLETE, "monthly_total": 250}, 310, PARTS, "USD 250.00 → USD 310.00 (change unknown)"),
+        (None, 310, PARTS, "unknown → USD 310.00 (change unknown)"),
+        ({**COMPLETE, "status": "failed"}, 310, PARTS, "unknown → USD 310.00 (change unknown)"),
+        ({**COMPLETE, "monthly_total": 250}, None, "### Monthly price", "USD 250.00 → unknown (change unknown)"),
+    ],
+)
+def test_each_side_shows_the_price_that_it_has(base, head, heading, line):
+    assert f"{heading}\n\n{line}\n" in render_cost(base=base, head={**PARTIAL, "priced_subtotal": head})
+
+
+def test_a_price_change_uses_the_rounded_amounts():
+    base, head = ({**COMPLETE, "monthly_total": value} for value in (0.004, 0.016))
+    assert "USD 0.00 → USD 0.02 (change USD +0.02)" in render_cost(base=base, head=head)
+
+
+def test_a_count_that_is_not_in_the_report_shows_as_unknown():
+    body = render_cost(head={"status": "partial", "priced_subtotal": 600})
+    assert "- Head components with a price: unknown of unknown.\n" in body
+    assert "- Head connections without a transfer price: unknown." in body
+
+
 @pytest.mark.parametrize(
     "base", [None, {}, {"status": None, "monthly_total": None, "unpriced_count": 0, "omitted_transfers": 0}]
 )
@@ -168,6 +196,7 @@ def test_a_side_without_a_price_never_shows_an_amount(status):
         {"monthly_total": True},
         {"monthly_total": -1},
         {"monthly_total": 10**13},
+        {"monthly_total": 10**400},
         {"priced_subtotal": float("inf")},
         {"priced_rows": -1},
         {"unpriced_count": True},
@@ -182,6 +211,16 @@ def test_a_price_with_an_unexpected_value_is_refused(changes):
 
 
 PRICE_LINE = re.compile(r"\n(unknown|USD [\d,.]+) → (unknown|USD [\d,.]+) \(change (unknown|USD [+-][\d,.]+)\)\n")
+
+
+def expected_amount(side):
+    counts = ("priced_rows", "reported_rows", "unpriced_count", "omitted_transfers")
+    amount = side["priced_subtotal"]
+    if side["status"] in ("estimated", "saved") and all(side[key] == COMPLETE[key] for key in counts):
+        amount = side["monthly_total"] if side["monthly_total"] is not None else amount
+    if side["status"] in (None, "missing", "failed") or amount is None:
+        return "unknown"
+    return f"USD {abs(amount):,.2f}"
 
 
 def test_each_price_change_equals_the_two_amounts_that_cover_the_same_parts():
@@ -210,8 +249,7 @@ def test_each_price_change_equals_the_two_amounts_that_cover_the_same_parts():
         base, head = side(start), side(start)
         ((before, after, change),) = PRICE_LINE.findall(render_cost(base=base, head=head))
         for report, text in ((base, before), (head, after)):
-            if report["status"] in (None, "missing", "failed"):
-                assert text == "unknown", report
+            assert text == expected_amount(report), report
         if change != "unknown":
             old, new, difference = (Decimal(text[4:].replace(",", "")) for text in (before, after, change))
             assert new - old == difference, (base, head)

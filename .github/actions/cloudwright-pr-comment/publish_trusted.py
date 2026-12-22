@@ -216,13 +216,15 @@ def count(value):
     return value
 
 
-class Price(NamedTuple):
-    """The amounts that one side of the comparison can show. A side without a usable price has none."""
+WHOLE_DESIGN = (0, None)
 
-    total: float | None = None
-    subtotal: float | None = None
-    # The transfers that a subtotal leaves out. It is set only if every component has a price.
-    left_out: tuple[int, str] | None = None
+
+class Price(NamedTuple):
+    """The amount that one side of the comparison can show. A side without a usable price has none."""
+
+    amount: float | None = None
+    # The transfers that the amount leaves out. None means that a component can be missing too.
+    left_out: tuple[int, str | None] | None = None
     notes: tuple[str, ...] = ()
 
 
@@ -230,7 +232,7 @@ def amount(value):
     if value is None:
         return None
     require(
-        type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 10**12, "Unexpected published price."
+        type(value) in (int, float) and 0 <= value <= 10**12 and math.isfinite(value), "Unexpected published price."
     )
     # Adding zero turns -0.0 into 0.0.
     return round(value, 2) + 0.0
@@ -257,13 +259,10 @@ def read_price(label, side):
         notes.append(f"- {label} connections without a transfer price: {shown(omitted)}.")
     if confidence is not None:
         notes.append(f"- {label} price confidence: `{confidence}`.")
-    total = amount(side.get("monthly_total"))
-    return Price(
-        total=total if every_component and omitted == 0 and status != "partial" else None,
-        subtotal=amount(side.get("priced_subtotal")),
-        left_out=(omitted, scope) if every_component and omitted and scope else None,
-        notes=tuple(notes),
-    )
+    total, subtotal = amount(side.get("monthly_total")), amount(side.get("priced_subtotal"))
+    if every_component and omitted == 0 and status != "partial" and total is not None:
+        return Price(total, WHOLE_DESIGN, tuple(notes))
+    return Price(subtotal, (omitted, scope) if every_component and omitted and scope else None, tuple(notes))
 
 
 def shown(value):
@@ -274,21 +273,21 @@ def compare_prices(cost):
     """Return the lines for the price of both designs.
 
     The report comes from the pull request, so its own price change is never shown. A change is the difference of the
-    two amounts in the comment, and only if both amounts cover the same parts.
+    two amounts in the comment, and only if both amounts cover the same parts. A report without a price change turns
+    it off, for example because two saved prices use different settings.
     """
     base, head = read_price("Base", cost.get("base")), read_price("Head", cost.get("head"))
-    partial = any(side.total is None and side.subtotal is not None for side in (base, head))
-    before, after = (base.subtotal, head.subtotal) if partial else (base.total, head.total)
-    same_parts = not partial or (base.left_out is not None and base.left_out == head.left_out)
+    partial = any(side.amount is not None and side.left_out != WHOLE_DESIGN for side in (base, head))
     change = None
-    if None not in (before, after, cost.get("delta_monthly")) and same_parts:
-        change = round(after - before, 2) + 0.0
+    if None not in (base.amount, head.amount, base.left_out, cost.get("delta_monthly")):
+        if base.left_out == head.left_out:
+            change = round(head.amount - base.amount, 2) + 0.0
     currency = cost.get("currency")
     return (
         "",
         "### Monthly price of the parts with a known price" if partial else "### Monthly price",
         "",
-        f"{price(before, currency)} → {price(after, currency)} (change {price(change, currency, '+')})",
+        f"{price(base.amount, currency)} → {price(head.amount, currency)} (change {price(change, currency, '+')})",
         *(("", *base.notes, *head.notes) if base.notes or head.notes else ()),
     )
 

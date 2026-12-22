@@ -12,6 +12,7 @@ import sys
 import time
 import tomllib
 from email.parser import BytesParser
+from http.client import IncompleteRead
 from pathlib import Path
 from tarfile import TarError, TarFile
 from tempfile import TemporaryDirectory
@@ -96,7 +97,8 @@ def inspect_archive(name: str, version: str, path: Path, frontend: dict[str, byt
 def inspect_sdist(name: str, version: str, path: Path, frontend: dict[str, bytes]) -> None:
     root = path.name.removesuffix(".tar.gz") + "/"
     with TarFile.open(path, "r:gz") as archive:
-        files = [entry for entry in archive.getmembers() if entry.isfile()]
+        members = archive.getmembers()
+        files = [entry for entry in members if entry.isfile()]
         entries = {entry.name: entry for entry in files}
         expected = {"PKG-INFO", "pyproject.toml", *PACKAGES[name]}
         if len(entries) != len(files) or not all(root + entry in entries for entry in expected):
@@ -123,7 +125,7 @@ def inspect_sdist(name: str, version: str, path: Path, frontend: dict[str, bytes
             raise ValueError(f"{path.name} package metadata does not match {name} {version}")
         if name == "cloudwright-ai-web":
             generated = (root + "frontend/node_modules/", root + "frontend/dist/")
-            if any(entry.startswith(generated) for entry in entries):
+            if any(member.name.startswith(generated) for member in members):
                 raise ValueError(f"{path.name} includes frontend build dependencies or duplicate output")
             prefix = root + STATIC
             packaged = {entry.removeprefix(prefix): read(entry) for entry in entries if entry.startswith(prefix)}
@@ -152,12 +154,14 @@ def record_candidate(
 ) -> None:
     paths = wheel_paths(candidate, version)
     sdists = sdist_paths(candidate, version, required=require_sdists)
+    manifest = candidate_manifest(paths, version, revision, sdists=sdists)
     assets = directory_bytes(frontend)
     for name, path in paths.items():
         inspect_archive(name, version, path, assets)
     for name, path in sdists.items():
         inspect_sdist(name, version, path, assets)
-    manifest = candidate_manifest(paths, version, revision, sdists=sdists)
+    if candidate_manifest(paths, version, revision, sdists=sdists) != manifest:
+        raise ValueError("Candidate distributions changed during archive inspection")
     (candidate / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(f"Candidate distribution SHA-256 digests at `{revision}`\n")
     for wheel in manifest["wheels"].values():
@@ -196,7 +200,7 @@ def fetch_record(url: str, *, wait_for_version: bool, filenames: frozenset[str] 
                     return None
             elif exc.code not in {429, 500, 502, 503, 504} or delay == delays[-1]:
                 raise
-        except (URLError, TimeoutError):
+        except (URLError, TimeoutError, IncompleteRead):
             if delay == delays[-1]:
                 raise
     raise RuntimeError(f"Could not read {url}")
@@ -211,7 +215,7 @@ def verify_pypi_record(name: str, path: Path, version: str, record: dict, digest
         (record["info"]["name"], record["info"]["version"]) != (name, version)
         or len(records) != 1
         or records[0]["packagetype"] != packagetype
-        or records[0]["yanked"]
+        or records[0]["yanked"] is not False
         or records[0]["digests"]["sha256"] != digest
     ):
         raise ValueError(f"PyPI record for {name} {version} does not match the tested {kind}")
@@ -271,7 +275,7 @@ def reconcile_pypi(
 def reconcile_registry(version: str, metadata: Path, check_existing: Path | None) -> None:
     expected = json.loads(metadata.read_text(encoding="utf-8"))
     packages = expected["packages"]
-    if len(packages) != 1:
+    if not isinstance(packages, list) or len(packages) != 1:
         raise ValueError("server.json must describe one Cloudwright MCP package")
     package = packages[0]
     if (
@@ -360,5 +364,5 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except (KeyError, OSError, TarError, ValueError) as error:
+    except (IncompleteRead, KeyError, OSError, TarError, ValueError) as error:
         sys.exit(f"Release verification failed: {error}")

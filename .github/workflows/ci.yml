@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
   workflow_call:
+    outputs:
+      release-artifact:
+        description: Verified distributions for a tag run
+        value: ${{ jobs.build.outputs.release-artifact }}
 
 jobs:
   lint:
@@ -98,6 +102,8 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
+    outputs:
+      release-artifact: ${{ steps.distributions.outputs.artifact-name }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -114,8 +120,10 @@ jobs:
         run: |
           npm ci --prefix packages/web/frontend --no-audit --no-fund
           npm run build --prefix packages/web/frontend
+          git diff --exit-code HEAD -- packages/web/cloudwright_web/static
           diff -qr packages/web/frontend/dist packages/web/cloudwright_web/static
       - name: Build and inspect the Cloudwright distributions
+        id: distributions
         run: |
           python -m pip install build==1.6.1 hatchling==1.33.0
           version="$(python -c 'import json; print(json.load(open("server.json"))["version"])')"
@@ -132,3 +140,12 @@ jobs:
           done
           python scripts/release_wheels.py inspect --require-sdists --version "$version" --revision "$revision" \
             --frontend packages/web/frontend/dist "$candidate" >> "$GITHUB_STEP_SUMMARY"
+          echo "artifact-name=cloudwright-ci-distributions-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Save the verified distributions for the tag publisher
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.distributions.outputs.artifact-name }}
+          path: ${{ runner.temp }}/ci-distributions/
+          if-no-files-found: error
+          retention-days: 7

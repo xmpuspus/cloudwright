@@ -7,8 +7,9 @@ import json
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from http.client import IncompleteRead
 from pathlib import Path
-from tarfile import TarFile, TarInfo
+from tarfile import LNKTYPE, TarFile, TarInfo
 from unittest.mock import patch
 from urllib.error import HTTPError
 from zipfile import ZipFile
@@ -79,6 +80,19 @@ class ReleaseWheelsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exactly the four Cloudwright wheels"):
             release_wheels.wheel_paths(self.candidate, VERSION)
 
+    def test_archive_change_during_inspection_prevents_manifest(self) -> None:
+        def inspect(name, version, path, frontend):
+            if name == "cloudwright-ai-web":
+                path.write_bytes(b"new candidate bytes")
+
+        with (
+            patch.object(release_wheels, "inspect_archive", side_effect=inspect),
+            patch.object(release_wheels, "inspect_sdist"),
+            self.assertRaisesRegex(ValueError, "changed during archive inspection"),
+        ):
+            release_wheels.record_candidate(self.candidate, VERSION, REVISION, self.candidate, require_sdists=True)
+        self.assertFalse((self.candidate / "manifest.json").exists())
+
     def test_missing_sdist_rejects_the_release_artifact(self) -> None:
         self.sdists["cloudwright-ai-web"].unlink()
         with self.assertRaisesRegex(ValueError, "exactly the four Cloudwright source distributions"):
@@ -102,7 +116,9 @@ class ReleaseWheelsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "static assets differ"):
             release_wheels.inspect_archive(name, VERSION, path, {"index.html": b"new"})
 
-    def write_sdist(self, name: str, extra: str | None = None, *, build_config: bytes | None = None) -> Path:
+    def write_sdist(
+        self, name: str, extra: str | None = None, *, build_config: bytes | None = None, extra_is_link: bool = False
+    ) -> Path:
         path = self.sdists[name]
         root = path.name.removesuffix(".tar.gz")
         metadata = f"Name: {name}\nVersion: {VERSION}\n\nDescription\n".encode()
@@ -113,13 +129,18 @@ class ReleaseWheelsTest(unittest.TestCase):
             else build_config
         )
         files["PKG-INFO"] = metadata
-        if extra:
+        if extra and not extra_is_link:
             files[extra] = b"generated"
         with TarFile.open(path, "w:gz") as archive:
             for filename, data in files.items():
                 entry = TarInfo(f"{root}/{filename}")
                 entry.size = len(data)
                 archive.addfile(entry, io.BytesIO(data))
+            if extra and extra_is_link:
+                link = TarInfo(f"{root}/{extra}")
+                link.type = LNKTYPE
+                link.linkname = f"{root}/cloudwright_web/static/index.html"
+                archive.addfile(link)
         return path
 
     def test_stale_frontend_rejects_the_web_source_distribution(self) -> None:
@@ -131,16 +152,20 @@ class ReleaseWheelsTest(unittest.TestCase):
 
     def test_source_distribution_rejects_invalid_build_configuration(self) -> None:
         name = "cloudwright-ai-web"
-        for config in (b"[invalid", b"[build-system]\nrequires = 42\n"):
+        for config in (b"[invalid", b'[build-system]\nbuild-backend = "hatchling.build"\nrequires = 42\n'):
             with self.subTest(config=config), self.assertRaisesRegex(ValueError, "pyproject.toml"):
                 path = self.write_sdist(name, build_config=config)
                 release_wheels.inspect_sdist(name, VERSION, path, {"index.html": b"contents"})
 
     def test_web_source_distribution_excludes_generated_frontend_files(self) -> None:
         name = "cloudwright-ai-web"
-        for entry in ("frontend/node_modules/react/package.json", "frontend/dist/index.html"):
-            with self.subTest(entry=entry):
-                path = self.write_sdist(name, entry)
+        for entry, is_link in (
+            ("frontend/node_modules/react/package.json", False),
+            ("frontend/dist/index.html", False),
+            ("frontend/dist/index.html", True),
+        ):
+            with self.subTest(entry=entry, is_link=is_link):
+                path = self.write_sdist(name, entry, extra_is_link=is_link)
                 with self.assertRaisesRegex(ValueError, "includes frontend build dependencies or duplicate output"):
                     release_wheels.inspect_sdist(name, VERSION, path, {"index.html": b"contents"})
 
@@ -165,7 +190,7 @@ class ReleaseWheelsTest(unittest.TestCase):
     def test_yanked_or_mismatched_pypi_record_never_stages_an_upload(self) -> None:
         pending = self.candidate / "pending"
         cli = self.pypi_record("cloudwright-ai-cli")
-        for key, invalid in (("yanked", True), ("digests", {"sha256": "no-match"})):
+        for key, invalid in (("yanked", True), ("yanked", None), ("digests", {"sha256": "no-match"})):
             with self.subTest(field=key), patch.object(release_wheels, "fetch_record", side_effect=[None, cli]):
                 cli["urls"][0][key] = invalid
                 with self.assertRaisesRegex(ValueError, "does not match the tested wheel"):
@@ -174,6 +199,31 @@ class ReleaseWheelsTest(unittest.TestCase):
                     )
                 self.assertFalse(pending.exists())
                 cli = self.pypi_record("cloudwright-ai-cli")
+
+    def test_pypi_cli_refuses_a_wheel_only_candidate_before_readback(self) -> None:
+        candidate = self.candidate / "wheel-only"
+        candidate.mkdir()
+        (candidate / "wheels").symlink_to(self.candidate / "wheels", target_is_directory=True)
+        pending = candidate / "pending"
+        arguments = [
+            "release_wheels.py",
+            "pypi",
+            "--version",
+            VERSION,
+            "--revision",
+            REVISION,
+            str(candidate),
+            "--stage",
+            str(pending),
+        ]
+        with (
+            patch.object(release_wheels.sys, "argv", arguments),
+            patch.object(release_wheels, "fetch_record") as fetch,
+            self.assertRaisesRegex(ValueError, "exactly the four Cloudwright source distributions"),
+        ):
+            release_wheels.main()
+        fetch.assert_not_called()
+        self.assertFalse(pending.exists())
 
     def test_mismatched_source_never_stages_an_upload(self) -> None:
         pending = self.candidate / "pending"
@@ -210,12 +260,23 @@ class ReleaseWheelsTest(unittest.TestCase):
     def test_transient_readback_is_retried(self) -> None:
         url = "https://pypi.org/pypi/cloudwright-ai/1.11.0/json"
         error = HTTPError(url, 503, "temporarily unavailable", None, None)
+        attempts = [error, IncompleteRead(b"", 32), io.BytesIO(b'{"record": true}')]
         with (
             patch.object(release_wheels.time, "sleep"),
-            patch.object(release_wheels, "urlopen", side_effect=[error, io.BytesIO(b'{"record": true}')]) as fetch,
+            patch.object(release_wheels, "urlopen", side_effect=attempts) as fetch,
         ):
             self.assertEqual(release_wheels.fetch_record(url, wait_for_version=True), {"record": True})
-        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(fetch.call_count, len(attempts))
+
+    def test_exhausted_pypi_readback_cannot_stage_an_upload(self) -> None:
+        pending = self.candidate / "pending"
+        with (
+            patch.object(release_wheels.time, "sleep"),
+            patch.object(release_wheels, "urlopen", side_effect=IncompleteRead(b"", 32)),
+            self.assertRaises(IncompleteRead),
+        ):
+            release_wheels.reconcile_pypi(self.paths, VERSION, pending, None, sdists=self.sdists, digests=self.digests)
+        self.assertFalse(pending.exists())
 
     def test_non_object_response_is_not_an_absent_version(self) -> None:
         url = "https://pypi.org/pypi/cloudwright-ai/1.11.0/json"
@@ -265,6 +326,11 @@ class ReleaseWheelsTest(unittest.TestCase):
         with patch.object(release_wheels, "fetch_record", return_value=record):
             release_wheels.reconcile_registry(VERSION, metadata, check)
             self.assertEqual(check.read_text(encoding="utf-8"), "matched\n")
+            official = record["_meta"]["io.modelcontextprotocol.registry/official"]
+            official["status"] = "deprecated"
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                release_wheels.reconcile_registry(VERSION, metadata, None)
+            official["status"] = "active"
             server["packages"][0]["transport"]["type"] = "streamable-http"
             with self.assertRaisesRegex(ValueError, "does not match"):
                 release_wheels.reconcile_registry(VERSION, metadata, None)

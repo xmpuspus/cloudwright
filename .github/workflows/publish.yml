@@ -4,49 +4,48 @@ on:
   push:
     tags: ["v*"]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudwright-release-${{ github.ref }}
+
 jobs:
   test:
     uses: ./.github/workflows/ci.yml
 
   publish:
+    if: github.repository == 'xmpuspus/cloudwright'
     needs: [test]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install hatchling build
-
-      - name: Build core
-        run: python -m build packages/core
-      - name: Build CLI
-        run: python -m build packages/cli
-      - name: Build web
-        run: python -m build packages/web
-      - name: Build MCP
-        run: python -m build packages/mcp
-
-      - name: Publish core to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          packages-dir: packages/core/dist/
-          password: ${{ secrets.PYPI_API_TOKEN }}
-
-      - name: Publish CLI to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+          name: ${{ needs.test.outputs.release-artifact }}
+          path: ${{ runner.temp }}/ci-distributions/
+      - name: Match the verified manifest and stage missing distributions
+        id: pending
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          revision="$(git rev-parse HEAD)"
+          git merge-base --is-ancestor "$revision" origin/main
+          version="${GITHUB_REF_NAME#v}"
+          python scripts/check_version_sync.py "$version"
+          python scripts/release_wheels.py pypi --version "$version" --revision "$revision" \
+            "$RUNNER_TEMP/ci-distributions" --stage .release-dist
+          if compgen -G '.release-dist/*' >/dev/null; then
+            echo 'upload=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publish the verified distributions to PyPI
+        if: steps.pending.outputs.upload == 'true'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
-          packages-dir: packages/cli/dist/
-          password: ${{ secrets.PYPI_API_TOKEN }}
-
-      - name: Publish web to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: packages/web/dist/
-          password: ${{ secrets.PYPI_API_TOKEN }}
-
-      - name: Publish MCP to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: packages/mcp/dist/
+          packages-dir: .release-dist/
           password: ${{ secrets.PYPI_API_TOKEN }}

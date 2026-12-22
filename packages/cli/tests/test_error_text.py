@@ -75,3 +75,12 @@ def test_a_command_without_a_context_and_the_chat_show_the_whole_text(capsys):
         fails()
     assert HINT in " ".join(capsys.readouterr().err.split())
     assert Text.from_markup(format_error(KeyError(HINT))).plain == f"Error: {KeyError(HINT)}"
+
+
+@pytest.mark.parametrize("switches", [[], ["--json"]])
+def test_a_yaml_error_gives_the_line_and_not_its_text(tmp_path, switches):
+    design = tmp_path / "design.yaml"
+    design.write_text("name: Shop\ncomponents:\n  - id: db\n    password: fake-value: more\n")
+    result = CliRunner().invoke(app, [*switches, "validate", str(design), "--compliance", "hipaa"])
+    assert result.exit_code != 0
+    assert "line 4" in result.output and "fake-value" not in result.output

@@ -281,3 +281,24 @@ def test_paired_review_refuses_a_negative_saved_total(client):
     spec["cost_estimate"] = {"monthly_total": -1, "region": "us-east-1", "breakdown": []}
     response = client.post("/api/review/change", json={"head": spec, "saved": True})
     assert response.status_code == 422
+
+
+def test_paired_review_needs_the_key_and_keeps_the_rate_limit(client, monkeypatch):
+    from cloudwright_web import middleware
+
+    designs = {"base": _sample_spec(), "head": _sample_spec()}
+    monkeypatch.setattr(middleware, "_rate_limiter", middleware._RateLimiter(max_requests=1, window_seconds=60))
+    monkeypatch.setattr(middleware, "_API_KEY", "fake-key")
+    assert client.post("/api/review/change", json=designs).status_code == 401
+    codes = [
+        client.post("/api/review/change", json=designs, headers={"x-api-key": "fake-key"}).status_code for _ in "ab"
+    ]
+    assert codes == [200, 429]
+
+
+def test_paired_review_names_two_parts_with_one_id(client):
+    head = _sample_spec()
+    head["components"].append(head["components"][0])
+    response = client.post("/api/review/change", json={"head": head})
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Duplicate component IDs prevent comparison."}

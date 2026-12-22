@@ -110,7 +110,10 @@ def _check_single_az(spec: ArchSpec) -> list[LintWarning]:
                     severity="error",
                     component=c.id,
                     message=f"{c.label} ({c.service}) is not configured for multi-AZ",
-                    recommendation="Enable multi_az: true to prevent a single availability zone failure from causing downtime",
+                    recommendation=(
+                        "Set availability_type: REGIONAL" if c.service == "cloud_sql" else "Enable multi_az: true"
+                    )
+                    + " to prevent a single availability zone failure from causing downtime",
                 )
             )
     return out

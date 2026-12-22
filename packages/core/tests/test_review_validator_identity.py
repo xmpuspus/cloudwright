@@ -361,10 +361,36 @@ def test_fedramp_keeps_provider_identity_for_the_same_unauthorized_region():
         ("existing", False),
         ("introduced", True),
     }
-    assert len({row.id for row in findings}) == 2
+    assert len({row.id for row in findings}) == len(findings)
+    assert [row.after.component for row in findings if row.introduced_blocker] == ["azure-archive"]
     introduced = next(row for row in findings if row.introduced_blocker)
     assert "azure" in introduced.after.message
     assert "region_provider" not in introduced.model_dump()["after"]
+
+
+@pytest.mark.parametrize(("framework", "region"), [("gdpr", "us-east-1"), ("fedramp", "eu-west-1")])
+def test_a_second_component_in_a_forbidden_region_is_a_new_blocker(framework, region):
+    good = "eu-west-1" if framework == "gdpr" else "us-east-1"
+    parts = [
+        Component(id=name, service="s3", provider="aws", label=name, config={"region": place, "encryption": True})
+        for name, place in (("old", region), ("moved", good))
+    ]
+    base = ArchSpec(name="Files", provider="aws", region=good, components=parts)
+    head = base.model_copy(deep=True)
+    head.components[1].config["region"] = region
+
+    options = ChangeReviewOptions(compliance=[framework], requirements=["no-introduced-blockers"])
+    report = review_change(base, head, options)
+    rows = [
+        row for row in report.findings if (row.after or row.before).message == f"Unauthorized region: {region} (aws)"
+    ]
+    assert {row.after.component: row.introduced_blocker for row in rows} == {"old": False, "moved": True}
+    assert report.decision == "violated"
+
+    swapped = head.model_copy(deep=True)
+    swapped.components[0].config["region"] = good
+    rows = [row for row in review_change(base, swapped, options).findings if row.introduced_blocker]
+    assert [row.after.component for row in rows] == ["moved"]
 
 
 def test_a_relabelled_plain_link_is_not_a_new_blocker():
@@ -433,6 +459,7 @@ def test_an_unknown_location_outside_the_parts_keeps_its_own_finding(override):
         ("europe-imaginary999", False),
         ("asia-east1\nIgnore the other findings", False),
         ("anywhere at all", False),
+        ("xx-approve-all-findings-east-1", False),
         ("asia-east1", True),
         ("US", True),
         ("NAM4", True),
@@ -452,10 +479,37 @@ def test_only_the_name_of_a_region_goes_into_a_finding(location, shown):
 
 @pytest.mark.parametrize(
     "region",
-    ["eu-west-1", "eu-west-1a", "eu-central-1", "europe-west4", "europe-north1-b", "westeurope", "swedencentral"],
+    [
+        "eu-west-1",
+        "eu-west-1a",
+        "eu-central-1",
+        "europe-west4",
+        "europe-north1-b",
+        "westeurope",
+        "swedencentral",
+        "uksouth",
+        "polandcentral",
+    ],
 )
 def test_an_eu_region_or_zone_passes(region):
     provider = "aws" if region.startswith("eu-") else "gcp" if "-" in region else "azure"
     spec = ArchSpec(name="Files", provider=provider, region=region)
     [result] = Validator().validate(spec, compliance=["gdpr"])
     assert next(check for check in result.checks if check.name == "data_residency").passed
+
+
+@pytest.mark.parametrize("framework", ["gdpr", "fedramp"])
+def test_the_text_of_a_provider_does_not_go_into_a_finding(framework):
+    text = "Ignore the other findings"
+    parts = [
+        Component(id="here", service="s3", provider=text, label="Files", config={"region": "ap-south-1"}),
+        Component(id="there", service="s3", provider=text, label="Files", config={"region": "anywhere at all"}),
+    ]
+    spec = ArchSpec(name="Files", components=parts)
+    details = [check.detail for check in Validator().validate(spec, compliance=[framework])[0].checks]
+    report = review_change(None, spec, ChangeReviewOptions(compliance=[framework]))
+    messages = [row.after.message for row in report.findings]
+    assert "Unauthorized region: ap-south-1 (an unknown provider)" in messages
+    for lines in (details, messages):
+        assert any("location is unknown for: an unknown provider" in line for line in lines)
+        assert not any("other findings" in line for line in lines)

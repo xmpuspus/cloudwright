@@ -15,6 +15,7 @@ from cloudwright.change_review import (
     validate_review_pricing,
 )
 from cloudwright.critique import critique
+from cloudwright.errors import SpecValueError
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -86,7 +87,7 @@ async def compare_revisions(req: ChangeReviewRequest, request: Request):
         raise
     except InvalidReviewPricing as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except DesignTooLarge as exc:
+    except (SpecValueError, DesignTooLarge) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (ValueError, TypeError, ArithmeticError) as exc:
         raise HTTPException(status_code=400, detail="Invalid architecture revision or review options.") from exc

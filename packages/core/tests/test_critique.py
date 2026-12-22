@@ -273,3 +273,12 @@ def test_equal_findings_do_not_push_other_findings_out_of_the_repair():
     spec = ArchSpec(name="Orders", components=[Component(id="web", service="ec2", provider="aws", label="Web")])
     Architect(llm=model)._repair_once(spec, "Orders", None, SimpleNamespace(blocking=[*plain, other]))
     assert sent[0].count("Plain link") == 1 and "No login" in sent[0]
+
+
+@pytest.mark.parametrize(("service", "key"), [("cloud_sql", "availability_type"), ("rds", "multi_az")])
+def test_the_advice_for_a_second_zone_names_the_setting_of_that_service(service, key):
+    parts = [Component(id=f"web{number}", service="ec2", provider="aws", label="Web") for number in range(3)]
+    parts.append(Component(id="db", service=service, provider="gcp" if key != "multi_az" else "aws", label="DB"))
+    findings = critique(ArchSpec(name="Shop", components=parts)).findings
+    advice = [row.recommendation for row in findings if row.source == "linter" and row.component == "db"]
+    assert any(key in text and "availability zone" in text for text in advice)

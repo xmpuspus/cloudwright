@@ -154,6 +154,9 @@ def _friendly_message(e: Exception) -> str:
     into a one-line "Invalid spec file: field 'x' is required" instead.
     Anything else falls back to str(e).
     """
+    if mark := getattr(e, "problem_mark", None):
+        # The full message of the YAML parser quotes the line, which can hold a password.
+        return f"The file is not valid YAML. See line {mark.line + 1}, column {mark.column + 1}."
     errors_fn = getattr(e, "errors", None)
     if not callable(errors_fn):
         return str(e)

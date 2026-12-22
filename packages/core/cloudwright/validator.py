@@ -228,17 +228,14 @@ _EU_PREFIXES = (
     "europe-",
     "northeurope",
     "westeurope",
-    "germanywestcentral",
-    "swedencentral",
-    "francesouth",
-    "francecentral",
-    "switzerlandnorth",
-    "norwayeast",
+    *"austria belgium denmark finland france germany greece italy norway poland spain sweden switzerland".split(),
+    "uksouth",
+    "ukwest",
 )
 _SIDE = "(?:north|south|east|west|central){1,2}"
 # The names of an AWS region or zone, of a GCP region or zone, and of a part of the world such as US or EUR4.
 _REGION_OR_ZONE = re.compile(
-    rf"[a-z]{{2,4}}(?:-[a-z]+)*-{_SIDE}-[0-9]+(?:[a-z]|-[a-z]+-[0-9]+[a-z])?"
+    rf"[a-z]{{2,4}}(?:-[a-z]{{2,4}}){{0,2}}-{_SIDE}-[0-9]+(?:[a-z]|-[a-z]+-[0-9]+[a-z])?"
     rf"|[a-z]+-{_SIDE}[0-9]+(?:-[a-z])?|[A-Z]{{2,4}}[0-9]?"
 )
 
@@ -848,28 +845,36 @@ def _get_locations(spec: ArchSpec) -> set[tuple[str, str | None]]:
     return locations
 
 
+def provider_name(provider: str) -> str:
+    """The provider for a finding. A design can hold any text there, and a model reads the finding."""
+    return provider if provider.isalpha() and len(provider) < 20 else "an unknown provider"
+
+
 def _location_issues(unauthorized: set[str], unresolved: set[str], failure: str, success: str) -> str:
     issues = []
     if unauthorized:
         issues.append(f"{failure}: {', '.join(sorted(unauthorized))}")
     if unresolved:
-        issues.append(f"Deployment location is unknown for: {', '.join(sorted(unresolved))}")
+        issues.append(f"Deployment location is unknown for: {', '.join(sorted(map(provider_name, unresolved)))}")
     return ". ".join(issues) or success
 
 
 def _location_parts(spec: ArchSpec, check: ValidationCheck) -> list[ValidationCheck]:
-    """One finding for each component with an unknown location, so that a second one shows as new."""
+    """One finding for each component with a bad location, so that a second one shows as new."""
     from cloudwright.deployment_regions import deployment_locations, gcp_provider_region
 
-    unknown = []
+    unknown, parts, placed = [], [], set()
+    listed = {(provider, region) for provider, region in check.region_subjects}
     for component in spec.components:
         once = deployment_locations(spec.model_copy(update={"components": [component]}))
         twice = deployment_locations(spec.model_copy(update={"components": [component, component]}))
         # The second copy adds only the locations of the component itself.
-        if any(_readable_region(region) is None for _, region in twice[len(once) :]):
+        own = {(provider.lower(), _readable_region(region)) for provider, region in twice[len(once) :]}
+        if bad := sorted((provider, region) for provider, region in own if (provider, region) in listed):
+            parts.append(check.model_copy(update={"region_subjects": bad, "region_component": component.id}))
+            placed.update(bad)
+        if any(region is None for _, region in own):
             unknown.append(component.id)
-    if not unknown:
-        return []
     # A provider keeps its own finding when the design names an unknown location outside its components.
     outside = _get_locations(spec.model_copy(update={"components": []}))
     providers = {provider for provider, region in outside if region is None}
@@ -880,9 +885,11 @@ def _location_parts(spec: ArchSpec, check: ValidationCheck) -> list[ValidationCh
     regions = [
         (provider, region)
         for provider, region in check.region_subjects
-        if not region.endswith(" (location unknown)") or provider in providers
+        if (provider in providers if region.endswith(" (location unknown)") else (provider, region) not in placed)
     ]
-    parts = [check.model_copy(update={"subjects": sorted(unknown), "subject_kind": "component", "region_subjects": []})]
+    if unknown:
+        update = {"subjects": sorted(unknown), "subject_kind": "component", "region_subjects": []}
+        parts.append(check.model_copy(update=update))
     if regions:
         parts.append(check.model_copy(update={"region_subjects": regions}))
     return parts

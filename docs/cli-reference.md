@@ -305,7 +305,7 @@ make a blocker. A price calculation that fails gives `missing-evidence`.
   `[removed]`.
 - `cost`: both prices and `delta_monthly`. A total is `null` when a component or a transfer does not have a price.
   If both designs leave out the volume of the same transfers, the difference covers the priced parts and
-  `delta_basis` is `priced-subtotal`. If the change adds or removes a transfer without a volume, or if a part does
+  `delta_basis` is `priced-subtotal`. If the change adds, removes or alters a transfer without a volume, or if a part does
   not have a price, the difference is unknown.
 - `checks`: what ran, and why a check did not pass.
 
@@ -612,7 +612,8 @@ Runs offline.
 cloudwright policy <spec.yaml> --rules <rules.yaml>
 ```
 
-Exit code 1 when any `deny` rule fires. A budget rule uses current catalog prices, not a price in the file.
+Exit code 1 when any `deny` rule fires. A budget rule uses current catalog prices. It keeps the pricing tier and
+the workload profile that the file holds.
 
 ---
 

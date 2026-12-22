@@ -3,13 +3,15 @@
 import re
 import sqlite3
 import time
+from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
 
 import pytest
 from cloudwright.change_review import ChangeReviewOptions, DesignTooLarge, review_change
+from cloudwright.cost import CostEngine
 from cloudwright.critique import CritiqueFinding
-from cloudwright.spec import ArchSpec, Component, Connection, Constraints
+from cloudwright.spec import ArchSpec, Boundary, Component, Connection, Constraints, CostEstimate
 
 FIXTURES = Path(__file__).parents[3] / "examples" / "change-review"
 
@@ -202,7 +204,8 @@ def test_unknown_baseline_and_unpriced_item_never_yield_zero_delta():
     assert result.cost.delta_monthly is None
 
 
-def test_review_fingerprint_changes_with_revisions_and_policy():
+def test_review_fingerprint_changes_with_revisions_policy_and_prices(monkeypatch):
+    from cloudwright.catalog.store import Catalog
     from cloudwright.change_review import ChangeReviewOptions, review_change
 
     base, head = spec("base"), spec("head-saved")
@@ -213,6 +216,10 @@ def test_review_fingerprint_changes_with_revisions_and_policy():
     assert first.fingerprint == again.fingerprint
     assert first.fingerprint != changed_policy.fingerprint
     assert first.fingerprint != changed_sha.fingerprint
+    changed_rate = review_change(base, head, ChangeReviewOptions(pricing_tier="reserved_3yr"))
+    assert first.fingerprint != changed_rate.fingerprint
+    monkeypatch.setattr(Catalog, "read_snapshot", lambda self: nullcontext("f" * 64))
+    assert first.fingerprint != review_change(base, head).fingerprint
     assert first.head.spec_hash != review_change(base, spec("head-fresh")).head.spec_hash
 
 
@@ -554,6 +561,8 @@ def test_saved_quote_summary_uses_its_currency():
     head.cost_estimate.monthly_total = 715.75
     report = review_change(base, head, ChangeReviewOptions(saved=True))
     assert "+140.16 EUR/month" in report.summary_line()
+    base.cost_estimate.currency = "USD"
+    assert review_change(base, head, ChangeReviewOptions(saved=True)).cost.delta_monthly is None
 
 
 @pytest.mark.parametrize("selector", ["pricing_tier", "workload_profile"])
@@ -766,25 +775,46 @@ def test_the_report_hides_a_secret_but_shows_that_it_changed():
     def design(value):
         config = {
             "db_password": value,
+            "credentials": value,
+            "connection_string": value,
             "auth": {"token": value, "port": 1},
-            "secrets": [value],
+            "secrets": {value: "worker"},
             "secret_rotation": True,
+            "env": [{"name": "DB_PASSWORD", "value": value}, {"name": "MODE", "value": "fast"}],
+            "url": f"postgres://shop:{value}@db/orders",
+            "http_tokens": "required",
+            "X-API-Key": value,
+            "min_password_length": len(value),
+            "max_tokens": 10,
         }
         return ArchSpec(
             name="Orders", components=[Component(id="db", service="rds", provider="aws", label="DB", config=config)]
         )
 
     report = review_change(design("old-value"), design("new-value"))
-    assert [change.path[-1] for change in report.changes] == ["token", "db_password", "0"]
-    assert {(change.before, change.after) for change in report.changes} == {("[removed]", "[removed]")}
+    assert "old-value" not in report.model_dump_json() and "new-value" not in report.model_dump_json()
+    hidden = {".".join(change.path[2:]): (change.before, change.after) for change in report.changes}
+    assert hidden.pop("url") == ("postgres://shop:[removed]@db/orders",) * 2
+    names = ("X-API-Key", "auth.token", "connection_string", "credentials", "db_password", "env.0.value", "secrets")
+    assert hidden == dict.fromkeys(names, ("[removed]", "[removed]"))
     empty = design("old-value").model_copy(update={"components": []})
     [added] = review_change(empty, design("new-value")).changes
     assert added.after["config"] == {
         "db_password": "[removed]",
+        "credentials": "[removed]",
+        "connection_string": "[removed]",
         "auth": {"token": "[removed]", "port": 1},
-        "secrets": ["[removed]"],
+        "secrets": "[removed]",
         "secret_rotation": True,
+        "env": [{"name": "DB_PASSWORD", "value": "[removed]"}, {"name": "MODE", "value": "fast"}],
+        "url": "postgres://shop:[removed]@db/orders",
+        "http_tokens": "required",
+        "X-API-Key": "[removed]",
+        "min_password_length": 9,
+        "max_tokens": 10,
     }
+    with pytest.raises(DesignTooLarge):
+        review_change(None, empty.model_copy(update={"region": "x" * 101}))
 
 
 def test_a_dropped_quote_does_not_resolve_a_cost_finding():
@@ -794,3 +824,32 @@ def test_a_dropped_quote_does_not_resolve_a_cost_finding():
     rows = [row for row in report.findings if (row.after or row.before).code == "score:cost_efficiency"]
     assert rows
     assert {row.disposition for row in rows} == {"unknown"}
+
+
+def test_a_cost_problem_is_not_solved_when_the_two_totals_are_not_comparable(monkeypatch):
+    totals = iter([CostEstimate(monthly_total=900), CostEstimate(monthly_total=50, omitted_transfer_connections=[0])])
+    monkeypatch.setattr(CostEngine, "estimate", lambda *args, **kwargs: next(totals))
+    parts = [Component(id=name, service="ec2", provider="aws", label=name) for name in ("web", "job")]
+    link = Connection(source="web", target="job")
+    base = ArchSpec(name="Jobs", components=parts, connections=[link], constraints=Constraints(budget_monthly=100))
+    report = review_change(base, base.model_copy(deep=True))
+    rows = [row for row in report.findings if (row.before or row.after).code == "score:cost_efficiency"]
+    assert report.cost.delta_monthly is None
+    assert rows and {row.disposition for row in rows} == {"unknown"}
+
+
+def test_a_design_without_a_baseline_cannot_meet_a_required_policy():
+    report = review_change(None, spec("base"), ChangeReviewOptions(requirements=["no-introduced-blockers"]))
+    assert report.introduced_blockers is None
+    assert report.decision == "missing-evidence"
+
+
+def test_a_new_budget_and_a_new_network_show_as_changes():
+    base = ArchSpec(name="Orders", constraints=Constraints(budget_monthly=100, regions=["eu-west-1"]))
+    head = base.model_copy(deep=True)
+    head.constraints = Constraints(budget_monthly=900, regions=["us-east-1"])
+    head.boundaries = [Boundary(id="network", kind="vpc")]
+    changes = {".".join(change.path): (change.operation, change.after) for change in review_change(base, head).changes}
+    assert changes["constraints.budget_monthly"] == ("updated", 900)
+    assert changes["constraints.regions.0"] == ("updated", "us-east-1")
+    assert changes["network"][0] == "added"

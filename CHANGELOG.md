@@ -24,9 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The GDPR region check now says that it also accepts Norway, the UK and Switzerland. Before, it said that London and
   Zurich are in the EU.
 - **A budget policy does not pass when a component does not have a price.** `cloudwright policy` now calculates the
-  price again, because a saved price can hold a guess. The cost score of such a design also changes, because the score
-  does not guess the missing price. So its total score can go down.
-- A report hides each value under a name such as `password`, `token` or `api_key`. It shows only that the value changed.
+  price again, because a saved price can hold a guess. It keeps the pricing tier and the workload profile of the file.
+  The cost score of such a design also changes, because the score does not guess the missing price. So its total
+  score can go down.
+- A report hides each text under a name such as `password`, `token` or `api_key`, and a password in a URL. It shows
+  only that the value changed.
+- An error about a YAML file gives the line number. Before, it also printed the line, which can hold a password.
 - Findings in JSON output now show the connection or the scorer rule. The transport check reports each plain
   connection.
 

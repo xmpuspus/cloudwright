@@ -34,8 +34,11 @@ _FRAMEWORKS = {"soc2": "SOC 2", "hipaa": "HIPAA", "pci-dss": "PCI-DSS", "fedramp
 _MISSING = object()
 # A report goes to a job log and a pull request, which more people can read than the design file.
 _SECRET_NAME = re.compile(
-    r"pass(?:word|wd|phrase)|pwd|secret|token|credential|(?:private|api|access)_?key|connection_?string", re.IGNORECASE
+    r"pass(?:word|wd|phrase)|pwd|secret|credential|authorization|token$|pass$|connection[_-]?string"
+    r"|(?:private|api|access|auth|client|account)[_-]?key",
+    re.IGNORECASE,
 )
+_URL_PASSWORD = re.compile(r"(?<=://)([^/\s:@]*):[^/\s@]+@")
 _PRICING_ERRORS = (OSError, TypeError, ValueError, ArithmeticError, sqlite3.Error, RuntimeError)
 _MAX_VALUES, _MAX_TEXT = 200_000, 5_000_000
 GitSha = Annotated[str | None, Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")]
@@ -261,7 +264,9 @@ def _check_ids(*specs: ArchSpec | None) -> None:
     for spec in filter(None, specs):
         for scope, items in (("component", spec.components), ("boundary", spec.boundaries)):
             if len({item.id for item in items}) != len(items):
-                raise ValueError(f"Duplicate {scope} IDs prevent comparison.")
+                raise SpecValueError(f"Duplicate {scope} IDs prevent comparison.")
+        if len(spec.region or "") > 100:  # Each price repeats it.
+            raise DesignTooLarge("The region of the design is too long.")
 
 
 def _same_frameworks(spec: ArchSpec, names: list[str] | None) -> ArchSpec:
@@ -295,19 +300,30 @@ def _revision(spec: ArchSpec, git_sha: str | None) -> Revision:
     return Revision(spec_hash=_digest(_normalized_spec(spec)), git_sha=git_sha, region=spec.region or "us-east-1")
 
 
-def _shown(value: Any, secret: bool) -> Any:
-    """The value for the report. A value under a name such as "password" does not show."""
+def _shown(value: Any, secret: bool = False) -> Any:
+    """The value for the report. Under a name such as "password", only a number or a switch shows."""
+    if value is None or isinstance(value, bool | int | float):
+        return value
+    if secret:
+        return "[removed]"
     if isinstance(value, dict):
-        return {key: _shown(item, secret or bool(_SECRET_NAME.search(key))) for key, item in value.items()}
+        return {key: _shown(item, _is_secret(key, value)) for key, item in value.items()}
     if isinstance(value, list):
-        return [_shown(item, secret) for item in value]
-    return "[removed]" if secret and value is not None and not isinstance(value, bool) else value
+        return [_shown(item) for item in value]
+    return _URL_PASSWORD.sub(r"\1:[removed]@", value)
+
+
+def _is_secret(key: str, *settings: dict) -> bool:
+    # A list of environment variables has the form {"name": "DB_PASSWORD", "value": "..."}.
+    names = [key, *(str(item.get("name")) for item in settings if key == "value")]
+    return any(map(_SECRET_NAME.search, names))
 
 
 def _field_changes(
     scope: Scope, subject: str, path: list[str], before: Any, after: Any, secret: bool = False
 ) -> list[ChangedField]:
-    if isinstance(before, dict) and isinstance(after, dict):
+    # The keys below a secret can be secrets too, so it changes as one value.
+    if isinstance(before, dict) and isinstance(after, dict) and not secret:
         return [
             change
             for key in sorted(before.keys() | after.keys())
@@ -317,14 +333,14 @@ def _field_changes(
                 [*path, key],
                 before.get(key, _MISSING),
                 after.get(key, _MISSING),
-                secret or bool(_SECRET_NAME.search(key)),
+                _is_secret(key, before, after),
             )
         ]
-    if isinstance(before, list) and isinstance(after, list):
+    if isinstance(before, list) and isinstance(after, list) and not secret:
         return [
             change
             for index, (old, new) in enumerate(zip_longest(before, after, fillvalue=_MISSING))
-            for change in _field_changes(scope, subject, [*path, str(index)], old, new, secret)
+            for change in _field_changes(scope, subject, [*path, str(index)], old, new)
         ]
     if before is not _MISSING and after is not _MISSING and _canonical(before) == _canonical(after):
         return []
@@ -463,7 +479,7 @@ def compare_findings(
             comparable = base is not None and (
                 finding.source != "validator" or finding.code.split(":", 1)[0] not in missing_validators
             )
-            # Without a price the cost score has no data, so its absence does not resolve a finding.
+            # Without comparable prices, the cost score cannot show that a finding is new or solved.
             if missing_prices and finding.code == "score:cost_efficiency":
                 comparable = False
             changes.append(
@@ -714,18 +730,15 @@ def review_change(
         for spec in (base_priced, head_priced)
     )
     controls, missing_validators = _compliance_check(options, uncovered, base_critique, head_critique)
+    costs = _paired_cost(base, head, base_cost, head_cost, saved=options.saved)
     findings = compare_findings(
         base_critique.findings if base_critique else None,
         head_critique.findings,
         missing_validators=missing_validators,
-        missing_prices=any(
-            price and (price.status in {"missing", "failed"} or price.unpriced_components)
-            for price in (base_cost, head_cost)
-        ),
+        missing_prices=costs.delta_monthly is None,
     )
     introduced = sum(row.introduced_blocker for row in findings) if base else None
     policy_digest = _digest(options.model_dump(include={"compliance", "well_architected", "requirements"}))
-    costs = _paired_cost(base, head, base_cost, head_cost, saved=options.saved)
     return ChangeReview(
         generated_at=datetime.now(UTC),
         fingerprint=_digest(

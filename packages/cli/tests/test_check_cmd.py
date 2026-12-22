@@ -291,3 +291,18 @@ def test_check_without_files_exits_2_also_with_a_trace():
     result = CliRunner().invoke(app, ["--verbose", "check"])
     assert result.exit_code == 2
     assert "Supply baseline and proposed architecture files." in result.output
+
+
+@pytest.mark.parametrize("switches", [[], ["--json"]])
+def test_check_exits_2_when_a_price_fails(monkeypatch, switches):
+    from cloudwright.cost import CostEngine
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("test pricing unavailable")
+
+    monkeypatch.setattr(CostEngine, "estimate", fail)
+    files = [str(FIXTURES / name) for name in ("base.yaml", "head-fresh.yaml")]
+    result = CliRunner().invoke(app, [*switches, "check", *files, "--require", "no-introduced-blockers"])
+    assert result.exit_code == 2, result.output

@@ -22,7 +22,13 @@ from pydantic import Field
 from cloudwright.exporter.text import quoted_names
 from cloudwright.linter import lint
 from cloudwright.scorer import Scorer
-from cloudwright.validator import ConnectionReviewScope, Validator, connection_review_scope, uncovered_frameworks
+from cloudwright.validator import (
+    ConnectionReviewScope,
+    Validator,
+    connection_review_scope,
+    provider_name,
+    uncovered_frameworks,
+)
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec
@@ -143,7 +149,7 @@ def critique(
                     if region and not region.endswith(" (location unknown)"):
                         message = f"Unauthorized region: {region}"
                         if region_provider:
-                            message += f" ({region_provider})"
+                            message += f" ({provider_name(region_provider)})"
                     if connection in scope.parallel and qualifier is not None:
                         kind, label = qualifier
                         if scope.stable_labels is not None and (connection, kind, label) not in scope.stable_labels:
@@ -157,7 +163,7 @@ def critique(
                             code=code,
                             message=message,
                             recommendation=ch.recommendation,
-                            component=None if region else subject,
+                            component=ch.region_component if region else subject,
                             rule_id=rule_id,
                             connection=connection,
                             region_provider=region_provider,

@@ -122,6 +122,7 @@ def register(mcp: FastMCP) -> None:
             validate_review_pricing,
         )
         from cloudwright.change_review import review_change as compare_revisions
+        from cloudwright.errors import SpecValueError
         from cloudwright.exporter.text import plain_text
         from cloudwright.spec import ArchSpec
         from pydantic import ValidationError
@@ -153,7 +154,7 @@ def register(mcp: FastMCP) -> None:
         try:
             validate_review_pricing(baseline, proposal, saved=options.saved)
             result = compare_revisions(baseline, proposal, options, base_git_sha=base_sha, head_git_sha=head_sha)
-        except (InvalidReviewPricing, DesignTooLarge) as exc:
+        except (SpecValueError, InvalidReviewPricing, DesignTooLarge) as exc:
             return CallToolResult(content=[TextContent(type="text", text=str(exc))], isError=True)
         except (ValueError, TypeError, ArithmeticError):
             message = "Invalid architecture revision or review options."

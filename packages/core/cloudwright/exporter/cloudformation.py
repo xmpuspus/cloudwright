@@ -218,11 +218,12 @@ def render(spec: "ArchSpec") -> str:
     counts = [vm_count(c.config) if c.service == "ec2" else 1 for c in supported]
     if supported and not sum(counts):
         raise SpecValueError(
-            "A CloudFormation template needs a resource, but the design has only VMs with a count of zero."
+            "A CloudFormation template needs a resource. This design gives it only VMs with a count of zero."
         )
     keys = _resource_keys(supported)
     # Each copy of a VM repeats its name and label, so check the size before the copies fill the memory.
-    copied = sum(n * len(f"{key}{c.label}{c.config}") for key, n, c in zip(keys, counts, supported) if n > 1)
+    sizes = (len(f"{key}{_build_properties(c, supported)}") for key, c in zip(keys, supported))
+    copied = sum(n * size for n, size in zip(counts, sizes) if n > 1)
     if sum(counts) > _MAX_RESOURCES or copied > _MAX_BYTES:
         raise SpecValueError(_TOO_LARGE)
     for key, count, c in zip(keys, counts, supported):

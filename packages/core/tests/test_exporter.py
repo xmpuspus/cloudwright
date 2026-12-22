@@ -306,6 +306,14 @@ def test_cloudformation_creates_each_machine_of_a_vm_count():
         machines(web=0)
 
 
+def test_a_cloudformation_template_is_not_refused_for_a_setting_that_it_does_not_hold():
+    from cloudwright.exporter.cloudformation import render
+
+    config = {"count": 100, "user_data": "x" * 12_000}
+    part = Component(id="web", service="ec2", provider="aws", label="Web", config=config)
+    assert len(render(ArchSpec(name="x", components=[part]))) < 50_000
+
+
 @pytest.mark.parametrize(
     ("name", "component_id", "label", "count"),
     [

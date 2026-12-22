@@ -82,8 +82,8 @@ A replaced database or bucket can lose its data.
 - **Cloudwright reads a count or a size in quotes as a number when it loads a design.** An example is `count: "3"`. A
   null or blank value counts as a missing one, so an export and a price use the default. A list of WAF rules counts its
   entries.
-- **A CloudFormation export stops at 500 resources or 1 MB, which are the limits of AWS.** It also stops if the design
-  has only VMs with a count of zero, because a template needs a resource.
+- **A CloudFormation export stops at 500 resources or 1 MB, which are the limits of AWS.** It also stops if the only
+  parts that it can create are VMs with a count of zero, because a template needs a resource.
 - **A price covers the machines that the export creates.** A `workload_profile` name in the metadata does not change
   the counts by itself. Use `--workload-profile` to see the price for another size.
 - **A comparison stays in the same part of the world.** A design in `europe-west4` compares with `eu-west-1`, not with

@@ -80,6 +80,8 @@ _CACHES = {"elasticache", "memorystore", "azure_cache"}
 _CLASS_NAMES = ("instance_class", "node_type", "tier")
 
 _CONTAINER_ORCHESTRATION = {"eks", "aks", "databricks_cluster"}
+# The ECS exports read only "desired_count" and "count".
+_ECS_UNUSED = set("desired_count instance_count min_instances min_tasks multi_az node_count num_nodes".split())
 _TOO_LARGE = "Pricing quantities exceed the supported estimate range."
 
 # Per-provider internet egress rates ($/GB) by transfer type
@@ -593,8 +595,11 @@ def _exported_config(component: Component, spec: ArchSpec, *, defaults: bool = T
     if part == ("aws", "rds") and (defaults or "storage_gb" in config or "allocated_storage" in config):
         kept = {key: value for key, value in config.items() if key != "allocated_storage"}
         return {**kept, "storage_gb": rds_storage_gb(config)}
-    if part == ("aws", "ecs") and "desired_count" in config:
-        return {**config, "count": ecs_task_count(config)}
+    if part == ("aws", "ecs"):
+        kept = {key: value for key, value in config.items() if key not in _ECS_UNUSED}
+        if defaults or "desired_count" in config:
+            kept["count"] = ecs_task_count(config)
+        return kept
     return config
 
 
@@ -677,10 +682,12 @@ class CostEngine:
                     require_known=require_known,
                 )
             except OverflowError:
-                raise SpecValueError(_TOO_LARGE) from None
+                monthly = math.inf
             if monthly is None:
                 unpriced_components.append(comp.id)
                 continue
+            if not math.isfinite(monthly):
+                raise SpecValueError(f"{_TOO_LARGE} Check {comp.id}.")
             if monthly and is_estimated and _has_no_region_prices(provider, component_region):
                 regions_without_prices.add(component_region)
             hourly = round(monthly / 730, 4) if monthly > 0 else None
@@ -827,8 +834,10 @@ class CostEngine:
                     for key, value in _exported_config(comp, spec, defaults=not workload_profile).items()
                     if key not in _COMPONENT_LOCATION_KEYS
                 }
-                if service == "gke" and "count" in config and not any(key in config for key in GKE_NODE_COUNT_KEYS):
-                    config["node_count"] = config.pop("count")
+                nodes = config.get("count")
+                if service == "gke" and not any(key in config for key in GKE_NODE_COUNT_KEYS):
+                    if type(nodes) in (int, float) and nodes >= 1 and not nodes % 1:
+                        config["node_count"] = config.pop("count")
                 if equivalent:
                     vm = (
                         VM_SERVICES.get(source_provider) == comp.service and VM_SERVICES.get(target_provider) == service

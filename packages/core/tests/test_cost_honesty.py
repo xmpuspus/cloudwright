@@ -765,7 +765,15 @@ def test_an_rds_disk_and_an_ecs_task_count_reach_each_export(bundled_engine):
 
 @pytest.mark.parametrize(
     ("config", "tasks"),
-    [({}, 1), ({"desired_count": 1}, 1), ({"count": 0}, 0), ({"desired_count": 0, "count": 3}, 0), ({"count": 2}, 2)],
+    [
+        ({}, 1),
+        ({"desired_count": 1}, 1),
+        ({"count": 0}, 0),
+        ({"desired_count": 0, "count": 3}, 0),
+        ({"count": 2, "multi_az": True}, 2),
+        # The exports do not read these keys.
+        ({"node_count": 4, "num_nodes": 4, "instance_count": 4, "min_tasks": 4, "min_instances": 4}, 1),
+    ],
 )
 def test_an_ecs_price_covers_the_tasks_that_the_export_starts(bundled_engine, config, tasks):
     from cloudwright.exporter.terraform import render
@@ -864,6 +872,9 @@ def test_a_gke_comparison_keeps_the_number_of_nodes_that_google_starts(bundled_e
         ({"count": 4}, 6, ["6 nodes in place of 4 for cluster"]),
         ({"node_count": 3}, 3, []),
         ({}, 3, []),
+        # Another cloud reads these as no count.
+        ({"count": 1.5}, 3, []),
+        ({"count": 0}, 3, []),
     ],
 )
 def test_a_comparison_with_gke_shows_the_nodes_that_google_adds(bundled_engine, config, nodes, difference):
@@ -887,13 +898,14 @@ def test_a_database_comparison_keeps_the_disk_that_the_design_exports(bundled_en
 
 
 def test_a_quote_without_a_finite_total_is_refused(bundled_engine):
-    part = Component(id="files", service="s3", provider="aws", label="Files", config={"storage_gb": 1e308})
-    more = part.model_copy(update={"id": "cdn", "service": "waf", "config": {"rules": 1e308}})
+    part = Component(id="files", service="waf", provider="aws", label="Files", config={"rules": 3e307})
+    more = part.model_copy(update={"id": "more"})
     requests = {"monthly_requests": 10**160, "avg_duration_ms": 10**160}
     function = part.model_copy(update={"service": "lambda", "config": requests})
-    for parts in ([part, more], [function]):
+    vm = part.model_copy(update={"service": "ec2", "config": {"count": 1e308}})
+    for parts, where in (([part, more], "$"), ([function], " Check files."), ([vm], " Check files.")):
         spec = ArchSpec(name="Too large", provider="aws", region="us-east-1", components=parts)
-        with pytest.raises(ValueError, match="exceed the supported estimate range"):
+        with pytest.raises(ValueError, match=f"exceed the supported estimate range\\.{where}"):
             bundled_engine.estimate(spec, require_known=True)
 
 

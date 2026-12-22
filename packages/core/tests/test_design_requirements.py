@@ -1279,3 +1279,10 @@ def test_accepted_repair_cannot_replace_the_caller_workload_with_model_metadata(
     assert result.metadata["critique"]["repair_iterations"] == 1
     assert result.metadata["design_pricing"]["workload_profile"] == "large"
     assert next(component for component in result.components if component.id == "db").config["encryption"] is True
+
+
+def test_a_blank_framework_selects_no_policy():
+    design = _small_design().model_copy(update={"constraints": Constraints(compliance=[" "])})
+    spec = assess_design(design, DesignOptions())
+    policy = next(item for item in spec.metadata["requirements"] if item["name"] == "policy")
+    assert (policy["status"], policy["reason"]) == ("unknown", "No compliance framework was selected.")

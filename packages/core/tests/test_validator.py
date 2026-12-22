@@ -2,6 +2,7 @@
 
 import pytest
 from cloudwright.spec import ArchSpec, Component, Connection, Constraints
+from cloudwright.validator import Validator
 
 
 def _hipaa_compliant_spec() -> ArchSpec:
@@ -134,3 +135,25 @@ class TestMultipleFrameworks:
         rows = [ValidationCheck(name="rule", category="any", passed=ok, severity="low", detail="") for ok in checks]
         result = ValidationResult(framework="HIPAA", passed=passed, score=0.5, checks=rows)
         assert result_label(result) == label
+
+
+@pytest.mark.parametrize("availability", ["ZONAL", "REGIONAL"])
+def test_well_architected_reads_the_cloud_sql_availability_type(availability):
+    spec = ArchSpec(
+        name="Database",
+        provider="gcp",
+        components=[
+            Component(id="lb", provider="gcp", service="cloud_load_balancing", label="LB"),
+            Component(
+                id="db",
+                provider="gcp",
+                service="cloud_sql",
+                label="DB",
+                config={"availability_type": availability, "multi_az": True},
+            ),
+        ],
+    )
+    [result] = Validator().validate(spec, well_architected=True)
+    checks = {check.name: check.passed for check in result.checks}
+    regional = availability == "REGIONAL"
+    assert (checks["multi_az"], checks["no_single_point_of_failure"]) == (regional, regional)

@@ -235,10 +235,12 @@ def export_spec(
 
     if fmt == "compliance":
         from cloudwright.exporter.compliance_report import render_all
-        from cloudwright.validator import Validator, uncovered_frameworks
+        from cloudwright.validator import Validator, canonical_frameworks, uncovered_frameworks
 
         listed = spec.constraints.compliance if spec.constraints else []
-        results = Validator().validate(spec, listed) or Validator().validate(spec, well_architected=True)
+        # One at a time, so that the report keeps the order of the design.
+        results = [result for name in canonical_frameworks(listed) for result in Validator().validate(spec, [name])]
+        results = results or Validator().validate(spec, well_architected=True)
         content = render_all(spec, results, uncovered_frameworks(listed))
         if output:
             Path(output).write_text(content)

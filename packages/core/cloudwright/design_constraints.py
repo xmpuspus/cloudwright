@@ -310,9 +310,9 @@ def _availability(spec: ArchSpec, constraints: Constraints) -> RequirementResult
 
 def _policy(spec: ArchSpec, constraints: Constraints) -> RequirementResult:
     name = "policy"
-    if not constraints.compliance:
-        return RequirementResult(name=name, status="unknown", reason="No compliance framework was selected.")
     requested = canonical_frameworks(constraints.compliance)
+    if not requested:
+        return RequirementResult(name=name, status="unknown", reason="No compliance framework was selected.")
     results = Validator().validate(spec, compliance=requested)
     if any(not result.passed or any(not check.passed for check in result.checks) for result in results):
         return RequirementResult(

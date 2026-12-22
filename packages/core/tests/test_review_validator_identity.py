@@ -365,3 +365,63 @@ def test_fedramp_keeps_provider_identity_for_the_same_unauthorized_region():
     introduced = next(row for row in findings if row.introduced_blocker)
     assert "azure" in introduced.after.message
     assert "region_provider" not in introduced.model_dump()["after"]
+
+
+def test_a_relabelled_plain_link_is_not_a_new_blocker():
+    base = ArchSpec.from_file(FIXTURE)
+    base.connections = [Connection(source="web", target="db", protocol="HTTP", port=8080, label="old")]
+    head = base.model_copy(deep=True)
+    head.connections[0].label = "new"
+    head.connections.append(Connection(source="web", target="db", protocol="HTTPS", port=8080, label="old"))
+
+    report = review_change(
+        base, head, ChangeReviewOptions(compliance=["hipaa"], requirements=["no-introduced-blockers"])
+    )
+    rows = [row for row in report.findings if (row.after or row.before).code == "HIPAA:encryption_in_transit"]
+    assert [(row.disposition, row.introduced_blocker) for row in rows] == [("existing", False)]
+
+
+@pytest.mark.parametrize(
+    ("framework", "region", "rule"),
+    [
+        ("gdpr", "europe-west1", "GDPR:data_residency"),
+        ("fedramp", "us-central1", "FedRAMP Moderate:authorized_regions"),
+    ],
+)
+def test_a_second_part_with_an_unknown_location_is_a_new_blocker(framework, region, rule):
+    base = ArchSpec(
+        name="Two machines",
+        provider="gcp",
+        region=region,
+        components=[
+            Component(id=id_, provider="gcp", service="compute_engine", label=id_, config={"zone": zone})
+            for id_, zone in (("old", 7), ("new", f"{region}-b"))
+        ],
+    )
+    head = base.model_copy(deep=True)
+    head.components[1].config["zone"] = 7
+
+    report = review_change(
+        base, head, ChangeReviewOptions(compliance=[framework], requirements=["no-introduced-blockers"])
+    )
+    assert report.decision == "violated"
+    assert {
+        (row.after.component, row.disposition) for row in report.findings if row.after and row.after.code == rule
+    } == {("old", "existing"), ("new", "introduced")}
+
+
+@pytest.mark.parametrize(
+    "override", [{"region": "europe-unknown"}, {"metadata": {"gcp_region": 7}}], ids=["region", "gcp_region"]
+)
+def test_an_unknown_location_outside_the_parts_keeps_its_own_finding(override):
+    spec = ArchSpec(
+        name="Unknown design location",
+        provider="gcp",
+        region="europe-west1",
+        components=[Component(id="vm", provider="gcp", service="compute_engine", label="VM", config={"zone": 7})],
+    ).model_copy(update=override)
+    report = review_change(spec, spec, ChangeReviewOptions(compliance=["gdpr"]))
+    assert sorted(row.after.component or "" for row in report.findings if row.after.code == "GDPR:data_residency") == [
+        "",
+        "vm",
+    ]

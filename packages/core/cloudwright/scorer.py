@@ -61,12 +61,12 @@ class ScoreResult:
 class Scorer:
     """Scores an ArchSpec on 5 quality dimensions."""
 
-    def score(self, spec: ArchSpec) -> ScoreResult:
+    def score(self, spec: ArchSpec, all_checks: bool = False) -> ScoreResult:
         dimensions = [
             self._score_reliability(spec),
             self._score_security(spec),
             self._score_cost_efficiency(spec),
-            self._score_compliance(spec),
+            self._score_compliance(spec, all_checks),
             self._score_complexity(spec),
         ]
 
@@ -302,7 +302,7 @@ class Scorer:
         score = max(0.0, min(100.0, score))
         return _dimension("Cost Efficiency", score, 0.20, details, recs)
 
-    def _score_compliance(self, spec: ArchSpec) -> DimensionScore:
+    def _score_compliance(self, spec: ArchSpec, all_checks: bool = False) -> DimensionScore:
         """Compliance (15%): uses existing Validator if compliance constraints are set."""
         details = []
         recs = []
@@ -320,9 +320,9 @@ class Scorer:
                     for r in results:
                         status = "passed" if r.passed else "failed"
                         details.append(f"{r.framework}: {status} ({r.score:.0%})")
-                        if not r.passed:
+                        if all_checks or not r.passed:
                             failed_checks = [c for c in r.checks if not c.passed]
-                            for fc in failed_checks[:2]:
+                            for fc in failed_checks[: None if all_checks else 2]:
                                 message = fc.recommendation or f"Fix: {fc.name}"
                                 recs.append((f"{r.framework}:{fc.name}", None, f"[{r.framework}] {message}"))
             except (ValueError, KeyError, ImportError) as e:

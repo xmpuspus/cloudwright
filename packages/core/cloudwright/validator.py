@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import dataclass
 
+from cloudwright.catalog.store import is_azure_region
 from cloudwright.compliance import normalize_framework
-from cloudwright.spec import ArchSpec, Connection, ValidationCheck, ValidationResult
+from cloudwright.providers.gcp import cloud_sql_multi_az
+from cloudwright.spec import ArchSpec, Component, Connection, ValidationCheck, ValidationResult
 
 # Services that qualify for BAA / regulated workloads per provider
 _BAA_ELIGIBLE = {
@@ -220,6 +223,21 @@ _FEDRAMP_REGIONS: dict[str, set[str]] = {
 
 COVERED_FRAMEWORKS = ("HIPAA", "PCI-DSS", "SOC2", "FedRAMP", "GDPR")
 
+_EU_PREFIXES = (
+    "eu-",
+    "europe-",
+    "northeurope",
+    "westeurope",
+    "germanywestcentral",
+    "swedencentral",
+    "francesouth",
+    "francecentral",
+    "switzerlandnorth",
+    "norwayeast",
+)
+# The names of an AWS region or zone, and of a GCP region or zone. Azure names have no hyphen.
+_REGION_OR_ZONE = re.compile(r"[a-z]{2,4}(-[a-z]+)+-[0-9]+([a-z]|-[a-z]+-[0-9]+[a-z])?|[a-z]+-[a-z]+[0-9]+(-[a-z])?")
+
 
 def canonical_frameworks(names: list[str]) -> list[str]:
     """Each listed framework once, under the name that Cloudwright uses if it knows one."""
@@ -292,11 +310,15 @@ def _parallel_connection_subjects(spec: ArchSpec) -> frozenset[ConnectionSubject
     return frozenset(subject for subject, count in counts.items() if count > 1)
 
 
+def _labelled_subject(connection: Connection) -> LabelledConnectionSubject:
+    return _connection_subject(connection), connection.kind or "sync_request", connection.label
+
+
 def _unique_connection_labels(spec: ArchSpec, parallel: frozenset[ConnectionSubject]) -> set[LabelledConnectionSubject]:
     counts = Counter(
-        (subject, connection.kind or "sync_request", connection.label)
+        _labelled_subject(connection)
         for connection in spec.connections
-        if (subject := _connection_subject(connection)) in parallel and connection.label
+        if _connection_subject(connection) in parallel and connection.label
     )
     return {identity for identity, count in counts.items() if count == 1}
 
@@ -309,8 +331,13 @@ def connection_review_scope(head: ArchSpec, base: ArchSpec | None = None) -> Con
     parallel |= _parallel_connection_subjects(base)
     if not parallel:
         return ConnectionReviewScope(parallel)
-    stable = frozenset(_unique_connection_labels(base, parallel) & _unique_connection_labels(head, parallel))
-    return ConnectionReviewScope(parallel, stable)
+    stable = _unique_connection_labels(base, parallel) & _unique_connection_labels(head, parallel)
+    cleartext = {_labelled_subject(connection) for connection in _unencrypted_connections(head)}
+    # A cleartext link with a label that the base lacks has a new name. A secure link can then take its old label.
+    renamed = {item[0] for item in cleartext - {_labelled_subject(connection) for connection in base.connections}}
+    return ConnectionReviewScope(
+        parallel, frozenset(item for item in stable if item[0] not in renamed or item in cleartext)
+    )
 
 
 def _unencrypted_connections(spec: ArchSpec) -> list[Connection]:
@@ -339,6 +366,12 @@ def _stores_encrypted(spec: ArchSpec) -> list[str]:
             if not _is_encrypted(c.config):
                 unencrypted.append(c.id)
     return unencrypted
+
+
+def _multi_az(component: Component) -> object:
+    if component.service == "cloud_sql":
+        return cloud_sql_multi_az(component.config)
+    return component.config.get("multi_az")
 
 
 def _score(checks: list[ValidationCheck]) -> float:
@@ -627,7 +660,7 @@ def _check_well_architected(spec: ArchSpec) -> ValidationResult:
     checks = []
 
     # Multi-AZ
-    has_multi_az = any(c.config.get("multi_az") for c in spec.components)
+    has_multi_az = any(_multi_az(c) for c in spec.components)
     checks.append(
         ValidationCheck(
             name="multi_az",
@@ -685,7 +718,7 @@ def _check_well_architected(spec: ArchSpec) -> ValidationResult:
     # No single point of failure: LB in front of compute + replicated DB
     has_lb = bool(svcs & _LB_SERVICES)
     has_replicated_db = any(
-        c.config.get("multi_az") or _count(c.config.get("replicas")) > 1
+        _multi_az(c) or _count(c.config.get("replicas")) > 1
         for c in spec.components
         if c.service in _DATA_STORE_SERVICES
     )
@@ -789,14 +822,20 @@ def _check_well_architected(spec: ArchSpec) -> ValidationResult:
     )
 
 
+def _readable_region(value: str | None) -> str | None:
+    """``value``, or None if it is empty or only starts like a region, as ``europe-unknown`` does."""
+    if not value or not value.strip():
+        return None
+    if value.startswith((*_EU_PREFIXES, "us-")) and not (is_azure_region(value) or _REGION_OR_ZONE.fullmatch(value)):
+        return None
+    return value
+
+
 def _get_locations(spec: ArchSpec) -> set[tuple[str, str | None]]:
     """Keep the cloud provider and any unresolved location in deployment evidence."""
     from cloudwright.deployment_regions import deployment_locations
 
-    locations = {
-        (provider.lower(), region if region and region.strip() else None)
-        for provider, region in deployment_locations(spec)
-    }
+    locations = {(provider.lower(), _readable_region(region)) for provider, region in deployment_locations(spec)}
     actual_regions = {region for _, region in locations}
     providers = sorted({provider for provider, _ in locations})
     declared = spec.constraints.regions if spec.constraints else []
@@ -808,7 +847,7 @@ def _get_locations(spec: ArchSpec) -> set[tuple[str, str | None]]:
                 (provider for provider in providers if region in _FEDRAMP_REGIONS.get(provider, ())),
                 spec.provider.lower(),
             )
-            locations.add((owner, region if region.strip() else None))
+            locations.add((owner, _readable_region(region)))
     return locations
 
 
@@ -819,6 +858,37 @@ def _location_issues(unauthorized: set[str], unresolved: set[str], failure: str,
     if unresolved:
         issues.append(f"Deployment location is unknown for: {', '.join(sorted(unresolved))}")
     return ". ".join(issues) or success
+
+
+def _location_parts(spec: ArchSpec, check: ValidationCheck) -> list[ValidationCheck]:
+    """One finding for each component with an unknown location, so that a second one shows as new."""
+    from cloudwright.deployment_regions import deployment_locations, gcp_provider_region
+
+    unknown = []
+    for component in spec.components:
+        once = deployment_locations(spec.model_copy(update={"components": [component]}))
+        twice = deployment_locations(spec.model_copy(update={"components": [component, component]}))
+        # The second copy adds only the locations of the component itself.
+        if any(_readable_region(region) is None for _, region in twice[len(once) :]):
+            unknown.append(component.id)
+    if not unknown:
+        return []
+    # A provider keeps its own finding when the design names an unknown location outside its components.
+    outside = _get_locations(spec.model_copy(update={"components": []}))
+    providers = {provider for provider, region in outside if region is None}
+    if "gcp_region" in spec.metadata:
+        override = gcp_provider_region(spec)
+        if not isinstance(override, str) or _readable_region(override) is None:
+            providers.add("gcp")
+    regions = [
+        (provider, region)
+        for provider, region in check.region_subjects
+        if not region.endswith(" (location unknown)") or provider in providers
+    ]
+    parts = [check.model_copy(update={"subjects": sorted(unknown), "subject_kind": "component", "region_subjects": []})]
+    if regions:
+        parts.append(check.model_copy(update={"region_subjects": regions}))
+    return parts
 
 
 def _check_fedramp(spec: ArchSpec) -> ValidationResult:
@@ -873,6 +943,8 @@ def _check_fedramp(spec: ArchSpec) -> ValidationResult:
             ),
         )
     )
+
+    checks[-1].parts = _location_parts(spec, checks[-1])
 
     # Multi-factor auth — auth service present
     has_auth = bool(svcs & _AUTH_SERVICES)
@@ -953,23 +1025,11 @@ def _check_gdpr(spec: ArchSpec) -> ValidationResult:
 
     # Data residency — regions must be EU (across all providers)
     locations = _get_locations(spec)
-    _eu_prefixes = (
-        "eu-",
-        "europe-",
-        "northeurope",
-        "westeurope",
-        "germanywestcentral",
-        "swedencentral",
-        "francesouth",
-        "francecentral",
-        "switzerlandnorth",
-        "norwayeast",
-    )
     unresolved = {provider for provider, region in locations if region is None}
     non_eu_locations = {
         (provider, region)
         for provider, region in locations
-        if region is not None and not (region.startswith(_eu_prefixes) or (provider == "gcp" and region == "EU"))
+        if region is not None and not (region.startswith(_EU_PREFIXES) or (provider == "gcp" and region == "EU"))
     }
     non_eu = {region for _, region in non_eu_locations}
     unknown_locations = {(provider, f"{provider} (location unknown)") for provider in unresolved}
@@ -986,6 +1046,8 @@ def _check_gdpr(spec: ArchSpec) -> ValidationResult:
             recommendation="Deploy all components in EU regions (eu-west-1, eu-central-1, etc.).",
         )
     )
+
+    checks[-1].parts = _location_parts(spec, checks[-1])
 
     # Encryption at rest
     unencrypted = _stores_encrypted(spec)

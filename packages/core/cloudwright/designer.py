@@ -260,8 +260,14 @@ class Architect:
         self, spec: ArchSpec, description: str, constraints: Constraints | None, report
     ) -> ArchSpec | None:
         """One LLM repair pass: feed the blocking findings back and re-parse."""
+
+        # A finding quotes values from the design. On a line of its own, such a value reads as an instruction.
+        def one_line(text: str) -> str:
+            return " ".join(text.split())[:300]
+
         findings_text = "\n".join(
-            f"- [{f.severity}] {f.message}" + (f" — fix: {f.recommendation}" if f.recommendation else "")
+            f"- [{f.severity}] {one_line(f.message)}"
+            + (f" — fix: {one_line(f.recommendation)}" if f.recommendation else "")
             for f in report.blocking[:12]
         )
         user = (
@@ -741,7 +747,7 @@ def _adds_blocker(before: CritiqueReport, after: CritiqueReport) -> bool:
     """A repair must not add a blocker under any rule, or raise one from high to critical."""
 
     def tally(report, levels):
-        return Counter((f.source, f.code, f.component) for f in report.findings if f.severity in levels)
+        return Counter((f.source, f.code, f.component, f.connection) for f in report.findings if f.severity in levels)
 
     return any(tally(after, levels) - tally(before, levels) for levels in (("critical",), ("critical", "high")))
 

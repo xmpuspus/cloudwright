@@ -94,7 +94,7 @@ def critique(
 
     A paired review sets by_subject to get one finding for each store, region or control.
     """
-    result = Scorer().score(spec)
+    result = Scorer().score(spec, all_checks=by_subject)
     scope = connection_scope or connection_review_scope(spec)
     findings: list[CritiqueFinding] = []
 
@@ -159,9 +159,11 @@ def critique(
                     )
 
     for d in result.dimensions:
-        if d.score < 60:
+        # A comparison needs each gap at each score, or an old gap looks new when another one goes away.
+        if by_subject or d.score < 60:
             sev = "medium" if d.score < 40 else "low"
-            for (rule, subject), rec in zip(d.recommendation_rules[:2], d.recommendations[:2], strict=True):
+            shown = None if by_subject else 2
+            for (rule, subject), rec in zip(d.recommendation_rules[:shown], d.recommendations[:shown], strict=True):
                 findings.append(
                     CritiqueFinding(
                         severity=sev,

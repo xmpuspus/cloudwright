@@ -66,7 +66,7 @@ def test_settings_that_can_narrow_a_run_never_reach_the_tool(monkeypatch, tmp_pa
     )
     safe = (
         *("TF_VAR_region", "TF_TOKEN_app_terraform_io", "TF_CLI_CONFIG_FILE", "TF_PLUGIN_CACHE_DIR", "AWS_PROFILE"),
-        "PULUMI_CONFIG_PLANTEST_DBPASSWORD",
+        *("PULUMI_CONFIG_PLANTEST_DBPASSWORD", "PULUMI_CONFIG_PASSPHRASE_FILE"),
     )
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
@@ -92,6 +92,7 @@ def test_settings_that_can_narrow_a_run_never_reach_the_tool(monkeypatch, tmp_pa
     for env in seen:
         assert not set(unsafe) & set(env)
         assert {variable: env.get(variable) for variable in safe} == dict.fromkeys(safe, "kept")
+        assert "PULUMI_CONFIG_PASSPHRASE" not in env  # Pulumi reads it before the passphrase file.
 
 
 _REASON_WORDS = (
@@ -269,7 +270,8 @@ def test_letter_case_and_look_alike_letters_do_not_hide_text_from_the_spec():
             "Error: failed to refresh cached credentials, no EC2 IMDS role\nfound, context deadline exceeded\n",
             ("blocked", "credentials"),
         ),
-        ("terraform plan", "Error: checking credentials: dial\ntcp: lookup failed\n", ("unavailable", "network")),
+        ("terraform plan", "│ Error: checking credentials: dial\n│ tcp: lookup failed\n", ("unavailable", "network")),
+        ("pulumi preview", "warning: old key.\nThe credentials expire.\nerror: bad name\n", ("failed", "tool_failure")),
         ("terraform plan", "Error: `subscription_id` is a required provider property\n", ("blocked", "credentials")),
         ("terraform plan", "Error: unable to build authorizer for Resource Manager\n", ("blocked", "credentials")),
     ],
@@ -328,7 +330,7 @@ def test_an_offline_provider_mirror_replaces_the_registry(monkeypatch, tmp_path,
     ):
         result = plan(_spec(), run_plan=False)
     assert "-lockfile=readonly" in seen["args"] and seen["lock"] == "pinned hashes" and not seen["cache"]
-    assert f'path = "{tmp_path}/mirror $${{x}} %%{{y}}"' in seen["config"]
+    assert f'path = "{mirror}"' in seen["config"]
     assert result.ok == complete
     if not complete:
         assert result.initialization.reason == "provider_unavailable"
@@ -383,11 +385,14 @@ def test_pulumi_reuses_installed_plugins_and_keeps_them(monkeypatch, tmp_path, i
 def test_pulumi_gets_a_copy_of_the_stack_config_file(monkeypatch, tmp_path):
     config = tmp_path / "stack.yaml"
     config.write_text("plantest:dbPassword")
+    config.chmod(0o400)
     monkeypatch.setenv("PULUMI_OPTION_CONFIG_FILE", str(config))
+    monkeypatch.delenv("PULUMI_CONFIG_PASSPHRASE", raising=False)
 
     def runner(cmd, cwd, timeout, env):
         copy = Path(cwd) / "Pulumi.dev.yaml"
         assert copy.read_text().startswith("plantest:dbPassword") and "PULUMI_OPTION_CONFIG_FILE" not in env
+        assert env["PULUMI_CONFIG_PASSPHRASE"] == ""
         copy.write_text("plantest:dbPassword and the salt that Pulumi adds")
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
@@ -397,6 +402,17 @@ def test_pulumi_gets_a_copy_of_the_stack_config_file(monkeypatch, tmp_path):
     ):
         assert plan(_spec(), "pulumi-ts").ok
     assert config.read_text() == "plantest:dbPassword"
+
+
+def test_an_unreadable_stack_config_file_stops_before_pulumi_starts(monkeypatch, tmp_path):
+    monkeypatch.setenv("PULUMI_OPTION_CONFIG_FILE", str(tmp_path))
+    with (
+        mock.patch("cloudwright.planner.shutil.which", side_effect=lambda tool: tool),
+        mock.patch("cloudwright.planner._run") as runner,
+    ):
+        preview = plan(_spec(), "pulumi-ts").preview
+    runner.assert_not_called()
+    assert preview.reason == "missing_configuration" and "PULUMI_OPTION_CONFIG_FILE" in preview.message
 
 
 def _module_instance(**changes) -> dict:

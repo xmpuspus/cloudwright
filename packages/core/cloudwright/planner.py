@@ -42,8 +42,12 @@ _PROVIDER_SCHEMA_TITLES = (
 _TERRAFORM_DIAGNOSTIC_RE = re.compile(r"^(?:│ )?(Error|Warning): (.+)$", re.MULTILINE)
 # A line break in a value, or the word wrap of the tool, can put such a word at the left edge.
 _HEADER_IN_VALUE_RE = re.compile(r"(?:error|warning|diagnostics):", re.IGNORECASE)
-# A warning ends at the next message or at the next resource, which has two spaces before it.
-_PULUMI_WARNING_RE = re.compile(r"^ *warning: .*?(?=^ *(?:error|warning): |^ {0,2}\S|\Z)", re.MULTILINE | re.DOTALL)
+# A warning ends at the next message. With an indent, it also ends at the next resource, which has two spaces before it.
+_PULUMI_WARNING_RE = re.compile(
+    r"^warning: .*?(?=^(?:error|warning): |\Z)|^ +warning: .*?(?=^ *(?:error|warning): |^ {0,2}\S|\Z)",
+    re.MULTILINE | re.DOTALL,
+)
+_STACK_CONFIG_MESSAGE = "Pulumi preview needs stack configuration. Set PULUMI_OPTION_CONFIG_FILE to a readable file."
 # A reason pattern matches ASCII text only, because _letters keeps only ASCII letters and digits.
 _TOOL_TEXT = re.ASCII | re.IGNORECASE
 _INVALID_CONFIG_RE = re.compile(
@@ -341,7 +345,7 @@ def _diagnostic(
         ),
         (
             found(_PULUMI_CONFIG_RE) if name == "pulumi preview" else [],
-            PlanStep("blocked", "Pulumi preview needs stack configuration.", "missing_configuration", seconds),
+            PlanStep("blocked", _STACK_CONFIG_MESSAGE, "missing_configuration", seconds),
         ),
         (found(_NO_CREDENTIALS_RE), credentials),
         (
@@ -435,8 +439,7 @@ def _terraform_init_args(tmp: str, env: dict[str, str]) -> list[str]:
         args.append("-lockfile=readonly")
     if mirror_path is not None:
         config = Path(tmp) / "cloudwright.tfrc"
-        # Terraform quoted strings treat these as template openings.
-        path = json.dumps(str(mirror_path).replace("${", "$${").replace("%{", "%%{"), ensure_ascii=False)
+        path = json.dumps(str(mirror_path), ensure_ascii=False)
         config.write_text(f"provider_installation {{\n  filesystem_mirror {{\n    path = {path}\n  }}\n}}\n")
         env["TF_CLI_CONFIG_FILE"] = str(config)
         env.pop("TF_PLUGIN_CACHE_DIR", None)
@@ -631,16 +634,21 @@ def plan_pulumi(
         try:
             backend.mkdir()
             home = _pulumi_home(tmp, env)
-            if config := env.pop("PULUMI_OPTION_CONFIG_FILE", None):
-                # Pulumi writes a salt into this file, so it gets a copy.
-                shutil.copy(config, Path(tmp) / "Pulumi.dev.yaml")
         except OSError:
             return _workspace_failure(tool, run_plan=True, validation=validation)
+        if config := env.pop("PULUMI_OPTION_CONFIG_FILE", None):
+            try:
+                # Pulumi writes a salt into this file, so it gets a copy that it can change.
+                shutil.copyfile(config, Path(tmp) / "Pulumi.dev.yaml")
+            except OSError:
+                step = PlanStep("blocked", _STACK_CONFIG_MESSAGE, "missing_configuration")
+                return _result(tool, validation, step, run_plan=True)
+        if "PULUMI_CONFIG_PASSPHRASE_FILE" not in env:
+            env.setdefault("PULUMI_CONFIG_PASSPHRASE", "")
         env.update(
             {
                 "PULUMI_HOME": home,
                 "PULUMI_BACKEND_URL": backend.as_uri(),
-                "PULUMI_CONFIG_PASSPHRASE": env.get("PULUMI_CONFIG_PASSPHRASE", ""),
                 "PULUMI_PYTHON_CMD": str(
                     Path(tmp) / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
                 ),

@@ -19,7 +19,7 @@ A preview always covers the whole export. Cloudwright does not pass on Terraform
 
 A Pulumi preview uses a temporary login and local state. It reuses the provider plugins that are already in your Pulumi home folder.
 
-A Pulumi design with a database needs a password. Put `<project>:dbPassword` in a stack config file, and set `PULUMI_OPTION_CONFIG_FILE` to its path. The project name is in the exported `Pulumi.yaml`. Pulumi gets a copy, so your file does not change.
+A Pulumi program can need a value such as `<project>:dbPassword`. Put it in a stack config file, and set `PULUMI_OPTION_CONFIG_FILE` to its path. The project name is in the exported `Pulumi.yaml`. Pulumi gets a copy, so your file does not change.
 
 The CLI emits a `data` object even when the requested check fails and exits with status 1 for an unsuccessful result. The API returns the result from `POST /api/plan` and uses `run_plan` to select the mode.
 

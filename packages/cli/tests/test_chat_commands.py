@@ -150,6 +150,20 @@ class TestDiagramCommand:
 
         mock_render.assert_called_once_with(spec)
 
+    def test_diagram_keeps_text_in_square_brackets(self, capsys):
+        spec = ArchSpec.from_yaml(_SPEC_YAML)
+        spec.name = spec.components[0].label = "Web [/x]"
+        with (
+            patch("cloudwright_cli.commands.chat.ConversationSession", return_value=_make_session(spec=spec)),
+            patch("cloudwright_cli.commands.chat.SessionStore"),
+            patch("cloudwright_cli.commands.chat.Prompt.ask", side_effect=["/diagram", KeyboardInterrupt]),
+        ):
+            from cloudwright_cli.commands.chat import _run_terminal_chat
+
+            _run_terminal_chat()
+
+        assert capsys.readouterr().out.count("Web [/x]") == 3  # The rule, the title and the box.
+
     def test_diagram_command_no_spec(self):
         session = _make_session(spec=None)
 

@@ -11,7 +11,9 @@ cloudwright design 'AWS three-tier 3-tier web app with RDS and ALB' \
 
 This prompt matches the bundled AWS design and can run without model credentials. The bundled catalog estimates it at $541.59 per month, $41.59 above the $500 budget. The JSON response includes `data.requirements`. Saved YAML carries the same assessment under `metadata.requirements`.
 
-Explicit comparison, migration, and infrastructure import descriptions use their corresponding model prompts. The `--provider` option accepts `aws`, `gcp`, `azure`, and `databricks` and takes precedence over the description. A new design that mentions one provider uses that provider. A new design without a named provider defaults to AWS. When the request names multiple providers, supply `--provider` to constrain the result.
+Explicit comparison, migration, and infrastructure import descriptions use their corresponding model prompts. The `--provider` option accepts `aws`, `gcp`, `azure`, and `databricks` and takes precedence over the description. A new design that mentions one provider uses that provider. In other cases, the model chooses the cloud from the services and the region in the request. If they do not show a cloud, it uses AWS. The region result then does not check the provider. When the request names multiple providers, supply `--provider` to constrain the result.
+
+A bundled template has its own instance counts and sizes. If your request names another number, change it with `cloudwright modify` or in the file.
 
 | Requirement | How to read it |
 |---|---|
@@ -30,4 +32,14 @@ cloudwright --json cost architecture.yaml --pricing-tier reserved_1yr --workload
 
 Use `cloudwright --json cost architecture.yaml --saved` to read its saved quote.
 
-A generated design gets a limited number of repair tries when the checks find a high or critical finding. A template is not repaired. Cloudwright keeps the design from before if a repair adds such a finding, raises one to critical or removes a component. It also keeps it if a requirement result gets worse. A check that already fails counts once. A repair can thus add another part that fails the same check, without a message.
+If the checks find a high or critical problem in a generated design, Cloudwright asks the model once to fix it. This is a repair. It keeps the region, the provider and the instance counts of the design. A template is not repaired.
+
+Cloudwright keeps the design from before in these cases:
+
+- The repair adds a high or critical problem, or raises one to critical.
+- The repair removes a component or replaces its service.
+- A requirement result gets worse. `met` is best, then `unknown`, then `violated`.
+
+A check that already fails counts once. A repair can add another part that fails the same check, without a message.
+
+The `design` command, the web design routes and the MCP design tool give these results. A later `modify` checks them again. A design from the chat does not have them, and the web canvas does not show them.

@@ -3,21 +3,24 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from collections import Counter
+from collections.abc import Sequence
+from dataclasses import replace
 
-from cloudwright.catalog.store import REGION_MAP
+from cloudwright.catalog.store import REGION_MAP, is_azure_region, is_gcp_region
 from cloudwright.critique import CritiqueReport
 from cloudwright.design_constraints import (
     HIGH_AVAILABILITY_TARGET,
-    PRICING_TIERS,
     DesignOptions,
     assess_design,
     availability_fraction,
     carry_workload_defaults,
     design_options,
     requirements_regressed,
+    saved_design_options,
     validate_design_pricing,
 )
 from cloudwright.errors import SpecValueError
@@ -38,6 +41,7 @@ from cloudwright.prompts import (
     MODIFY_SYSTEM,
 )
 from cloudwright.providers import PROVIDERS, get_equivalent
+from cloudwright.quantities import INSTANCE_COUNTS
 from cloudwright.spec import Alternative, ArchSpec, Component, Constraints
 
 log = get_logger(__name__)
@@ -57,12 +61,13 @@ _NAMED_CLOUD_COMPARISON = re.compile(
     rf"^\s*{_COMPARISON_CLOUD}\s*(?:and|/|vs\.?|versus)\s*{_COMPARISON_CLOUD}\s+"
     r"(?:cost|pricing|tco)\s+comparison\b"
 )
+_SENTENCE_START = r"(?:^|[.!?](?=\s))\s*"
 _COMPARISON_REQUEST = re.compile(
-    r"(?:^|[.!?]\s+)\s*(?:then\s+)?(?:please\s+)?"
+    _SENTENCE_START + r"(?:then\s+)?(?:please\s+)?"
     r"(?:(?:help (?:me|us)|(?:can|could|should|would) (?:you|we)|how (?:can|could|do|should) (?:i|we|you)|"
     r"(?:i|we) (?:want|need|would like)(?: to)?|(?:give|show) (?:me|us))\s+)?"
     r"(?:please\s+)?"
-    r"(?:compar(?:e|ing)|(?:an?\s+)?cost comparison|"
+    r"(?:compar(?:e|ing)|(?:(?:do|run|make|get|create|prepare)\s+)?(?:an?\s+)?cost comparison|"
     r"(?:(?:calculate|estimate|what is|what would(?: be)?|what's) the )?(?:tco|total cost of ownership))\b"
 )
 _IMPORT_REQUEST = re.compile(
@@ -80,13 +85,13 @@ _EXPLICIT_MIGRATION_PREFIX = (
 )
 _MIGRATION_REQUEST = re.compile(
     _EXPLICIT_MIGRATION_PREFIX + r"(?:migrat(?:e|ing)|re-architect(?:ing)?|moderniz(?:e|ing))\b"
-    r"|(?:^|[.!?]\s+)\s*(?:i|we)\s+(?:am|are|will|plan to|intend to|have to)\s+"
+    rf"|{_SENTENCE_START}(?:i|we)\s+(?:am|are|will|plan to|intend to|have to)\s+"
     r"(?:migrat(?:e|ing)|re-architect(?:ing)?|moderniz(?:e|ing))\b"
     rf"|\b(?:migrat(?:e|ing)|re-architect(?:ing)?|moderniz(?:e|ing))\s+{_INFRASTRUCTURE_OBJECT}"
 )
 _MIGRATION_MOVE = re.compile(
     _EXPLICIT_MIGRATION_PREFIX + r"(?:move|transition)\s+to\b"
-    r"|(?:^|[.!?]\s+)\s*(?:i|we)\s+(?:am|are|will|plan to|intend to|have to)\s+"
+    rf"|{_SENTENCE_START}(?:i|we)\s+(?:am|are|will|plan to|intend to|have to)\s+"
     r"(?:mov(?:e|ing)|transition(?:ing)?)\s+to\b"
     rf"|\b(?:mov(?:e|ing)|transition(?:ing)?)\s+{_INFRASTRUCTURE_OBJECT}\s+to\b"
 )
@@ -163,10 +168,15 @@ class Architect:
         self.last_usage = {}
         validate_design_pricing(pricing_tier, workload_profile)
         provider = _normalize_provider(provider)
+        limits = constraints or Constraints()
+        for name, value in (("budget", limits.budget_monthly), ("availability", limits.availability)):
+            if value is not None and not math.isfinite(value):
+                raise SpecValueError(f"The {name} must be a finite number.")
         system = self._select_system_prompt(description)
-        if provider is None and system == DESIGN_SYSTEM:
-            provider = design_provider_default(description)
-        template_result = _match_template_for_design(description, provider) if system == DESIGN_SYSTEM else None
+        template_result = None
+        if system == DESIGN_SYSTEM:
+            provider = provider or requested_provider(description)
+            template_result = _match_template_for_design(description, provider, limits.regions)
         use_template = template_result is not None and template_result[1] >= TEMPLATE_MIN_CONFIDENCE
         if use_template:
             template, confidence = template_result
@@ -181,11 +191,9 @@ class Architect:
                     }
                 }
             )
-            if constraints and constraints.regions:
-                supported = REGION_MAP.get(spec.provider.lower(), {})
-                requested = next((region for region in constraints.regions if region in supported), None)
-                if requested is not None:
-                    spec = spec.model_copy(update={"region": requested})
+            region = next((region for region in limits.regions if _has_region(spec.provider.lower(), region)), None)
+            if region is not None:
+                spec = spec.model_copy(update={"region": region})
         else:
             generate = (
                 self._design_two_stage if self.two_stage and system == DESIGN_SYSTEM else self._design_single_shot
@@ -228,10 +236,8 @@ class Architect:
         while report.blocking and iters < self.max_repair_iters:
             repaired = self._repair_once(spec, description, constraints, report)
             iters += 1
+            repaired = repaired and _keep_request(spec, repaired)
             if repaired is None:
-                break
-            repaired_ids = {component.id for component in repaired.components}
-            if any(component.id not in repaired_ids for component in spec.components):
                 break
             try:
                 repaired = assess_design(carry_workload_defaults(spec, repaired), options)
@@ -478,17 +484,10 @@ class Architect:
 
         self.last_usage = {}
         current = {"architecture": json.loads(_slim_for_modify(spec)), "request": instruction}
-        stored_pricing = spec.metadata.get("design_pricing")
-        pricing = stored_pricing if isinstance(stored_pricing, dict) else {}
-        tier = pricing.get("pricing_tier")
-        provider = pricing.get("provider")
-        profile = pricing.get("workload_profile")
-        options = design_options(
-            spec,
-            provider=provider if isinstance(provider, str) else None,
-            pricing_tier=tier if isinstance(tier, str) and tier in PRICING_TIERS else "on_demand",
-            workload_profile=profile if isinstance(profile, str) else None,
-        )
+        options = saved_design_options(spec)
+        if any(named != options.provider for named in _named_providers(instruction)):
+            # The instruction names another cloud than the first request.
+            options = replace(options, provider=None)
 
         # Simple modifications (e.g. "rename db to mydb") still go through the
         # fast single-shot path — two-stage adds latency we don't need for trivial
@@ -516,7 +515,7 @@ class Architect:
                 log.warning("Restored %d dropped components: %s", len(dropped), dropped)
 
         updated = carry_workload_defaults(spec, updated)
-        if isinstance(stored_pricing, dict):
+        if isinstance(spec.metadata.get("design_pricing"), dict):
             return assess_design(updated, options)
         if spec.cost_estimate and not updated.cost_estimate:
             updated = updated.model_copy(update={"cost_estimate": spec.cost_estimate})
@@ -610,7 +609,19 @@ def _is_simple_modification(instruction: str) -> bool:
     return not any(kw in instruction.lower() for kw in complex_keywords)
 
 
-def _match_template_for_design(description: str, provider: str | None) -> tuple[dict, float] | None:
+_AWS_REGION = re.compile(r"[a-z]{2}(?:-[a-z]+)+-[0-9]")
+
+
+def _has_region(provider: str, region: str) -> bool:
+    """Tell if a region name can belong to a cloud. The catalog has prices for only some regions."""
+    forms = {"aws": _AWS_REGION.fullmatch, "gcp": is_gcp_region, "azure": is_azure_region}
+    form = forms.get(provider)
+    return region in REGION_MAP.get(provider, {}) or bool(form and form(region))
+
+
+def _match_template_for_design(
+    description: str, provider: str | None, regions: Sequence[str] = ()
+) -> tuple[dict, float] | None:
     from cloudwright.templates import TEMPLATES
 
     desc_lower = description.lower()
@@ -625,8 +636,11 @@ def _match_template_for_design(description: str, provider: str | None) -> tuple[
         keywords: list[str] = tmpl.get("keywords", [])
         if not keywords:
             continue
-        if provider and tmpl.get("provider", "").lower() != provider.lower():
+        cloud = tmpl.get("provider", "").lower()
+        if provider and cloud != provider.lower():
             continue
+        if regions and not provider and not any(_has_region(cloud, region) for region in regions):
+            continue  # The region belongs to another cloud, and the request does not name one.
         hits = sum(1 for kw in keywords if kw in desc_lower)
         score = hits / len(keywords) if keywords else 0.0
         if score > best_score:
@@ -636,6 +650,26 @@ def _match_template_for_design(description: str, provider: str | None) -> tuple[
     if best_match is None or best_score < 0.4:
         return None
     return best_match, best_score
+
+
+def _keep_request(spec: ArchSpec, repaired: ArchSpec) -> ArchSpec | None:
+    """Put the places and the counts of the design back into a repair. Refuse a repair that replaces a component."""
+    after = {component.id: component for component in repaired.components}
+    kept = {}
+    for original in spec.components:
+        component = after.get(original.id)
+        if component is None or component.service != original.service:
+            return None
+        if component.provider.lower() != original.provider.lower():
+            return None
+        fixed = {"region", "zone", "location"}
+        if INSTANCE_COUNTS & original.config.keys():
+            fixed |= INSTANCE_COUNTS
+        config = {key: value for key, value in component.config.items() if key not in fixed}
+        config |= {key: value for key, value in original.config.items() if key in fixed}
+        kept[original.id] = component.model_copy(update={"config": config})
+    components = [kept.get(component.id, component) for component in repaired.components]
+    return repaired.model_copy(update={"provider": spec.provider, "region": spec.region, "components": components})
 
 
 def _adds_blocker(before: CritiqueReport, after: CritiqueReport) -> bool:
@@ -670,21 +704,22 @@ def _design_input(description: str, constraints: Constraints | None) -> str:
     )
 
 
-def design_provider_default(description: str) -> str | None:
+def _named_providers(text: str) -> list[str]:
     aliases = {
         "aws": r"aws|amazon web services",
         "gcp": r"gcp|google cloud(?: platform)?",
         "azure": r"(?:microsoft )?azure",
         "databricks": r"databricks",
     }
-    matched = [
-        provider
-        for provider, names in aliases.items()
-        if re.search(rf"\b(?:{names})\b", description, flags=re.IGNORECASE)
+    return [
+        provider for provider, names in aliases.items() if re.search(rf"\b(?:{names})\b", text, flags=re.IGNORECASE)
     ]
-    if not matched:
-        return "aws"
-    return matched[0] if len(matched) == 1 else None
+
+
+def requested_provider(description: str) -> str | None:
+    """Return the one cloud that a description names. Without one, the model chooses, and no cloud is a requirement."""
+    named = _named_providers(description)
+    return named[0] if len(named) == 1 else None
 
 
 def _build_constraint_prompt(

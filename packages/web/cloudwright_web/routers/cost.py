@@ -7,10 +7,11 @@ import hashlib
 import json
 import logging
 import time
+from dataclasses import replace
 
 from cloudwright import ArchSpec
 from cloudwright.cost import MAX_COMPARISON_PROVIDERS, VALID_WORKLOAD_PROFILES, check_pricing_quantities
-from cloudwright.design_constraints import PRICING_TIERS, DesignOptions, assess_design
+from cloudwright.design_constraints import PRICING_TIERS, assess_design, saved_design_options
 from cloudwright.errors import SpecValueError
 from cloudwright.providers import PROVIDERS
 from fastapi import APIRouter, HTTPException, Request
@@ -127,21 +128,20 @@ async def cost(req: CostRequest, request: Request):
         spec = ArchSpec.model_validate(spec_dict)
         if err := check_component_limit(spec):
             return err
-        if not req.assess_requirements:
-            check_pricing_quantities(spec)
+        check_pricing_quantities(spec)
         pricing = {
             "require_known": req.require_known or req.assess_requirements,
             "pricing_tier": req.pricing_tier,
             "workload_profile": req.workload_profile,
         }
         if req.assess_requirements:
-            pricing_assumptions = spec.metadata.get("design_pricing")
-            provider = pricing_assumptions.get("provider") if isinstance(pricing_assumptions, dict) else None
-            options = DesignOptions(
-                provider=provider if isinstance(provider, str) else None,
-                pricing_tier=req.pricing_tier,
-                workload_profile=req.workload_profile,
-            )
+            # A requirement belongs to the rate and the workload of the design, unless the request sets others.
+            options = saved_design_options(spec)
+            if "pricing_tier" in req.model_fields_set:
+                options = replace(options, pricing_tier=req.pricing_tier)
+            if req.workload_profile:
+                options = replace(options, workload_profile=req.workload_profile)
+            pricing.update(pricing_tier=options.pricing_tier, workload_profile=options.workload_profile)
             assessed = await asyncio.to_thread(assess_design, spec, options)
             result = {
                 "estimate": assessed.cost_estimate,

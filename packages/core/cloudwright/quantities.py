@@ -38,6 +38,23 @@ PRICING_QUANTITIES = {
 }
 _OTHER_QUANTITIES = {"max_instances", "min_count", "num_cache_nodes", "replicas", "shard_count"}
 _QUANTITIES = PRICING_QUANTITIES | _OTHER_QUANTITIES
+# The settings that say how many instances, nodes or tasks a component has.
+INSTANCE_COUNTS = {
+    "count",
+    "desired_count",
+    "initial_node_count",
+    "instance_count",
+    "max_instances",
+    "min_count",
+    "min_instances",
+    "min_tasks",
+    "node_count",
+    "num_cache_nodes",
+    "num_nodes",
+    "replicas",
+    "shard_count",
+    "shards",
+}
 
 _NUMBER_TEXT = re.compile(r"\s*([0-9]{1,15})(\.[0-9]{1,6})?\s*")
 

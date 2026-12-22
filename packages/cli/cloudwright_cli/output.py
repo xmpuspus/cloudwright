@@ -177,7 +177,7 @@ def _classify_error(e: Exception) -> str:
         return "invalid_yaml"
     if "validation" in type(e).__name__.lower():
         return "validation_error"
-    if isinstance(e, ValueError):
+    if isinstance(e, (ValueError, typer.BadParameter)):
         return "value_error"
     if isinstance(e, PermissionError):
         return "permission_denied"

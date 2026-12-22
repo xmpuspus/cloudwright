@@ -901,6 +901,26 @@ def test_a_comparison_with_gke_shows_the_nodes_that_google_adds(bundled_engine, 
     assert gcp.key_differences == [*difference, "gke instead of eks"]
 
 
+def test_a_comparison_shows_the_added_nodes_of_each_cluster(bundled_engine):
+    parts = [
+        Component(id=f"cluster{n}", service="eks", provider="aws", label="Cluster", config={"node_count": 4})
+        for n in range(7)
+    ]
+    spec = ArchSpec(name="Clusters", provider="aws", region="us-east-1", components=parts)
+    [gcp] = bundled_engine.compare_providers(spec, ["gcp"])
+    assert sum("6 nodes in place of 4" in line for line in gcp.key_differences) == 7
+
+
+def test_a_comparison_leaves_out_the_check_results_of_the_source_design(bundled_engine):
+    from cloudwright.design_constraints import DesignOptions, assess_design
+
+    spec = assess_design(_ec2_spec(instance_type="m5.large"), DesignOptions(provider="aws"))
+    spec.metadata["critique"] = {"score": 90}
+    [gcp] = bundled_engine.compare_providers(spec, ["gcp"])
+    assert not {"requirements", "design_pricing", "critique"} & gcp.spec.metadata.keys()
+    assert "requirements" in spec.metadata
+
+
 def test_a_comparison_does_not_export_the_terraform_module_of_the_source_cloud(bundled_engine):
     from cloudwright.exporter.terraform import render
 

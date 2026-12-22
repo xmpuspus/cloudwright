@@ -822,8 +822,9 @@ class CostEngine:
             moved = []
             if region != source_region and source_region not in REGION_MAP.get(spec_provider, {}):
                 moved = [f"Region {region} in place of {source_region}"]
-            # A Terraform module of the design creates resources of its own cloud.
-            metadata = {key: value for key, value in spec.metadata.items() if key not in ("gcp_region", "modules")}
+            # These entries describe the design on its own cloud: its place, Terraform modules and check results.
+            source_only = {"gcp_region", "modules", "requirements", "design_pricing", "critique"}
+            metadata = {key: value for key, value in spec.metadata.items() if key not in source_only}
             mapped_components: list[Component] = []
             differences: list[str] = []
             missing_sizes: list[str] = []
@@ -917,7 +918,7 @@ class CostEngine:
                     spec=alt_spec.model_copy(update={"cost_estimate": alt_estimate}),
                     pricing_confidence=alt_estimate.pricing_confidence,
                     pricing_confidence_detail=alt_estimate.pricing_confidence_detail,
-                    key_differences=(moved + missing_sizes + differences)[:5],
+                    key_differences=moved + (missing_sizes + differences)[:5],
                 )
             )
 

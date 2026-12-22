@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from cloudwright.cost import CostEngine
+from cloudwright.design_constraints import DesignOptions, assess_design
 from cloudwright.designer import Architect
 from cloudwright.errors import SpecValueError
 from cloudwright.spec import ArchSpec, Component
@@ -231,6 +232,34 @@ def test_cost_route_reprices_a_saved_quote_under_the_requested_tier_and_workload
     _cost_request(client, saved)
     result = _cost_request(client, saved, pricing_tier="reserved_1yr", workload_profile="large")
     assert result["estimate"] == fresh.model_dump(mode="json")
+
+
+@pytest.mark.parametrize("assess", [False, True])
+def test_cost_route_refuses_a_bad_quantity_with_and_without_an_assessment(client, assess):
+    body = {"spec": _spec(-1).model_dump(), "assess_requirements": assess, "compare_providers": ["gcp"]}
+    response = client.post("/api/cost", json=body)
+    assert response.status_code == 422
+    assert response.json() == {"detail": QUANTITY_REASON}
+
+
+@pytest.mark.parametrize("path", ["/api/modify", "/api/modify/stream"])
+def test_modify_refuses_a_design_that_does_not_match_the_schema(client, path):
+    body = _body(path)
+    body["spec"]["connections"] = [{"source": "web", "target": "web", "estimated_monthly_gb": -1}]
+    response = client.post(path, json=body)
+    assert response.status_code == 400
+    assert response.json()["code"] == "invalid_spec"
+
+
+def test_cost_route_assesses_with_the_saved_rate_unless_the_request_sets_one(client):
+    options = DesignOptions(pricing_tier="reserved_3yr", workload_profile="large")
+    saved = assess_design(_spec(), options)
+    result = _cost_request(client, saved, assess_requirements=True)
+    assert result["estimate"]["monthly_total"] == saved.cost_estimate.monthly_total
+    chosen = _cost_request(client, saved, assess_requirements=True, pricing_tier="on_demand", workload_profile="small")[
+        "estimate"
+    ]
+    assert (chosen["pricing_tier"], chosen["workload_profile"]) == ("on_demand", "small")
 
 
 def test_cost_route_assesses_requirements_with_the_saved_design_provider(client):

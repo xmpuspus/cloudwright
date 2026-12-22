@@ -38,7 +38,7 @@ cloudwright design <description> [options]
 
 | Option | Default | Description |
 |---|---|---|
-| `--provider` | see description | Cloud provider: `aws`, `gcp`, `azure`, `databricks`. A new design uses the one provider that the description names, or `aws` if it names none. |
+| `--provider` | see description | Cloud provider: `aws`, `gcp`, `azure`, `databricks`. Without this flag, a new design uses the one provider in the description, or the cloud that its services and region show. The default is `aws`. |
 | `--availability` | none | Availability target, as a fraction or a percent |
 | `--pricing-tier` | `on_demand` | `on_demand`, `reserved_1yr`, `reserved_3yr` or `spot` |
 | `--workload-profile` | the design's own | `small`, `medium`, `large` or `enterprise` |

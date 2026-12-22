@@ -100,7 +100,7 @@ def compare(
     totals_table.add_column("Key Differences", style="dim", overflow="fold")
 
     for alt in comparisons:
-        diffs = "(baseline)" if alt is baseline else ", ".join(alt.key_differences[:3])
+        diffs = "(baseline)" if alt is baseline else ", ".join(alt.key_differences)
         totals_table.add_row(
             alt.provider.upper(),
             escape(regions[alt.provider]),

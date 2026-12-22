@@ -419,6 +419,9 @@ CLOUD_KEYWORDS = {
 DESIGN_REASONING_SYSTEM = f"""You are an experienced cloud architect. Given a system request,
 write 6-12 bullet points describing the architecture you would design.
 
+Use the cloud that the request names or implies, for example by a service such as GKE or by a region.
+If it implies none, use AWS.
+
 Cover (in plain language, NO JSON, NO markdown code blocks):
 - Components needed (databases, compute, queues, caches, gateways) with WHY each is chosen
 - Connections between components: which calls which, sync vs async, what protocol

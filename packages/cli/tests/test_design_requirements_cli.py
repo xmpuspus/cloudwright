@@ -32,6 +32,48 @@ def _run(directory, *args):
     return result.stdout
 
 
+def _gcp_design(name, region):
+    job = {"id": "job", "service": "cloud_run", "provider": "gcp", "label": "Job"}
+    return json.dumps({"name": name, "provider": "gcp", "region": region, "components": [job]})
+
+
+@pytest.mark.parametrize("output_flags", [(), ("--yaml",)])
+def test_a_generated_design_with_square_brackets_is_shown_and_saved(tmp_path, monkeypatch, output_flags):
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    text = "Shop [/x]"
+    spec = ArchSpec.from_file(FIXTURES / "base.yaml").model_copy(update={"name": text})
+    spec.components[0].label = text
+    next(part for part in spec.components if part.service == "rds").config["engine"] = "[/x]"
+
+    class ModelDouble:
+        model_name = "fixture"
+        pricing = {"input": 0.0, "output": 0.0}
+
+        def generate(self, messages, system, max_tokens):
+            return spec.to_json(), {}
+
+        generate_fast = generate
+
+    monkeypatch.setattr("cloudwright.designer.get_llm", ModelDouble)
+    saved = tmp_path / "shop.yaml"
+    result = CliRunner().invoke(app, ["design", "Design a small shop", *output_flags, "--output", str(saved)])
+    assert result.exit_code == 0, result.output
+    assert text in result.output
+    assert ArchSpec.from_file(saved).name == text
+
+
+def test_a_misspelled_provider_is_an_input_error_in_json():
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    result = CliRunner().invoke(app, ["--json", "cost", str(FIXTURES / "base.yaml"), "--compare", "gpc"])
+    assert result.exit_code == 1
+    error = json.loads(result.stdout)["error"]
+    assert error["code"] == "value_error" and "gpc" in error["message"]
+
+
 @pytest.mark.parametrize("output_flags", [(), ("--yaml",)])
 def test_offline_template_has_matching_machine_and_human_requirements(tmp_path, output_flags):
     args = (
@@ -98,7 +140,7 @@ def test_cli_migration_only_constrains_an_explicit_provider(flags, expected_prov
 
         def generate(self, messages, system, max_tokens):
             calls.append(system)
-            return '{"name":"Imported GCP plan","provider":"gcp","region":"us-central1","components":[]}', {}
+            return _gcp_design("Imported GCP plan", "us-central1"), {}
 
     class FixtureArchitect(Architect):
         def __init__(self, **_):
@@ -187,7 +229,7 @@ def test_generated_cli_design_only_constrains_a_supplied_region(monkeypatch, reg
             return "Use the Europe region for the job.", {}
 
         def generate_fast(self, messages, system, max_tokens):
-            return '{"name":"Batch job","provider":"gcp","region":"europe-west1","components":[]}', {}
+            return _gcp_design("Batch job", "europe-west1"), {}
 
     monkeypatch.setattr("cloudwright.designer.get_llm", ModelDouble)
     runner = CliRunner()

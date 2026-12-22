@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,7 @@ from cloudwright.cost import CostEngine
 from cloudwright.critique import CritiqueFinding, CritiqueReport
 from cloudwright.design_constraints import DesignOptions, assess_design
 from cloudwright.designer import Architect, _build_constraint_prompt
+from cloudwright.errors import SpecValueError
 from cloudwright.parsing import _parse_arch_spec
 from cloudwright.prompts import COMPARISON_SYSTEM, IMPORT_SYSTEM, MIGRATION_SYSTEM
 from cloudwright.spec import ArchSpec, Component, Connection, Constraints
@@ -98,6 +100,7 @@ def test_aws_template_cannot_be_moved_to_a_google_region():
     [
         (f"Compare this {TEMPLATE_DESCRIPTION} against GCP", COMPARISON_SYSTEM),
         (f"Please compare this {TEMPLATE_DESCRIPTION} to a second design", COMPARISON_SYSTEM),
+        (f"Can you do a cost comparison of this {TEMPLATE_DESCRIPTION}?", COMPARISON_SYSTEM),
         (f"Can you please compare this {TEMPLATE_DESCRIPTION} with GCP?", COMPARISON_SYSTEM),
         ("How can we compare RDS and Aurora?", COMPARISON_SYSTEM),
         ("How should I compare Cloud Run and App Engine?", COMPARISON_SYSTEM),
@@ -481,6 +484,164 @@ def test_automatic_repair_keeps_existing_component_ids(proposal):
     if proposal == "add-controls":
         critique = result.metadata["critique"]
         assert critique["blocking_after"] < critique["blocking_before"]
+
+
+def _small_design(**database):
+    return ArchSpec(
+        name="Before",
+        provider="aws",
+        region="eu-west-1",
+        components=[
+            Component(id="web", service="ec2", provider="aws", label="Web", config={"count": 6, "zone": "eu-west-1a"}),
+            Component(id="db", service="rds", provider="aws", label="DB", config=database),
+        ],
+    )
+
+
+@pytest.fixture
+def one_finding(monkeypatch):
+    """The review finds one serious problem in the first design, and none in the repair."""
+
+    def critique(spec, *args, **kwargs):
+        findings = [CritiqueFinding("high", "linter", "example", "Before")] if spec.name == "Before" else []
+        return CritiqueReport(80, "B", findings)
+
+    monkeypatch.setattr("cloudwright.critique.critique", critique)
+
+
+def _repair(original, candidate, limits=None):
+    candidate.name = "After"
+    llm = ModelDouble(generated=original.to_json(), repaired=candidate.to_json())
+    result = Architect(llm=llm, two_stage=False).design(GENERATED_DESCRIPTION, limits)
+    assert llm.calls == ["generate", "generate_fast"]
+    return result
+
+
+@pytest.mark.parametrize("count", [1, None])
+def test_a_repair_keeps_the_places_and_the_counts_of_the_design(one_finding, count):
+    original = _small_design()
+    candidate = original.model_copy(update={"region": "us-east-1", "provider": "gcp"}, deep=True)
+    web, database = candidate.components
+    web.config = {"desired_count": 1, "region": "us-east-1", "auto_scaling": True}
+    if count is not None:
+        web.config["count"] = count
+    database.config["region"] = "us-east-1"
+    result = _repair(original, candidate)
+    assert (result.name, result.provider, result.region) == ("After", "aws", "eu-west-1")
+    web, database = result.components
+    assert {key: web.config[key] for key in ("count", "zone", "auto_scaling")} == {
+        "count": 6,
+        "zone": "eu-west-1a",
+        "auto_scaling": True,
+    }
+    assert not {"region", "desired_count"} & web.config.keys()
+    assert "region" not in database.config
+
+
+@pytest.mark.parametrize("change", [{"service": "lambda"}, {"provider": "gcp"}])
+def test_a_repair_cannot_replace_a_component(one_finding, change):
+    original = _small_design()
+    candidate = original.model_copy(deep=True)
+    candidate.components[0] = candidate.components[0].model_copy(update=change)
+    assert _repair(original, candidate).name == "Before"
+
+
+def test_a_repair_can_fix_a_single_zone_database_under_an_availability_target(one_finding):
+    original = _small_design(multi_az=False)
+    limits = Constraints(availability=99.99)
+    before = assess_design(original.model_copy(update={"constraints": limits}), DesignOptions())
+    assert _requirements(before)["availability"]["status"] == "violated"
+    candidate = original.model_copy(deep=True)
+    candidate.components[1].config["multi_az"] = True
+    result = _repair(original, candidate, limits)
+    assert result.name == "After" and result.components[1].config["multi_az"] is True
+    assert _requirements(result)["availability"]["status"] == "unknown"
+
+
+def test_a_repair_cannot_break_the_availability_target(one_finding):
+    limits = Constraints(availability=99.99)
+    original = _small_design(multi_az=True)
+    candidate = original.model_copy(deep=True)
+    candidate.components[1].config["multi_az"] = False
+    assert _repair(original, candidate, limits).name == "Before"
+
+
+@pytest.mark.parametrize("two_stage", [False, True])
+@pytest.mark.parametrize("request_text", ["Serve orders on a GKE cluster with Cloud SQL", "Build a web service"])
+def test_a_request_without_a_provider_name_does_not_require_aws(request_text, two_stage):
+    google = ArchSpec(
+        name="Orders",
+        provider="gcp",
+        region="us-central1",
+        components=[Component(id="api", service="cloud_run", provider="gcp", label="API")],
+    )
+    llm = ModelDouble(generated=google.to_json(), repaired=google.to_json())
+    spec = Architect(llm=llm, two_stage=two_stage, repair=False).design(request_text)
+    assert not any("Cloud provider:" in prompt for prompt in llm.system_prompts)
+    assert spec.metadata["design_pricing"]["provider"] is None
+    assert _requirements(spec)["region"]["status"] == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("instruction", "provider", "status"),
+    [("Move it all to Google Cloud", None, "unknown"), ("Rename the store", "aws", "violated")],
+)
+def test_an_edit_that_names_another_cloud_ends_the_first_provider_requirement(instruction, provider, status):
+    store = Component(id="store", service="s3", provider="aws", label="Store")
+    original = ArchSpec(name="Files", provider="aws", region="us-east-1", components=[store])
+    original = assess_design(original, DesignOptions(provider="aws"))
+    moved = store.model_copy(update={"service": "cloud_storage", "provider": "gcp"})
+    google = original.model_copy(update={"provider": "gcp", "region": "us-central1", "components": [moved]})
+    llm = ModelDouble(generated=google.to_json(), repaired=google.to_json())
+    updated = Architect(llm=llm, two_stage=False, repair=False).modify(original, instruction)
+    assert updated.metadata["design_pricing"]["provider"] == provider
+    assert _requirements(updated)["region"]["status"] == status
+
+
+def test_a_template_takes_a_region_that_the_catalog_does_not_price():
+    llm = ModelDouble()
+    spec = Architect(llm=llm).design(TEMPLATE_DESCRIPTION, Constraints(regions=["eu-central-1"]))
+    assert llm.calls == []
+    assert spec.region == "eu-central-1"
+    assert _requirements(spec)["region"]["status"] == "unknown"
+
+
+def test_a_region_of_another_cloud_leaves_out_the_aws_template():
+    google = ArchSpec(name="Shop", provider="gcp", region="europe-west1")
+    llm = ModelDouble(generated=google.to_json())
+    request = "three-tier 3-tier web app with RDS and ALB"
+    assert Architect(llm=llm, two_stage=False, repair=False).design(request).metadata["template_name"]
+    spec = Architect(llm=llm, two_stage=False, repair=False).design(request, Constraints(regions=["europe-west1"]))
+    assert spec.name == "Shop"
+
+
+def test_a_design_without_components_meets_no_requirement():
+    limits = Constraints(budget_monthly=100, regions=["us-east-1"], data_residency=["us"])
+    spec = ArchSpec(name="Empty", provider="aws", region="us-east-1", constraints=limits)
+    results = _requirements(assess_design(spec, DesignOptions(provider="aws")))
+    assert {results[name]["status"] for name in ("budget", "region")} == {"unknown"}
+    assert {results[name]["reason"] for name in ("budget", "region")} == {"The design has no components."}
+
+
+@pytest.mark.parametrize("limit", ["budget_monthly", "availability"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_a_design_request_needs_finite_limits(limit, value):
+    llm = ModelDouble()
+    with pytest.raises(SpecValueError, match="must be a finite number"):
+        Architect(llm=llm).design(TEMPLATE_DESCRIPTION, Constraints(**{limit: value}))
+
+
+def test_a_refused_quantity_shows_its_reason_without_a_budget():
+    proposal = _small_design()
+    proposal.components[0].config["count"] = -1
+    budget = _requirements(assess_design(proposal, DesignOptions()))["budget"]
+    assert budget["status"] == "unknown" and "count of web" in budget["reason"]
+
+
+def test_a_long_run_of_spaces_does_not_slow_down_the_request_check():
+    start = time.perf_counter()
+    Architect._select_system_prompt("a. " + " " * 20000 + "x")
+    assert time.perf_counter() - start < 5
 
 
 def test_an_explicit_modify_request_can_remove_a_component():

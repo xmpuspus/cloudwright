@@ -94,7 +94,8 @@ A replaced database or bucket can lose its data.
 - **`cost --compare` works with `--json`.** Before, the JSON output left out the other providers. Both commands now
   refuse a misspelled provider.
 - **A comparison with another cloud keeps the node count and the disk size of the design.** If GKE must start more
-  nodes, the list of differences shows both numbers. The MCP tool `compare_providers` no longer needs a model key.
+  nodes, the list of differences shows both numbers. The compared design does not carry the check results of the
+  first design. The MCP tool `compare_providers` no longer needs a model key.
 - A list or a mapping as a size or database class no longer stops an estimate. The estimate lists that
   component as unpriced.
 - **`cloudwright cost` calculates the price again by default.** Use `--saved` to see the price in the file.
@@ -112,15 +113,23 @@ A replaced database or bucket can lose its data.
 
 ### Design requirements
 
-- **A design keeps the region, provider and instance counts that you give, and says if it misses your budget.**
-  A new design carries four results: budget, region, availability and policy. Each one is `met`, `violated` or
-  `unknown`. See [Design requirements](docs/design-requirements.md).
+- **A new design says if it misses your budget.** It carries four results: budget, region, availability and policy.
+  Each one is `met`, `violated` or `unknown`. See [Design requirements](docs/design-requirements.md).
+- **An automatic fix keeps the region, the services and the instance counts of the design.** If the checks find a
+  serious problem in a new design, Cloudwright asks the model once to fix it. Before, the fix could also change these.
+- A bundled template has its own instance counts and sizes. If your request names another number, change it with
+  `cloudwright modify` or in the file.
 - `cloudwright design` has `--availability`, `--pricing-tier` and `--workload-profile`. It prints the results and the
   pricing confidence, and puts the results in `data.requirements`. A violated result does not change the exit status,
   which stays 0. Read the results in a script.
-- `--provider` and `--region` have no default now, also in the MCP design tool and the web API. A design uses the
-  provider that the description mentions, or AWS. A region is a requirement only when you give one.
-- The web cost API accepts `pricing_tier`, `workload_profile`, `require_known` and `assess_requirements`.
+- `--provider` and `--region` have no default now, also in the MCP design tool and the web API. A provider is a
+  requirement only if you give it, or if the description mentions one. In other cases, the model chooses the cloud from
+  the services and the region of the request. If they do not show a cloud, it uses AWS. A region is a requirement only
+  if you give it.
+- The web cost API accepts `pricing_tier`, `workload_profile`, `require_known` and `assess_requirements`. An
+  assessment uses the rate and the workload of the design, unless the request sets them.
+- The price of a new design leaves out a part without a known price, and `unpriced_components` lists it. Before, that
+  part had a placeholder price.
 - The MCP `compare_providers` tool uses the local service mappings and needs no model key.
 - A request that a bundled template matches runs without a model key.
 - **The web streams no longer send the text of an unexpected error to the browser.** They send

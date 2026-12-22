@@ -13,12 +13,13 @@ from cloudwright.designer import (
     _design_input,
     _match_template_for_design,
     _normalize_provider,
-    design_provider_default,
+    requested_provider,
 )
 from cloudwright.llm import configured_provider
 from cloudwright.prompts import DESIGN_REASONING_SYSTEM, DESIGN_SYSTEM
 from cloudwright.validator import Validator
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.syntax import Syntax
 from rich.table import Table
@@ -36,7 +37,8 @@ def design(
     provider: Annotated[
         str | None,
         typer.Option(
-            help="Cloud provider (new designs use the named provider or AWS)", autocompletion=_complete_provider
+            help="Require a cloud provider. Without it, the description decides, and AWS is the default",
+            autocompletion=_complete_provider,
         ),
     ] = None,
     region: Annotated[str | None, typer.Option(help="Require a deployment region")] = None,
@@ -65,7 +67,7 @@ def design(
     except ValueError as e:
         emit_error(ctx, e)
     if provider is None and system == DESIGN_SYSTEM:
-        provider = design_provider_default(description)
+        provider = requested_provider(description)
     constraints = Constraints(
         regions=[region] if region else [],
         budget_monthly=budget,
@@ -81,7 +83,9 @@ def design(
             "workload_profile": workload_profile,
             "user_prompt_preview": _design_input(description, constraints),
         }
-        template = _match_template_for_design(description, provider) if system == DESIGN_SYSTEM else None
+        template = None
+        if system == DESIGN_SYSTEM:
+            template = _match_template_for_design(description, provider, constraints.regions)
         if template is not None and template[1] >= TEMPLATE_MIN_CONFIDENCE:
             emit_dry_run(ctx, {**details, "template": template[0]["name"], "stages": []})
         model = projection_model = None
@@ -148,8 +152,8 @@ def design(
         console.print(
             Panel(
                 Syntax(yaml_str, "yaml", theme="monokai", word_wrap=True),
-                title=f"[bold cyan]{spec.name}[/bold cyan]",
-                subtitle=f"{spec.provider.upper()} / {spec.region}",
+                title=f"[bold cyan]{escape(spec.name)}[/bold cyan]",
+                subtitle=escape(f"{spec.provider.upper()} / {spec.region}"),
             )
         )
         _print_cost_table(spec)
@@ -160,7 +164,7 @@ def design(
         return
 
     # Default: ASCII diagram + auto-save + next steps
-    console.print(render_ascii(spec))
+    console.print(render_ascii(spec), markup=False)
     _print_cost_table(spec)
     _print_requirements(spec)
 
@@ -205,9 +209,9 @@ def _print_cost_table(spec) -> None:
         svc_label = service.service if service else item.service
         table.add_row(
             item.component_id,
-            svc_label,
+            escape(svc_label),
             f"${item.monthly:,.2f}",
-            item.notes,
+            escape(item.notes),
         )
 
     console.print(table)
@@ -227,5 +231,5 @@ def _print_requirements(spec) -> None:
     table.add_column("Status")
     table.add_column("Reason")
     for item in requirements:
-        table.add_row(item["name"].title(), item["status"], item["reason"])
+        table.add_row(item["name"].title(), item["status"], escape(item["reason"]))
     console.print(table)

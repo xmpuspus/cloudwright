@@ -390,7 +390,7 @@ def test_design_keeps_automatic_provider_choice_and_the_assessed_quote(client, r
     assert response.status_code == 200
     price_engine.assert_not_called()
     request = architect.design.call_args
-    assert request.kwargs["provider"] == "gcp"
+    assert request.kwargs == {}  # The designer reads the provider from the description.
     assert request.args[1] is None
 
     if route.endswith("/stream"):

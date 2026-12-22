@@ -13,6 +13,7 @@ from cloudwright.session_store import SessionStore
 from rich.console import Console
 from rich.live import Live
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Prompt
 from rich.rule import Rule
@@ -161,8 +162,7 @@ def _run_terminal_chat(resume: str | None = None, debug: bool = False) -> None:
                 session = store.load(name)
                 console.print(f"[cyan]Loaded session: {name}[/cyan]")
                 if session.current_spec:
-                    console.print(Rule(f"[bold cyan]{session.current_spec.name}[/bold cyan]"))
-                    console.print(render_ascii(session.current_spec))
+                    _print_diagram(session.current_spec)
             except FileNotFoundError:
                 console.print(f"[yellow]Session {name!r} not found.[/yellow]")
             continue
@@ -181,15 +181,14 @@ def _run_terminal_chat(resume: str | None = None, debug: bool = False) -> None:
             if not session.current_spec:
                 console.print("[yellow]No architecture yet.[/yellow]")
             else:
-                console.print(Rule(f"[bold cyan]{session.current_spec.name}[/bold cyan]"))
-                console.print(render_ascii(session.current_spec))
+                _print_diagram(session.current_spec)
             continue
 
         if text == "/yaml":
             if not session.current_spec:
                 console.print("[yellow]No architecture yet.[/yellow]")
             else:
-                console.print(Rule(f"[bold cyan]{session.current_spec.name}[/bold cyan]"))
+                console.print(Rule(f"[bold cyan]{escape(session.current_spec.name)}[/bold cyan]"))
                 console.print(Syntax(session.current_spec.to_yaml(), "yaml", theme="monokai", word_wrap=True))
             continue
 
@@ -286,8 +285,7 @@ def _run_terminal_chat(resume: str | None = None, debug: bool = False) -> None:
             except Exception:
                 pass
 
-        console.print(Rule(f"[bold cyan]{spec.name}[/bold cyan]"))
-        console.print(render_ascii(spec))
+        _print_diagram(spec)
 
         if spec.cost_estimate:
             print_cost_summary(spec)
@@ -298,7 +296,13 @@ def _run_terminal_chat(resume: str | None = None, debug: bool = False) -> None:
 
         suggestions = spec.metadata.get("suggestions", [])
         if suggestions:
-            console.print(f"[dim]Try: {' | '.join(repr(s) for s in suggestions[:3])}[/dim]")
+            console.print(f"[dim]Try: {escape(' | '.join(repr(s) for s in suggestions[:3]))}[/dim]")
+
+
+def _print_diagram(spec: ArchSpec) -> None:
+    """Show the name and the diagram. A label can hold square brackets, which are not markup."""
+    console.print(Rule(f"[bold cyan]{escape(spec.name)}[/bold cyan]"))
+    console.print(render_ascii(spec), markup=False)
 
 
 def _default_session_id() -> str:

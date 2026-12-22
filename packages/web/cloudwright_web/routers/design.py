@@ -9,9 +9,8 @@ from copy import copy
 
 from cloudwright import ArchSpec, Constraints
 from cloudwright.cost import check_pricing_quantities
-from cloudwright.designer import Architect, _normalize_provider, design_provider_default
+from cloudwright.designer import Architect, _normalize_provider
 from cloudwright.errors import SpecValueError
-from cloudwright.prompts import DESIGN_SYSTEM
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
@@ -43,10 +42,7 @@ class DesignRequest(BaseModel):
         return _normalize_provider(provider)
 
     def provider_options(self) -> dict[str, str]:
-        provider = self.provider
-        if provider is None and Architect._select_system_prompt(self.description) == DESIGN_SYSTEM:
-            provider = design_provider_default(self.description)
-        return {"provider": provider} if provider is not None else {}
+        return {"provider": self.provider} if self.provider is not None else {}
 
     def constraints(self) -> Constraints | None:
         if self.region is None and self.budget_monthly is None and not self.compliance:
@@ -93,11 +89,19 @@ def _model_error(error: Exception, failure: str) -> JSONResponse:
     return error_response("internal_error", "Internal server error", "Check server logs for details", 500)
 
 
-def _check_request_design(spec: ArchSpec) -> None:
+def _read_request_design(data: dict) -> ArchSpec | JSONResponse:
+    """Read the design that a request wants to change, or return the answer for a design that no route can use."""
+    try:
+        spec = ArchSpec.model_validate(data)
+    except Exception as e:
+        return error_response("invalid_spec", str(e), "Check the spec matches the ArchSpec schema", 400)
+    if err := check_component_limit(spec):
+        return err
     try:
         check_pricing_quantities(spec)
     except SpecValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return spec
 
 
 @router.post("/design")
@@ -203,12 +207,11 @@ async def modify(req: ModifyRequest, request: Request):
     check_api_key(request)
     if err := check_rate_limit(request):
         return err
+    spec = _read_request_design(req.spec)
+    if isinstance(spec, JSONResponse):
+        return spec
     try:
         architect = _request_architect()
-        spec = ArchSpec.model_validate(req.spec)
-        if err := check_component_limit(spec):
-            return err
-        _check_request_design(spec)
         try:
             updated = await asyncio.wait_for(asyncio.to_thread(architect.modify, spec, req.instruction), timeout=120)
         except asyncio.TimeoutError:
@@ -222,8 +225,6 @@ async def modify(req: ModifyRequest, request: Request):
             except Exception:
                 log.warning("Cost estimation failed in modify endpoint", exc_info=True)
         return {"spec": updated.model_dump(exclude_none=True), "yaml": updated.to_yaml(), "usage": usage}
-    except HTTPException:
-        raise
     except SpecValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     except Exception as e:
@@ -239,13 +240,9 @@ async def modify_stream(req: ModifyRequest, request: Request):
     # Validate and cap the spec before opening the SSE stream: once
     # StreamingResponse starts, headers/status are already sent and we can no
     # longer turn a bad or oversized spec into a plain 400/422 response.
-    try:
-        spec = ArchSpec.model_validate(req.spec)
-    except Exception as e:
-        return error_response("invalid_spec", str(e), "Check the spec matches the ArchSpec schema", 400)
-    if err := check_component_limit(spec):
-        return err
-    _check_request_design(spec)
+    spec = _read_request_design(req.spec)
+    if isinstance(spec, JSONResponse):
+        return spec
 
     async def event_generator():
         yield sse_event("modifying", message="Applying modifications...")

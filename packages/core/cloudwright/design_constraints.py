@@ -29,6 +29,8 @@ log = logging.getLogger(__name__)
 Status = Literal["met", "violated", "unknown"]
 HIGH_AVAILABILITY_TARGET = 0.995
 PRICING_TIERS = tuple(_PRICING_MULTIPLIERS)
+_NO_COMPONENTS = "The design has no components."
+_RANK = {"violated": 0, "unknown": 1, "met": 2}
 
 
 @dataclass(frozen=True)
@@ -70,6 +72,19 @@ def design_options(
     if not isinstance(profile, str) or profile not in VALID_WORKLOAD_PROFILES:
         profile = None
     return DesignOptions(provider=provider, pricing_tier=pricing_tier, workload_profile=profile)
+
+
+def saved_design_options(spec: ArchSpec) -> DesignOptions:
+    """Read the provider, the rate and the workload that the last assessment used."""
+    saved = spec.metadata.get("design_pricing")
+    saved = saved if isinstance(saved, dict) else {}
+    provider, tier, profile = saved.get("provider"), saved.get("pricing_tier"), saved.get("workload_profile")
+    return design_options(
+        spec,
+        provider=provider if isinstance(provider, str) else None,
+        pricing_tier=tier if tier in PRICING_TIERS else "on_demand",
+        workload_profile=profile if isinstance(profile, str) else None,
+    )
 
 
 def carry_workload_defaults(original: ArchSpec, updated: ArchSpec) -> ArchSpec:
@@ -135,15 +150,18 @@ def _price_design(spec: ArchSpec, options: DesignOptions) -> tuple[ArchSpec, str
 def _budget(spec: ArchSpec, constraints: Constraints, refused: str) -> RequirementResult:
     name = "budget"
     limit = constraints.budget_monthly
+    estimate = spec.cost_estimate
     if limit is None:
-        return RequirementResult(name=name, status="unknown", reason="No monthly budget was supplied.")
+        reason = "No monthly budget was supplied." if estimate else refused
+        return RequirementResult(name=name, status="unknown", reason=reason)
     if not math.isfinite(limit) or limit < 0:
         return RequirementResult(
             name=name, status="violated", reason="The monthly budget must be finite and non-negative."
         )
-    estimate = spec.cost_estimate
     if estimate is None:
         return RequirementResult(name=name, status="unknown", reason=refused, limit=limit)
+    if not spec.components:
+        return RequirementResult(name=name, status="unknown", reason=_NO_COMPONENTS, limit=limit)
     total = estimate.monthly_total
     overrun = round(total - limit, 2)
     if total > limit:
@@ -208,6 +226,8 @@ def _region(spec: ArchSpec, constraints: Constraints, provider: str | None) -> R
             return RequirementResult(
                 name=name, status="unknown", reason="The catalog has no region record for the declared provider."
             )
+    if not spec.components:
+        return RequirementResult(name=name, status="unknown", reason=_NO_COMPONENTS)
     return residency or RequirementResult(
         name=name, status="met", reason="The design's declared locations match the requested scope."
     )
@@ -305,7 +325,7 @@ def requirements_regressed(previous: ArchSpec, proposed: ArchSpec) -> bool:
     before = {item["name"]: item for item in previous.metadata["requirements"]}
     for after in proposed.metadata["requirements"]:
         original = before[after["name"]]
-        if after["status"] != original["status"] and after["status"] != "met":
+        if _RANK[after["status"]] < _RANK[original["status"]]:
             return True
         if after.get("overrun", 0) > original.get("overrun", 0):
             return True

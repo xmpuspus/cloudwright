@@ -35,13 +35,17 @@ def test_package_declares_the_command_that_the_registry_starts():
     [
         ([], None, "stdio"),
         (["--tools", "design, cost", "--transport", "sse"], {"design", "cost"}, "sse"),
-        (["-t", "plan"], {"plan"}, "stdio"),
+        (["-t", "plan", "--transport", "streamable-http"], {"plan"}, "streamable-http"),
     ],
 )
-def test_both_commands_pass_the_options_to_the_server(start, arguments, tools, transport):
-    with patch.object(server, "create_server") as create:
+def test_both_commands_set_up_the_log_and_pass_the_options_to_the_server(start, arguments, tools, transport):
+    with (
+        patch.object(server, "create_server") as create,
+        patch("cloudwright.logging.configure_logging") as configure_logging,
+    ):
         assert start(arguments) == 0
 
+    configure_logging.assert_called_once_with()
     create.assert_called_once_with(tools=tools)
     create.return_value.run.assert_called_once_with(transport=transport)
 

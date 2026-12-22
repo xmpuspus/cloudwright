@@ -69,8 +69,14 @@ class ReleaseSmokeTest(unittest.TestCase):
         self.wheels = self.root / "wheels"
         self.wheels.mkdir()
         for name in smoke.PACKAGES:
-            (self.wheels / f"{name.replace('-', '_')}-{VERSION}-py3-none-any.whl").touch()
+            self.write_wheel(name, smoke.NEEDS.get(name, ()))
         self.env = dict(os.environ)
+
+    def write_wheel(self, name: str, needs) -> None:
+        identifier = f"{name.replace('-', '_')}-{VERSION}"
+        with ZipFile(self.wheels / f"{identifier}-py3-none-any.whl", "w") as wheel:
+            lines = [f"Name: {name}", *(f"Requires-Dist: {need}<2,>={VERSION}" for need in needs)]
+            wheel.writestr(f"{identifier}.dist-info/METADATA", "\n".join(lines))
 
     def assert_stopped(self) -> None:
         with self.assertRaises(ProcessLookupError):
@@ -337,6 +343,15 @@ class ReleaseSmokeTest(unittest.TestCase):
         (self.wheels / "unreviewed.whl").touch()
         with self.assertRaisesRegex(ValueError, "exactly the four"):
             smoke.wheel_files(self.wheels, VERSION)
+
+    def test_a_wheel_must_declare_each_cloudwright_package_that_it_needs(self) -> None:
+        for name, needs in smoke.NEEDS.items():
+            for missing in needs:
+                self.write_wheel(name, needs - {missing})
+                with self.assertRaisesRegex(ValueError, f"^{name} does not declare that it needs {missing}$"):
+                    smoke.wheel_files(self.wheels, VERSION)
+            self.write_wheel(name, needs)
+        self.assertEqual(len(smoke.wheel_files(self.wheels, VERSION)), 4)
 
     def test_ci_tests_the_wheels_after_the_verifier_and_before_the_upload(self) -> None:
         workflow = (smoke.REPOSITORY / ".github/workflows/ci.yml").read_text(encoding="utf-8")

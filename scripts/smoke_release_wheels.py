@@ -28,6 +28,8 @@ REPOSITORY = Path(__file__).resolve().parents[1]
 # The release metadata test holds the tool count that the docs state.
 DOCUMENTED_TOOLS = REPOSITORY / "packages/core/tests/test_release_metadata.py"
 CORE, CLI, WEB, MCP = PACKAGES
+# The check installs these by path, so pip does not notice a wheel that forgets to declare one of them.
+NEEDS = {CLI: {CORE}, WEB: {CORE}, MCP: {CORE, CLI}}
 PROTOCOL = "2025-06-18"
 _VERSIONS = """
 import importlib, json, sys
@@ -78,6 +80,12 @@ def wheel_files(folder: Path, version: str) -> list[Path]:
     paths = [folder.resolve() / f"{name.replace('-', '_')}-{version}-py3-none-any.whl" for name in PACKAGES]
     if set(paths) != set(folder.resolve().iterdir()):
         raise ValueError(f"{folder} must contain exactly the four Cloudwright wheels for {version}")
+    for name, path in zip(PACKAGES, paths, strict=True):
+        with ZipFile(path) as wheel:
+            metadata = wheel.read(f"{path.name.removesuffix('-py3-none-any.whl')}.dist-info/METADATA").decode()
+        declared = set(re.findall(r"^Requires-Dist: ([\w.-]+)", metadata, re.MULTILINE))
+        if missing := NEEDS.get(name, set()) - declared:
+            raise ValueError(f"{name} does not declare that it needs {', '.join(sorted(missing))}")
     return paths
 
 

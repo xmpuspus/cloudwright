@@ -44,11 +44,10 @@ def gcp_resource_location(component: Component, spec: ArchSpec) -> object:
     place = component.config.get(name)
     if fallback and place:
         return place
-    own_region = gcp_region_name(component.config.get("region"))
-    region = own_region or gcp_provider_region(spec)
+    region = gcp_region_name(component.config.get("region")) or gcp_provider_region(spec)
     if not fallback:
         return region
-    if not is_gcp_region(region) or (fallback == "US" and region.startswith("us-") and not own_region):
+    if not is_gcp_region(region) or (fallback == "US" and region.startswith("us-")):
         return fallback
     if component.service != "compute_engine":
         return region

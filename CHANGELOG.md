@@ -20,9 +20,9 @@ A replaced database or bucket can lose its data.
   Cloud Functions and Memorystore always used `us-central1` if the component did not set a place. They now follow a
   Google Cloud region in the design, such as `europe-west4`. Cloud Storage and BigQuery also follow it outside the
   United States, and use `US` inside.
-- **To keep a Google Cloud resource in its place, set `region` in its config**, such as `region: us-central1`. For a
-  bucket or a dataset in `US`, set `location: US`. A virtual machine also reads `zone`. Before, only Memorystore read
-  `region`, so a design that has this key on another service can also move that resource.
+- **To keep a Google Cloud resource in its old place, set `region: us-central1` in its config.** A bucket or a dataset
+  then stays in `US`. Before, only Memorystore read `region`. If another service in your design has this key, its
+  resource can also move.
 - With an AWS or Azure region name in the design, such as `us-east-1`, these resources stay in `us-central1`. The
   Terraform provider then uses `GOOGLE_REGION`, and a Pulumi export uses `us-central1`.
 - A Pulumi export now sets the region of each Cloud SQL instance. Before, the stack configuration set it.

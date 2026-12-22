@@ -177,13 +177,14 @@ def test_a_gcp_resource_follows_the_region_of_the_design(region, zone, location,
         ("cloud_run", "region", "us-central1"),
         ("cloud_functions", "region", "us-central1"),
         ("memorystore", "region", "us-central1"),
-        ("cloud_storage", "region", "us-central1"),
-        ("cloud_storage", "location", "US"),
-        ("bigquery", "region", "us-central1"),
+        ("cloud_storage", "region", "US"),
+        ("cloud_storage", "location", "us-central1"),
+        ("bigquery", "region", "US"),
         ("cloud_sql", "region", "us-central1"),
     ],
 )
 def test_a_component_keeps_its_own_place_in_each_export_and_in_the_price(service, key, place):
+    # The region "us-central1" keeps each service where 1.10.1 put it.
     value = place if key in ("zone", "location") else "us-central1"
     part = Component(id="part", label="Part", provider="gcp", service=service, config={key: value})
     spec = ArchSpec(name="Own place", provider="gcp", region="europe-west4", components=[part])

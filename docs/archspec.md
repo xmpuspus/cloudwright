@@ -181,7 +181,8 @@ A Google Cloud resource follows the region of the design. To put one resource in
 | `compute_engine` | `zone` |
 | `gke`, `cloud_run`, `cloud_functions`, `cloud_storage`, `bigquery` | `location` |
 
-`cloud_storage` and `bigquery` use `US` for a design in the United States, unless you set a place.
+For a region in the United States, `cloud_storage` and `bigquery` use `US`. Set `location` to choose one
+region there.
 
 For `gke`, `node_count` is the total that you want. A cluster in a region has the same number of nodes
 in each of three zones, so the export and the estimate round the total up to a multiple of three.

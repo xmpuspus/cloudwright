@@ -146,8 +146,9 @@ def header_py(spec_name: str) -> list[str]:
 
 
 def _project_name(spec_name: str) -> str:
-    # Pulumi stores this name in each stack, so a name that it already accepts must stay the same.
-    name = _dns_name(spec_name)
+    # Pulumi stores this name in each stack, so a name that worked in 1.10.0 must stay the same.
+    # That release wrote the name without quotes, so YAML dropped outer spaces and text after " #".
+    name = re.split(r"\s#", _dns_name(comment_text(spec_name)))[0].strip()
     if re.fullmatch(r"[a-z0-9.-]+", name):
         return name
     return re.sub(r"[^a-z0-9.-]+", "-", name).strip("-.") or "cloudwright-stack"

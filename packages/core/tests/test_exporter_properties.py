@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import builtins
 import io
+import itertools
 import json
 import keyword
 import random
@@ -101,7 +102,7 @@ HOSTILE_TEXT = (
     "coding: utf-7 +AAo-raise SystemExit",
     '\\"}); process.exit(1); //\r\n${process.env}',
     "x\rimport os\t$${a} $$$${b} %%{c}",
-    "x\u202e\u2066y",
+    "x\u202e\u2066y\ufffe\uffff",
 )
 NOT_NUMBERS = (*HOSTILE_TEXT, ["x"], {"x": 1}, float("inf"), float("nan"))
 
@@ -120,14 +121,16 @@ class UserDict(dict):
 
 
 class BadNumberDict(dict):
-    """Answers every lookup that expects a number or a flag with ``value``."""
+    """Answers ``bad_key`` with ``value`` and records each key that expects a number or a flag."""
 
-    def __init__(self, value):
+    def __init__(self, value=None, bad_key=None):
         super().__init__({"_": None})
-        self.value = value
+        self.value, self.bad_key, self.seen = value, bad_key, set()
 
     def get(self, key, default=None):
-        return default if isinstance(default, str) else self.value
+        if not isinstance(default, str):
+            self.seen.add(key)
+        return self.value if key == self.bad_key else default
 
 
 def _build(parts, text=None):
@@ -227,17 +230,22 @@ def test_a_value_that_is_not_a_number_is_refused_or_never_reaches_the_program(ta
     def shape(source):
         return re.sub(r"\b(?:true|false)\b", "flag", str(_blank(source, target)), flags=re.IGNORECASE)
 
+    compared = set()
     for provider in PROVIDERS:
         for service in SERVICES[provider]:
             spec = _build([(provider, service, "store")])
+            harmless = spec.components[0].config = BadNumberDict()
             expected = shape(RENDERERS[target](spec))
-            for value in NOT_NUMBERS:
-                spec.components[0].config = BadNumberDict(value)
+            # One key at a time, so an error for one key cannot hide the next key.
+            for key, value in itertools.product(sorted(harmless.seen), NOT_NUMBERS):
+                spec.components[0].config = BadNumberDict(value, key)
                 try:
                     source = RENDERERS[target](spec)
                 except (OverflowError, TypeError, ValueError):
                     continue
-                assert shape(source) == expected, (provider, service, value)
+                compared.add((provider, service, key))
+                assert shape(source) == expected, (provider, service, key, value)
+    assert compared
 
 
 def test_terraform_declares_every_variable_and_lookup_that_it_uses():

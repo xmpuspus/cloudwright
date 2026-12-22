@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The web API and the MCP server refuse a plan with a Terraform module block.** A module source in a request can
   point to code from any location. To plan a spec with modules, run `cloudwright plan` on a local file that you trust.
   Upgrade the core, web and MCP packages together.
+- **The web API and the MCP server run a Pulumi program only when the request sets `run_plan` to true.** Earlier
+  versions ignored the setting and ran a preview each time. Pulumi has no check that does not run the program.
 
 ### Fixed
 
@@ -28,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - An unsupported service or provider gives a fixed comment without text from the spec.
+- A Pulumi program asks for `dbPassword` only when it has a database or an Azure virtual machine.
+- A Pulumi project name that Pulumi refused, such as `my app`, is now a name that it accepts, such as `my-app`.
 
 ## [1.10.0] - 2026-08-24
 

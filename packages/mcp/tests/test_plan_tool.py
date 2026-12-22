@@ -44,6 +44,19 @@ class TestPlanInfrastructure:
         executable.assert_not_called()
         assert result == {"error": "Terraform module declarations require planning from a trusted local file."}
 
+    @pytest.mark.parametrize("target", ["pulumi-python", "pulumi-ts"])
+    def test_a_default_request_never_runs_a_pulumi_program(self, register_tools, target):
+        import cloudwright_mcp.tools.plan as mod
+
+        with (
+            mock.patch("cloudwright.planner.shutil.which", return_value="/fake/pulumi"),
+            mock.patch("cloudwright.planner._run") as run,
+        ):
+            result = register_tools(mod)["plan_infrastructure"](spec_json=_spec_dict(), target=target)
+
+        run.assert_not_called()
+        assert result["available"] and not result["ok"] and not result["plan_ran"]
+
     def test_an_incompatible_core_returns_an_error(self, monkeypatch, register_tools):
         import cloudwright_mcp.tools.plan as mod
 

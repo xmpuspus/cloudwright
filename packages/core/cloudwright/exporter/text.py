@@ -8,8 +8,8 @@ import unicodedata
 
 # These change the order that an editor shows, so a reviewer can misread the line.
 _BIDI = "\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069"
-# json.dumps leaves these raw. They are controls, line separators or lone surrogates.
-_RAW_IN_JSON = re.compile(f"[\x7f-\x9f\u2028\u2029\ud800-\udfff{_BIDI}]")
+# json.dumps leaves these raw. They are controls, line separators, lone surrogates or two code points that YAML refuses.
+_RAW_IN_JSON = re.compile(f"[\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff{_BIDI}]")
 _RAW_IN_HCL = re.compile(f"[\x00-\x1f\x7f-\x9f\u2028\u2029{_BIDI}]")
 _HCL_ESCAPES = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 

@@ -33,8 +33,9 @@ def register(mcp: FastMCP) -> None:
             bool,
             Field(
                 description=(
-                    "When False (default), only exports and runs `terraform validate` (or "
-                    "the Pulumi login/compile step): no cloud credentials needed, fast. "
+                    "When False (default), only exports and runs `terraform validate`: no "
+                    "cloud credentials needed, fast. A Pulumi target needs True, because "
+                    "Pulumi has no check that does not run the program. "
                     "When True, additionally runs `terraform plan` / `pulumi preview` for a "
                     "real resource diff, which needs cloud credentials and can take longer. "
                     "Neither mode ever applies; there is no apply path in this tool."
@@ -53,8 +54,8 @@ def register(mcp: FastMCP) -> None:
 
         Exports the spec to a throwaway temp directory and runs `terraform init
         -backend=false` + `validate` (no cloud credentials required) as the offline
-        proof of deployability, or the Pulumi equivalent. This is the same read-only
-        planner behind `cloudwright plan`.
+        proof of deployability. A Pulumi target runs only with `run_plan=True`. This is
+        the same read-only planner behind `cloudwright plan`.
 
         Returns `{'tool': str, 'available': bool, 'validated': bool, 'plan_ran': bool,
         'ok': bool, 'summary': {'add','change','destroy'}|None, 'messages': [str],

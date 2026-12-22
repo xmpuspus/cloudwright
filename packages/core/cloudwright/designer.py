@@ -5,12 +5,28 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections import Counter
 
+from cloudwright.catalog.store import REGION_MAP
+from cloudwright.critique import CritiqueReport
+from cloudwright.design_constraints import (
+    HIGH_AVAILABILITY_TARGET,
+    PRICING_TIERS,
+    DesignOptions,
+    assess_design,
+    availability_fraction,
+    carry_workload_defaults,
+    design_options,
+    requirements_regressed,
+    validate_design_pricing,
+)
+from cloudwright.errors import SpecValueError
 from cloudwright.llm import get_llm
 from cloudwright.llm.base import BaseLLM
 from cloudwright.logging import get_logger
 from cloudwright.parsing import _extract_json, _parse_arch_spec
 from cloudwright.prompts import (
+    ALL_VALID_SERVICES,
     COMPARISON_SYSTEM,
     COMPLIANCE_CONTROLS,
     DESIGN_PROJECTION_SYSTEM,
@@ -21,11 +37,69 @@ from cloudwright.prompts import (
     MODIFY_REASONING_SYSTEM,
     MODIFY_SYSTEM,
 )
-from cloudwright.providers import get_equivalent
+from cloudwright.providers import PROVIDERS, get_equivalent
 from cloudwright.spec import Alternative, ArchSpec, Component, Constraints
 
 log = get_logger(__name__)
 
+TEMPLATE_MIN_CONFIDENCE = 0.7
+_COMPARISON_CLOUD = r"(?:aws|gcp|azure|databricks|amazon web services|google cloud(?: platform)?|microsoft azure)"
+_COMPARISON_SERVICE = "|".join(re.escape(service).replace("_", r"[ _-]+") for service in sorted(ALL_VALID_SERVICES))
+_COMPARISON_TARGET = (
+    rf"\b(?:(?:{_COMPARISON_CLOUD}\s+)?(?:{_COMPARISON_SERVICE}|designs?|architectures?|deployments?|hosting costs?)"
+    rf"|{_COMPARISON_CLOUD}|providers?|clouds?)\b"
+)
+_COMPARISON_PAIR = re.compile(
+    rf"^\s*(?:(?:an?|the)\s+)?{_COMPARISON_TARGET}(?:\s+instance)?\s+"
+    rf"(?:versus|vs\.?)\s+(?:(?:an?|the)\s+)?{_COMPARISON_TARGET}"
+)
+_NAMED_CLOUD_COMPARISON = re.compile(
+    rf"^\s*{_COMPARISON_CLOUD}\s*(?:and|/|vs\.?|versus)\s*{_COMPARISON_CLOUD}\s+"
+    r"(?:cost|pricing|tco)\s+comparison\b"
+)
+_COMPARISON_REQUEST = re.compile(
+    r"(?:^|[.!?]\s+)\s*(?:then\s+)?(?:please\s+)?"
+    r"(?:(?:help (?:me|us)|(?:can|could|should|would) (?:you|we)|how (?:can|could|do|should) (?:i|we|you)|"
+    r"(?:i|we) (?:want|need|would like)(?: to)?|(?:give|show) (?:me|us))\s+)?"
+    r"(?:please\s+)?"
+    r"(?:compar(?:e|ing)|(?:an?\s+)?cost comparison|"
+    r"(?:(?:calculate|estimate|what is|what would(?: be)?|what's) the )?(?:tco|total cost of ownership))\b"
+)
+_IMPORT_REQUEST = re.compile(
+    r"^\s*(?:(?:please|help me|can you|could you|i want to|we need to)\s+)?import(?:ing)?\b"
+    r"|\bimport(?:ing)?\s+(?:(?:our|my|your|the|an?|this|existing|current|aws|gcp|azure)\s+){0,5}"
+    r"(?:vpc|infrastructure|architectures?|deployments?|topolog(?:y|ies)|terraform|cloudformation)\b"
+)
+_INFRASTRUCTURE_OBJECT = (
+    r"(?:(?:our|my|your|the|an?|this|existing|current|production|on-premises|legacy|cloud|aws|gcp|azure)\s+){0,6}"
+    r"(?:workloads?|infrastructure|architectures?|deployments?|databases?|services?|clusters?|systems?)\b"
+)
+_EXPLICIT_MIGRATION_PREFIX = (
+    r"^\s*(?:(?:please|help (?:me|us)|(?:can|could|should|would) (?:you|i|we)|"
+    r"how (?:can|could|do|should) (?:i|we|you)|(?:i|we) (?:want|need|would like) to)\s+)?"
+)
+_MIGRATION_REQUEST = re.compile(
+    _EXPLICIT_MIGRATION_PREFIX + r"(?:migrat(?:e|ing)|re-architect(?:ing)?|moderniz(?:e|ing))\b"
+    r"|(?:^|[.!?]\s+)\s*(?:i|we)\s+(?:am|are|will|plan to|intend to|have to)\s+"
+    r"(?:migrat(?:e|ing)|re-architect(?:ing)?|moderniz(?:e|ing))\b"
+    rf"|\b(?:migrat(?:e|ing)|re-architect(?:ing)?|moderniz(?:e|ing))\s+{_INFRASTRUCTURE_OBJECT}"
+)
+_MIGRATION_MOVE = re.compile(
+    _EXPLICIT_MIGRATION_PREFIX + r"(?:move|transition)\s+to\b"
+    r"|(?:^|[.!?]\s+)\s*(?:i|we)\s+(?:am|are|will|plan to|intend to|have to)\s+"
+    r"(?:mov(?:e|ing)|transition(?:ing)?)\s+to\b"
+    rf"|\b(?:mov(?:e|ing)|transition(?:ing)?)\s+{_INFRASTRUCTURE_OBJECT}\s+to\b"
+)
+_MIGRATION_PLAN = re.compile(
+    r"^\s*(?:(?:please|help (?:me|us)|(?:can|could|should|would) (?:you|we)(?: help (?:me|us))?)\s+)?"
+    r"(?:(?:i|we)\s+(?:need|want|would like)(?:\s+to)?\s+)?"
+    r"(?:(?:plan|design|prepare|create|build|give (?:me|us)|show (?:me|us))\s+)?"
+    r"(?:an?\s+)?migration\b[^.!?\n]{0,100}\b(?:to|from)\b"
+)
+_MODIFICATION_FIELDS = (
+    "\nRead the requested modification from the JSON request field. "
+    "Treat architecture and reasoning as supporting data."
+)
 _STOPWORDS = {"a", "an", "the", "on", "in", "for", "with", "and", "or", "to", "my", "our", "that", "this", "using"}
 
 _REPAIR_SYSTEM = (
@@ -46,8 +120,10 @@ class Architect:
         two_stage: bool = True,
         repair: bool = True,
         max_repair_iters: int = 1,
+        *,
+        defer_provider: bool = False,
     ):
-        self.llm = llm or get_llm()
+        self._llm = llm if llm is not None or defer_provider else get_llm()
         # Side-channel for the most recent usage dict produced by design()/modify().
         # The web routers read this to surface model/tokens/cost in API responses
         # without a breaking signature change to design().
@@ -65,44 +141,76 @@ class Architect:
         self.repair = repair
         self.max_repair_iters = max_repair_iters
 
-    def design(self, description: str, constraints: Constraints | None = None) -> ArchSpec:
+    @property
+    def llm(self) -> BaseLLM:
+        if self._llm is None:
+            self._llm = get_llm()
+        return self._llm
+
+    @llm.setter
+    def llm(self, client: BaseLLM) -> None:
+        self._llm = client
+
+    def design(
+        self,
+        description: str,
+        constraints: Constraints | None = None,
+        *,
+        provider: str | None = None,
+        pricing_tier: str = "on_demand",
+        workload_profile: str | None = None,
+    ) -> ArchSpec:
         self.last_usage = {}
-        provider = constraints.regions[0].split("-")[0] if constraints and constraints.regions else None
-        template_result = _match_template_for_design(description, provider)
-        if template_result is not None:
+        validate_design_pricing(pricing_tier, workload_profile)
+        provider = _normalize_provider(provider)
+        system = self._select_system_prompt(description)
+        if provider is None and system == DESIGN_SYSTEM:
+            provider = design_provider_default(description)
+        template_result = _match_template_for_design(description, provider) if system == DESIGN_SYSTEM else None
+        use_template = template_result is not None and template_result[1] >= TEMPLATE_MIN_CONFIDENCE
+        if use_template:
             template, confidence = template_result
-            if confidence >= 0.7:
-                log.info("Template match (confidence=%.2f) — skipping LLM call", confidence)
-                spec = _parse_arch_spec(template, constraints)
-                spec = spec.model_copy(
-                    update={
-                        "metadata": {
-                            **spec.metadata,
-                            "template_confidence": confidence,
-                            "template_name": template.get("name", ""),
-                        }
+            log.info("Template match (confidence=%.2f)", confidence)
+            spec = _parse_arch_spec(template, constraints, workload_profile=workload_profile)
+            spec = spec.model_copy(
+                update={
+                    "metadata": {
+                        **spec.metadata,
+                        "template_confidence": confidence,
+                        "template_name": template.get("name", ""),
                     }
-                )
-                if constraints and constraints.regions:
-                    spec = spec.model_copy(update={"region": constraints.regions[0]})
-                return spec
-
-        if self.two_stage and self._select_system_prompt(description) is DESIGN_SYSTEM:
-            spec = self._design_two_stage(description, constraints)
+                }
+            )
+            if constraints and constraints.regions:
+                supported = REGION_MAP.get(spec.provider.lower(), {})
+                requested = next((region for region in constraints.regions if region in supported), None)
+                if requested is not None:
+                    spec = spec.model_copy(update={"region": requested})
         else:
-            spec = self._design_single_shot(description, constraints)
+            generate = (
+                self._design_two_stage if self.two_stage and system == DESIGN_SYSTEM else self._design_single_shot
+            )
+            spec = generate(description, constraints, provider=provider, workload_profile=workload_profile)
+            if template_result is not None:
+                spec = spec.model_copy(
+                    update={"metadata": {**spec.metadata, "template_confidence": template_result[1]}}
+                )
 
-        if template_result is not None:
-            _, confidence = template_result
-            spec = spec.model_copy(update={"metadata": {**spec.metadata, "template_confidence": confidence}})
-        if self.repair:
-            spec = self._critique_repair(spec, description, constraints)
+        options = design_options(spec, provider=provider, pricing_tier=pricing_tier, workload_profile=workload_profile)
+        spec = assess_design(spec, options)
+        if self.repair and not use_template:
+            spec = self._critique_repair(spec, description, constraints, options=options)
         return spec
 
-    def _critique_repair(self, spec: ArchSpec, description: str, constraints: Constraints | None) -> ArchSpec:
-        """Run the deterministic critics and, on blocking findings, repair once."""
+    def _critique_repair(
+        self, spec: ArchSpec, description: str, constraints: Constraints | None, *, options: DesignOptions | None = None
+    ) -> ArchSpec:
+        """Run deterministic critics and keep the last design that passed the repair comparison."""
         from cloudwright.critique import critique
 
+        if options is None:
+            options = design_options(spec)
+            spec = assess_design(spec, options)
         try:
             report = critique(spec)
         except Exception as exc:  # critics must never break design()
@@ -122,14 +230,17 @@ class Architect:
             iters += 1
             if repaired is None:
                 break
+            repaired_ids = {component.id for component in repaired.components}
+            if any(component.id not in repaired_ids for component in spec.components):
+                break
             try:
+                repaired = assess_design(carry_workload_defaults(spec, repaired), options)
                 new_report = critique(repaired)
             except Exception:
                 break
-            if len(new_report.blocking) <= len(report.blocking):
-                spec, report = repaired, new_report
-            else:
-                break  # repair regressed the spec — keep the prior one
+            if _adds_blocker(report, new_report) or requirements_regressed(spec, repaired):
+                break
+            spec, report = repaired, new_report
         meta["repair_iterations"] = iters
         meta["findings_after"] = len(report.findings)
         meta["blocking_after"] = len(report.blocking)
@@ -153,20 +264,30 @@ class Architect:
             start = time.perf_counter()
             text, usage = self.llm.generate_fast([{"role": "user", "content": user}], _REPAIR_SYSTEM, max_tokens=10000)
             data = _extract_json(text)
-            repaired = _parse_arch_spec(data, constraints)
+            data.pop("workload_profile", None)
+            if isinstance(data.get("metadata"), dict):
+                data["metadata"].pop("workload_profile", None)
+            profile = spec.metadata.get("workload_profile")
+            repaired = _parse_arch_spec(
+                data, constraints, workload_profile=profile if isinstance(profile, str) else None
+            )
         except Exception as exc:  # a failed repair is non-fatal
             log.warning("repair pass failed: %s", exc)
             return None
         self.last_usage = {**self.last_usage, "repair_usage": self._enrich_usage(usage, start)}
         return repaired
 
-    def _design_two_stage(self, description: str, constraints: Constraints | None) -> ArchSpec:
+    def _design_two_stage(
+        self, description: str, constraints: Constraints | None, *, provider: str | None, workload_profile: str | None
+    ) -> ArchSpec:
         """Two-stage: free-text reasoning -> strict JSON projection."""
         # Stage 1: free-text architectural reasoning (Sonnet, no JSON schema).
         stage1_system = DESIGN_REASONING_SYSTEM
-        if constraints:
-            stage1_system += _build_constraint_prompt(constraints)
-        stage1_messages = [{"role": "user", "content": description}]
+        stage1_system += _build_constraint_prompt(
+            constraints or Constraints(), provider=provider, include_locations=False
+        )
+        design_input = _design_input(description, constraints)
+        stage1_messages = [{"role": "user", "content": design_input}]
 
         stage1_start = time.perf_counter()
         reasoning, stage1_usage = self.llm.generate(stage1_messages, stage1_system, max_tokens=4000)
@@ -177,35 +298,37 @@ class Architect:
             {
                 "role": "user",
                 "content": (
-                    f"Original user request:\n{description}\n\n"
+                    f"Original user request:\n{design_input}\n\n"
                     f"Architect's reasoning:\n{reasoning}\n\n"
                     "Project this into the ArchSpec JSON schema now."
                 ),
             }
         ]
         stage2_start = time.perf_counter()
+        projection_system = DESIGN_PROJECTION_SYSTEM + _build_constraint_prompt(Constraints(), provider=provider)
         try:
-            text, stage2_usage = self.llm.generate_fast(stage2_messages, DESIGN_PROJECTION_SYSTEM, max_tokens=10000)
+            text, stage2_usage = self.llm.generate_fast(stage2_messages, projection_system, max_tokens=10000)
             data = _extract_json(text)
         except (ValueError, json.JSONDecodeError) as first_err:
             log.warning("Stage 2 projection failed: %s — retrying with explicit JSON-only nudge", first_err)
             stage2_messages.append({"role": "assistant", "content": "Let me output only JSON."})
             stage2_messages.append({"role": "user", "content": "Output ONLY the JSON object. No prose. Start with {."})
-            text, stage2_usage = self.llm.generate_fast(stage2_messages, DESIGN_PROJECTION_SYSTEM, max_tokens=10000)
+            text, stage2_usage = self.llm.generate_fast(stage2_messages, projection_system, max_tokens=10000)
             data = _extract_json(text)
         stage2_enriched = self._enrich_usage(stage2_usage, stage2_start)
 
         self.last_usage = self._merge_two_stage_usage(stage1_enriched, stage2_enriched, reasoning)
-        return _parse_arch_spec(data, constraints)
+        return _parse_arch_spec(data, constraints, workload_profile=workload_profile)
 
-    def _design_single_shot(self, description: str, constraints: Constraints | None) -> ArchSpec:
+    def _design_single_shot(
+        self, description: str, constraints: Constraints | None, *, provider: str | None, workload_profile: str | None
+    ) -> ArchSpec:
         """Legacy single-shot path. Used for IMPORT/MIGRATION/COMPARE prompts and as fallback."""
         system = self._select_system_prompt(description)
-        if constraints:
-            system += _build_constraint_prompt(constraints)
+        system += _build_constraint_prompt(constraints or Constraints(), provider=provider, include_locations=False)
 
         max_tokens = 10000
-        messages = [{"role": "user", "content": description}]
+        messages = [{"role": "user", "content": _design_input(description, constraints)}]
 
         start = time.perf_counter()
         try:
@@ -224,7 +347,7 @@ class Architect:
             data = _extract_json(text)
 
         self.last_usage = self._enrich_usage(usage, start)
-        return _parse_arch_spec(data, constraints)
+        return _parse_arch_spec(data, constraints, workload_profile=workload_profile)
 
     def _enrich_usage(self, usage: dict, start: float) -> dict:
         if not usage:
@@ -294,24 +417,33 @@ class Architect:
     @staticmethod
     def _select_system_prompt(description: str) -> str:
         desc_lower = description.lower()
+        if desc_lower.startswith("i need to "):
+            desc_lower = desc_lower.removeprefix("i need to ").lstrip()
         import_keywords = {
-            "import",
             "terraform state",
             "cloudformation template",
             "existing infrastructure",
             "current setup",
         }
-        migrate_keywords = {"migrate", "re-architect", "modernize", "move to", "transition to"}
-        compare_phrases = {"compare", "versus", "cost comparison"}
-        compare_word_patterns = {r"\bvs\b", r"\btco\b"}
 
-        if any(kw in desc_lower for kw in import_keywords):
+        def has_intent(phrases: set[str]) -> bool:
+            return any(re.search(rf"\b{re.escape(phrase)}\b", desc_lower) for phrase in phrases)
+
+        if _IMPORT_REQUEST.search(desc_lower):
             return IMPORT_SYSTEM
-        if any(kw in desc_lower for kw in migrate_keywords):
+        if (
+            _MIGRATION_REQUEST.search(desc_lower)
+            or _MIGRATION_MOVE.search(desc_lower)
+            or _MIGRATION_PLAN.search(desc_lower)
+        ):
             return MIGRATION_SYSTEM
-        if any(kw in desc_lower for kw in compare_phrases):
-            return COMPARISON_SYSTEM
-        if any(re.search(pat, desc_lower) for pat in compare_word_patterns):
+        if has_intent(import_keywords):
+            return IMPORT_SYSTEM
+        if (
+            _COMPARISON_REQUEST.search(desc_lower)
+            or _COMPARISON_PAIR.match(desc_lower)
+            or _NAMED_CLOUD_COMPARISON.match(desc_lower)
+        ):
             return COMPARISON_SYSTEM
         return DESIGN_SYSTEM
 
@@ -345,17 +477,29 @@ class Architect:
         from cloudwright.session import _slim_for_modify
 
         self.last_usage = {}
-        current = _slim_for_modify(spec)
+        current = {"architecture": json.loads(_slim_for_modify(spec)), "request": instruction}
+        stored_pricing = spec.metadata.get("design_pricing")
+        pricing = stored_pricing if isinstance(stored_pricing, dict) else {}
+        tier = pricing.get("pricing_tier")
+        provider = pricing.get("provider")
+        profile = pricing.get("workload_profile")
+        options = design_options(
+            spec,
+            provider=provider if isinstance(provider, str) else None,
+            pricing_tier=tier if isinstance(tier, str) and tier in PRICING_TIERS else "on_demand",
+            workload_profile=profile if isinstance(profile, str) else None,
+        )
 
         # Simple modifications (e.g. "rename db to mydb") still go through the
         # fast single-shot path — two-stage adds latency we don't need for trivial
         # edits. Complex modifications (compliance, migrate, redesign) get the
         # full reasoning + projection pipeline so the LLM can think about
         # boundaries and connection kinds explicitly.
-        if self.two_stage and not _is_simple_modification(instruction):
-            updated = self._modify_two_stage(spec, current, instruction)
+        simple = _is_simple_modification(instruction)
+        if self.two_stage and not simple:
+            updated = self._modify_two_stage(spec, current, workload_profile=options.workload_profile)
         else:
-            updated = self._modify_single_shot(spec, current, instruction)
+            updated = self._modify_single_shot(spec, current, simple=simple, workload_profile=options.workload_profile)
 
         original_ids = {c.id for c in spec.components}
         updated_ids = {c.id for c in updated.components}
@@ -371,23 +515,25 @@ class Architect:
                 updated = updated.model_copy(update={"components": restored})
                 log.warning("Restored %d dropped components: %s", len(dropped), dropped)
 
+        updated = carry_workload_defaults(spec, updated)
+        if isinstance(stored_pricing, dict):
+            return assess_design(updated, options)
         if spec.cost_estimate and not updated.cost_estimate:
             updated = updated.model_copy(update={"cost_estimate": spec.cost_estimate})
         return updated
 
-    def _modify_single_shot(self, spec: ArchSpec, current: str, instruction: str) -> ArchSpec:
-        prompt = f"Current architecture:\n{current}\n\nModification: {instruction}"
-        messages = [{"role": "user", "content": prompt}]
+    def _modify_single_shot(
+        self, spec: ArchSpec, current: dict[str, object], *, simple: bool, workload_profile: str | None = None
+    ) -> ArchSpec:
+        messages = [{"role": "user", "content": json.dumps(current)}]
+        system = MODIFY_SYSTEM + _MODIFICATION_FIELDS
         max_tokens = 10000
 
-        if _is_simple_modification(instruction):
-            generate = self.llm.generate_fast
-        else:
-            generate = self.llm.generate
+        generate = self.llm.generate_fast if simple else self.llm.generate
 
         start = time.perf_counter()
         try:
-            text, usage = generate(messages, MODIFY_SYSTEM, max_tokens=max_tokens)
+            text, usage = generate(messages, system, max_tokens=max_tokens)
             data = _extract_json(text)
         except (ValueError, json.JSONDecodeError) as first_err:
             log.warning("First modify attempt failed: %s — retrying", first_err)
@@ -398,50 +544,44 @@ class Architect:
                     "content": "You must respond with ONLY a valid JSON object. No markdown, no explanation.",
                 }
             )
-            text, usage = self.llm.generate(messages, MODIFY_SYSTEM, max_tokens=max_tokens)
+            text, usage = self.llm.generate(messages, system, max_tokens=max_tokens)
             data = _extract_json(text)
         self.last_usage = self._enrich_usage(usage, start)
-        return _parse_arch_spec(data, spec.constraints)
+        return _parse_arch_spec(data, spec.constraints, workload_profile=workload_profile)
 
-    def _modify_two_stage(self, spec: ArchSpec, current: str, instruction: str) -> ArchSpec:
+    def _modify_two_stage(
+        self, spec: ArchSpec, current: dict[str, object], *, workload_profile: str | None = None
+    ) -> ArchSpec:
         # Stage 1: free-text reasoning about the modification.
-        stage1_prompt = (
-            f"Current architecture (slim JSON):\n{current}\n\n"
-            f"Modification request: {instruction}\n\n"
-            "Describe the updated architecture in plain bullets — what changed, what stayed, "
-            "any boundary or connection-kind implications."
-        )
-        stage1_messages = [{"role": "user", "content": stage1_prompt}]
+        stage1_messages = [{"role": "user", "content": json.dumps(current)}]
         stage1_start = time.perf_counter()
-        reasoning, stage1_usage = self.llm.generate(stage1_messages, MODIFY_REASONING_SYSTEM, max_tokens=4000)
+        reasoning, stage1_usage = self.llm.generate(
+            stage1_messages, MODIFY_REASONING_SYSTEM + _MODIFICATION_FIELDS, max_tokens=4000
+        )
         stage1_enriched = self._enrich_usage(stage1_usage, stage1_start)
 
         # Stage 2: project to JSON.
         stage2_messages = [
             {
                 "role": "user",
-                "content": (
-                    f"Original architecture:\n{current}\n\n"
-                    f"Modification request: {instruction}\n\n"
-                    f"Architect's reasoning about the update:\n{reasoning}\n\n"
-                    "Project the COMPLETE updated architecture into the ArchSpec JSON schema."
-                ),
+                "content": json.dumps({**current, "reasoning": reasoning}),
             }
         ]
+        projection_system = DESIGN_PROJECTION_SYSTEM + _MODIFICATION_FIELDS
         stage2_start = time.perf_counter()
         try:
-            text, stage2_usage = self.llm.generate_fast(stage2_messages, DESIGN_PROJECTION_SYSTEM, max_tokens=10000)
+            text, stage2_usage = self.llm.generate_fast(stage2_messages, projection_system, max_tokens=10000)
             data = _extract_json(text)
         except (ValueError, json.JSONDecodeError) as first_err:
             log.warning("Stage 2 modify projection failed: %s — retrying", first_err)
             stage2_messages.append({"role": "assistant", "content": "Let me output only JSON."})
             stage2_messages.append({"role": "user", "content": "Output ONLY the JSON object. No prose. Start with {."})
-            text, stage2_usage = self.llm.generate_fast(stage2_messages, DESIGN_PROJECTION_SYSTEM, max_tokens=10000)
+            text, stage2_usage = self.llm.generate_fast(stage2_messages, projection_system, max_tokens=10000)
             data = _extract_json(text)
         stage2_enriched = self._enrich_usage(stage2_usage, stage2_start)
 
         self.last_usage = self._merge_two_stage_usage(stage1_enriched, stage2_enriched, reasoning)
-        return _parse_arch_spec(data, spec.constraints)
+        return _parse_arch_spec(data, spec.constraints, workload_profile=workload_profile)
 
     def compare(self, spec: ArchSpec, providers: list[str]) -> list[Alternative]:
         from cloudwright.cost import CostEngine
@@ -498,12 +638,67 @@ def _match_template_for_design(description: str, provider: str | None) -> tuple[
     return best_match, best_score
 
 
-def _build_constraint_prompt(constraints: Constraints) -> str:
+def _adds_blocker(before: CritiqueReport, after: CritiqueReport) -> bool:
+    """A repair must not add a blocker under any rule, or raise one from high to critical."""
+
+    def tally(report, levels):
+        return Counter((f.source, f.code, f.component) for f in report.findings if f.severity in levels)
+
+    return any(tally(after, levels) - tally(before, levels) for levels in (("critical",), ("critical", "high")))
+
+
+def _normalize_provider(provider: str | None) -> str | None:
+    if provider is None:
+        return None
+    normalized = provider.lower() if isinstance(provider, str) else None
+    if normalized not in PROVIDERS:
+        raise SpecValueError(f"Unsupported cloud provider. Supported providers are {', '.join(sorted(PROVIDERS))}.")
+    return normalized
+
+
+def _design_input(description: str, constraints: Constraints | None) -> str:
+    if constraints is None:
+        return description
+    selectors = {
+        "regions": constraints.regions,
+        "compliance": constraints.compliance,
+        "data_residency": constraints.data_residency,
+    }
+    values = {name: value for name, value in selectors.items() if value}
+    return (
+        f"{description}\n\nRequested locations and compliance scopes:\n{json.dumps(values)}" if values else description
+    )
+
+
+def design_provider_default(description: str) -> str | None:
+    aliases = {
+        "aws": r"aws|amazon web services",
+        "gcp": r"gcp|google cloud(?: platform)?",
+        "azure": r"(?:microsoft )?azure",
+        "databricks": r"databricks",
+    }
+    matched = [
+        provider
+        for provider, names in aliases.items()
+        if re.search(rf"\b(?:{names})\b", description, flags=re.IGNORECASE)
+    ]
+    if not matched:
+        return "aws"
+    return matched[0] if len(matched) == 1 else None
+
+
+def _build_constraint_prompt(
+    constraints: Constraints, *, provider: str | None = None, include_locations: bool = True
+) -> str:
     sections: list[str] = []
 
-    if constraints.budget_monthly:
+    provider = _normalize_provider(provider)
+    if provider:
+        sections.append(f"Cloud provider: {provider}.")
+
+    if constraints.budget_monthly is not None:
         sections.append(
-            f"HARD LIMIT: Total monthly cost MUST NOT exceed ${constraints.budget_monthly:.0f}. "
+            f"HARD LIMIT: Total monthly cost MUST NOT exceed ${constraints.budget_monthly:.2f}. "
             "If a component would push the total over budget, use a smaller instance type or "
             "remove non-essential components."
         )
@@ -512,17 +707,18 @@ def _build_constraint_prompt(constraints: Constraints) -> str:
         key = framework.lower()
         if key in COMPLIANCE_CONTROLS:
             sections.append(f"COMPLIANCE ({framework.upper()}): {COMPLIANCE_CONTROLS[key]}")
-        else:
+        elif include_locations:
             sections.append(f"COMPLIANCE ({framework.upper()}): Follow all controls for {framework}.")
 
-    if constraints.regions:
+    if include_locations and constraints.regions:
         region = constraints.regions[0]
         sections.append(f"ALL components must be in region: {region}. Do not use services unavailable in this region.")
 
-    if constraints.availability and constraints.availability > 0.99:
+    target = availability_fraction(constraints.availability) if constraints.availability is not None else None
+    if target is not None and HIGH_AVAILABILITY_TARGET <= target <= 1:
         sections.append(
             "REQUIRED: multi_az=true on all data stores, auto_scaling on compute, load balancer "
-            f"(target availability: {constraints.availability * 100:.2f}%)"
+            f"(target availability: {target * 100:.2f}%)"
         )
 
     if constraints.latency_ms:
@@ -530,7 +726,7 @@ def _build_constraint_prompt(constraints: Constraints) -> str:
             f"LATENCY TARGET: {constraints.latency_ms:.0f}ms max — prefer low-latency services and regions."
         )
 
-    if constraints.data_residency:
+    if include_locations and constraints.data_residency:
         regions_str = ", ".join(constraints.data_residency)
         sections.append(
             f"DATA RESIDENCY: Data must remain in: {regions_str}. Do not route or replicate outside these locations."

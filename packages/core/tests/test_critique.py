@@ -53,6 +53,7 @@ class _FakeLLM:
         repaired = (
             '{"name":"repaired","components":['
             '{"id":"web","service":"ec2","provider":"aws","label":"Web","tier":2},'
+            '{"id":"db","service":"rds","provider":"aws","label":"DB","tier":3},'
             '{"id":"mon","service":"cloudwatch","provider":"aws","label":"Monitoring","tier":1}'
             "]}"
         )
@@ -83,6 +84,7 @@ class TestRepairLoop:
         assert meta["repair_iterations"] == 1
         assert meta["blocking_after"] == 0
         assert out.name == "repaired"  # the better spec was kept
+        assert {component.id for component in out.components} == {"web", "db", "mon"}
 
     def test_no_repair_when_no_blocking(self, monkeypatch):
         import cloudwright.critique as crit

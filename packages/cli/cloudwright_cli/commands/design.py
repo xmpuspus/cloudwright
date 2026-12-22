@@ -6,7 +6,17 @@ from typing import Annotated
 import typer
 from cloudwright import Architect, Constraints
 from cloudwright.ascii_diagram import render_ascii, render_next_steps
-from cloudwright.cost import CostEngine
+from cloudwright.design_constraints import validate_design_pricing
+from cloudwright.designer import (
+    TEMPLATE_MIN_CONFIDENCE,
+    _build_constraint_prompt,
+    _design_input,
+    _match_template_for_design,
+    _normalize_provider,
+    design_provider_default,
+)
+from cloudwright.llm import configured_provider
+from cloudwright.prompts import DESIGN_REASONING_SYSTEM, DESIGN_SYSTEM
 from cloudwright.validator import Validator
 from rich.console import Console
 from rich.panel import Panel
@@ -23,59 +33,113 @@ console = Console()
 def design(
     ctx: typer.Context,
     description: Annotated[str, typer.Argument(help="Natural language architecture description")],
-    provider: Annotated[str, typer.Option(help="Cloud provider", autocompletion=_complete_provider)] = "aws",
-    region: Annotated[str, typer.Option(help="Primary region")] = "us-east-1",
+    provider: Annotated[
+        str | None,
+        typer.Option(
+            help="Cloud provider (new designs use the named provider or AWS)", autocompletion=_complete_provider
+        ),
+    ] = None,
+    region: Annotated[str | None, typer.Option(help="Require a deployment region")] = None,
     budget: Annotated[float | None, typer.Option(help="Monthly budget in USD")] = None,
+    availability: Annotated[float | None, typer.Option(help="Availability target as a fraction or percent")] = None,
     compliance: Annotated[
         list[str] | None,
         typer.Option(
             help="Compliance frameworks (hipaa, pci-dss, soc2, fedramp, gdpr)", autocompletion=_complete_compliance
         ),
     ] = None,
+    pricing_tier: Annotated[
+        str, typer.Option(help="Pricing tier (on_demand, reserved_1yr, reserved_3yr, spot)")
+    ] = "on_demand",
+    workload_profile: Annotated[
+        str | None, typer.Option(help="Workload sizing profile (small, medium, large, enterprise)")
+    ] = None,
     output: Annotated[Path | None, typer.Option("--output", "-o", help="Write YAML to file")] = None,
     yaml_output: Annotated[bool, typer.Option("--yaml")] = False,
 ) -> None:
     """Design a cloud architecture from a natural language description."""
+    system = Architect._select_system_prompt(description)
+    try:
+        provider = _normalize_provider(provider)
+        validate_design_pricing(pricing_tier, workload_profile)
+    except ValueError as e:
+        emit_error(ctx, e)
+    if provider is None and system == DESIGN_SYSTEM:
+        provider = design_provider_default(description)
     constraints = Constraints(
         regions=[region] if region else [],
         budget_monthly=budget,
+        availability=availability,
         compliance=compliance or [],
     )
 
     # Dry-run: show what the LLM call would look like
     if ctx.obj and ctx.obj.get("dry_run"):
-        from cloudwright.architect import _build_constraint_prompt
-        from cloudwright.llm.anthropic import GENERATE_MODEL
+        details = {
+            "constraints": constraints.model_dump(exclude_none=True),
+            "pricing_tier": pricing_tier,
+            "workload_profile": workload_profile,
+            "user_prompt_preview": _design_input(description, constraints),
+        }
+        template = _match_template_for_design(description, provider) if system == DESIGN_SYSTEM else None
+        if template is not None and template[1] >= TEMPLATE_MIN_CONFIDENCE:
+            emit_dry_run(ctx, {**details, "template": template[0]["name"], "stages": []})
+        model = projection_model = None
+        model_provider = configured_provider()
+        if model_provider == "openai":
+            from cloudwright.llm import openai
 
-        system = Architect._select_system_prompt(description)
-        if constraints:
-            system += _build_constraint_prompt(constraints)
+            model, projection_model = openai.GENERATE_MODEL, openai.FAST_MODEL
+        elif model_provider == "anthropic":
+            from cloudwright.llm import anthropic
+
+            model, projection_model = anthropic.GENERATE_MODEL, anthropic.FAST_MODEL
+
+        two_stage = system == DESIGN_SYSTEM
+        prompt = (DESIGN_REASONING_SYSTEM if two_stage else system) + _build_constraint_prompt(
+            constraints, provider=provider, include_locations=False
+        )
+        max_tokens = 4000 if two_stage else 10000
+        stages = [{"name": "reasoning" if two_stage else "generation", "model": model, "max_tokens": max_tokens}]
+        if two_stage:
+            stages.append({"name": "projection", "model": projection_model, "max_tokens": 10000})
         emit_dry_run(
             ctx,
             {
-                "model": GENERATE_MODEL,
-                "estimated_tokens": len(system + description) // 4,
-                "max_tokens": 10000,
-                "system_prompt_preview": system[:200],
-                "user_prompt_preview": description,
-                "constraints": constraints.model_dump(exclude_none=True),
+                **details,
+                "model": model,
+                "estimated_tokens": len(prompt + details["user_prompt_preview"]) // 4,
+                "max_tokens": max_tokens,
+                "system_prompt_preview": prompt[:200],
+                "stages": stages,
             },
         )
 
     try:
-        architect = Architect()
+        architect = Architect(defer_provider=True)
+        with console.status("Designing architecture..."):
+            spec = architect.design(
+                description,
+                constraints=constraints,
+                provider=provider,
+                pricing_tier=pricing_tier,
+                workload_profile=workload_profile,
+            )
     except RuntimeError as e:
-        emit_error(ctx, e, action="Set ANTHROPIC_API_KEY or OPENAI_API_KEY")
-
-    with console.status("Designing architecture..."):
-        spec = architect.design(description, constraints=constraints)
-        if spec.provider == "aws" and provider != "aws":
-            spec = spec.model_copy(update={"provider": provider})
-        if spec.region == "us-east-1" and region != "us-east-1":
-            spec = spec.model_copy(update={"region": region})
+        action = "Set ANTHROPIC_API_KEY or OPENAI_API_KEY" if "No LLM provider" in str(e) else ""
+        emit_error(ctx, e, action=action)
+    except ValueError as e:
+        emit_error(ctx, e)
 
     if is_json_mode(ctx):
-        emit_success(ctx, {"spec": spec.model_dump(exclude_none=True), "yaml": spec.to_yaml()})
+        emit_success(
+            ctx,
+            {
+                "spec": spec.model_dump(exclude_none=True),
+                "yaml": spec.to_yaml(),
+                "requirements": spec.metadata.get("requirements", []),
+            },
+        )
         return
 
     yaml_str = spec.to_yaml()
@@ -88,8 +152,8 @@ def design(
                 subtitle=f"{spec.provider.upper()} / {spec.region}",
             )
         )
-        if spec.cost_estimate:
-            _print_cost_table(spec)
+        _print_cost_table(spec)
+        _print_requirements(spec)
         if output:
             output.write_text(yaml_str)
             console.print(f"[green]Saved to {output}[/green]")
@@ -97,10 +161,8 @@ def design(
 
     # Default: ASCII diagram + auto-save + next steps
     console.print(render_ascii(spec))
-
-    if not spec.cost_estimate:
-        spec = spec.model_copy(update={"cost_estimate": CostEngine().estimate(spec)})
     _print_cost_table(spec)
+    _print_requirements(spec)
 
     _print_compliance_flags(spec)
 
@@ -125,14 +187,20 @@ def _print_compliance_flags(spec) -> None:
 
 
 def _print_cost_table(spec) -> None:
-    table = Table(title="Cost Estimate", show_footer=True)
+    estimate = spec.cost_estimate
+    if estimate is None:
+        console.print("Current cost estimate unavailable.")
+        return
+
+    partial = estimate.unpriced_components or estimate.omitted_transfer_connections
+    table = Table(title="Cost Estimate (priced subtotal)" if partial else "Cost Estimate", show_footer=True)
     table.add_column("Component", style="cyan")
     table.add_column("Service")
-    table.add_column("Monthly", justify="right", footer=f"${spec.cost_estimate.monthly_total:,.2f}")
+    table.add_column("Monthly", justify="right", footer=f"${estimate.monthly_total:,.2f}")
     table.add_column("Notes", style="dim")
 
     comp_map = {c.id: c for c in spec.components}
-    for item in spec.cost_estimate.breakdown:
+    for item in estimate.breakdown:
         service = comp_map.get(item.component_id, None)
         svc_label = service.service if service else item.service
         table.add_row(
@@ -142,4 +210,22 @@ def _print_cost_table(spec) -> None:
             item.notes,
         )
 
+    console.print(table)
+    console.print(
+        f"Pricing confidence: {estimate.pricing_confidence}. {estimate.pricing_confidence_detail}",
+        markup=False,
+        highlight=False,
+    )
+
+
+def _print_requirements(spec) -> None:
+    requirements = spec.metadata.get("requirements")
+    if not requirements:
+        return
+    table = Table(title="Design Requirements")
+    table.add_column("Requirement")
+    table.add_column("Status")
+    table.add_column("Reason")
+    for item in requirements:
+        table.add_row(item["name"].title(), item["status"], item["reason"])
     console.print(table)

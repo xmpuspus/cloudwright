@@ -45,6 +45,90 @@ def _sample_cost() -> CostEstimate:
     return CostEstimate(monthly_total=10.0, breakdown=[], currency="USD")
 
 
+def _events(response):
+    return {
+        event["stage"]: event
+        for event in (json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:"))
+    }
+
+
+@pytest.mark.parametrize("path", ["/api/design", "/api/design/stream"])
+def test_design_uses_a_shipped_template_before_resolving_a_provider(client, monkeypatch, path):
+    from cloudwright_web import singletons
+
+    monkeypatch.setattr(singletons, "_architect", None)
+    with patch("cloudwright.designer.get_llm", side_effect=RuntimeError("No LLM provider configured")) as provider:
+        response = client.post(path, json={"description": "AWS three-tier 3-tier web app with RDS and ALB"})
+    assert response.status_code == 200, response.text
+    data = _events(response)["done"] if path.endswith("/stream") else response.json()
+    assert data["spec"]["metadata"]["template_name"] == "3-Tier Web Application (AWS)"
+    assert data["spec"]["cost_estimate"]["monthly_total"] > 0
+    assert data["usage"] == {}
+    provider.assert_not_called()
+
+
+def test_design_stream_reports_an_architect_setup_error_in_the_event_stream(client):
+    with patch("cloudwright_web.singletons.get_architect", side_effect=RuntimeError("No LLM provider configured")):
+        response = client.post("/api/design/stream", json={"description": "Design a standalone batch application"})
+
+    assert response.status_code == 200
+    events = _events(response)
+    assert list(events) == ["generating", "error"]
+    assert events["error"]["code"] == "missing_api_key"
+
+
+def test_design_stream_reports_a_missing_provider_for_nontemplate_requests(client, monkeypatch):
+    from cloudwright_web import singletons
+
+    monkeypatch.setattr(singletons, "_architect", None)
+    with patch("cloudwright.designer.get_llm", side_effect=RuntimeError("No LLM provider configured")) as provider:
+        response = client.post("/api/design/stream", json={"description": "Migrate our current workload to GCP"})
+    stages = _events(response)
+    assert response.status_code == 200
+    assert stages["error"]["code"] == "missing_api_key"
+    assert "done" not in stages
+    provider.assert_called_once()
+
+
+@pytest.mark.parametrize("path", ["/api/design", "/api/design/stream"])
+def test_named_provider_excludes_templates_from_other_clouds(client, monkeypatch, path):
+    from cloudwright_web import singletons
+
+    monkeypatch.setattr(singletons, "_architect", None)
+    with patch("cloudwright.designer.get_llm", side_effect=RuntimeError("No LLM provider configured")) as provider:
+        response = client.post(path, json={"description": "Google Cloud three-tier 3-tier web app with RDS and ALB"})
+    if path.endswith("/stream"):
+        assert response.status_code == 200
+        stages = _events(response)
+        assert "generated" not in stages
+        assert stages["error"]["code"] == "missing_api_key"
+    else:
+        assert response.status_code == 503, response.text
+        assert response.json()["code"] == "missing_api_key"
+    provider.assert_called_once()
+
+
+@pytest.mark.parametrize("path", ["/api/design", "/api/design/stream"])
+def test_invalid_provider_fails_request_validation(client, path):
+    with patch("cloudwright_web.singletons.get_architect") as architect:
+        response = client.post(path, json={"description": "Design a web app", "provider": "unsupported-cloud"})
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"][0]["loc"] == ["body", "provider"]
+    architect.assert_not_called()
+
+
+@pytest.mark.parametrize("description", ["Migrate our workload to GCP", "Compare a web app on AWS and GCP"])
+def test_design_does_not_default_the_provider_for_other_intents(client, description):
+    updated = _sample_spec().model_copy(update={"metadata": {"requirements": []}})
+    architect = MagicMock(last_usage={})
+    architect.design.return_value = updated
+    with patch("cloudwright_web.singletons.get_architect", return_value=architect):
+        response = client.post("/api/design", json={"description": description})
+    assert response.status_code == 200, response.text
+    assert "provider" not in architect.design.call_args.kwargs
+    assert architect.design.call_args.args[1] is None
+
+
 def test_design_stream_uses_wait_for_for_cancel_safe_timeout():
     src = inspect.getsource(design_router)
     assert "asyncio.wait_for" in src, (
@@ -217,3 +301,97 @@ def test_modify_stream_emits_modified_and_done(client):
     assert "modifying" in stages
     assert "modified" in stages
     assert "done" in stages
+
+
+@pytest.mark.parametrize("has_quote", [False, True])
+def test_modify_stream_preserves_the_design_assessment(client, has_quote):
+    updated = _sample_spec()
+    updated.metadata = {"requirements": [{"name": "budget", "status": "unknown"}]}
+    updated.cost_estimate = _sample_cost() if has_quote else None
+    architect = MagicMock(last_usage={})
+    architect.modify.return_value = updated
+    original = _sample_spec().model_copy(update={"cost_estimate": _sample_cost()})
+    with (
+        patch("cloudwright_web.singletons.get_architect", return_value=architect),
+        patch("cloudwright_web.singletons.get_cost_engine") as price_engine,
+    ):
+        response = client.post("/api/modify/stream", json={"spec": original.model_dump(), "instruction": "Rename it"})
+    assert response.status_code == 200
+    stages = _events(response)
+    assert stages["costed"]["cost_estimate"] == (updated.cost_estimate.model_dump() if has_quote else None)
+    assert stages["done"]["spec"]["metadata"]["requirements"] == updated.metadata["requirements"]
+    assert ("cost_estimate" in stages["done"]["spec"]) == has_quote
+    price_engine.assert_not_called()
+
+
+@pytest.mark.parametrize("price_available", [True, False])
+def test_legacy_modify_stream_drops_the_saved_quote_before_repricing(client, price_available):
+    old = _sample_cost()
+    new = old.model_copy(update={"monthly_total": 25.0})
+    original = _sample_spec().model_copy(update={"cost_estimate": old})
+    component = original.components[0].model_copy(update={"tier": 3})
+    revised = original.model_copy(update={"components": [component]})
+    architect = MagicMock(last_usage={})
+    architect.modify.return_value = revised
+    price_engine = MagicMock()
+    if price_available:
+        price_engine.estimate.return_value = new
+    else:
+        price_engine.estimate.side_effect = RuntimeError("Fixture pricing unavailable")
+    with (
+        patch("cloudwright_web.singletons.get_architect", return_value=architect),
+        patch("cloudwright_web.singletons.get_cost_engine", return_value=price_engine),
+    ):
+        response = client.post(
+            "/api/modify/stream",
+            json={
+                "spec": original.model_dump(),
+                "instruction": "Increase the function tier",
+            },
+        )
+    assert response.status_code == 200
+    stages = _events(response)
+    price_engine.estimate.assert_called_once()
+    assessed = price_engine.estimate.call_args.args[0]
+    assert assessed.components[0].tier == 3
+    assert assessed.cost_estimate is None
+    assert "cost_estimate" not in stages["modified"]["spec"]
+    assert stages["costed"]["cost_estimate"] == (new.model_dump() if price_available else None)
+    if price_available:
+        assert stages["done"]["spec"]["cost_estimate"]["monthly_total"] == new.monthly_total
+    else:
+        assert "cost_estimate" not in stages["done"]["spec"]
+
+
+@pytest.mark.parametrize("route", ["/api/design", "/api/design/stream"])
+@pytest.mark.parametrize("has_quote", [False, True])
+def test_design_keeps_automatic_provider_choice_and_the_assessed_quote(client, route, has_quote):
+    assessed = _sample_spec()
+    assessed.provider = "gcp"
+    assessed.region = "us-central1"
+    assessed.metadata = {"requirements": [{"name": "budget", "status": "unknown"}]}
+    assessed.cost_estimate = _sample_cost() if has_quote else None
+    architect = MagicMock(last_usage={})
+    architect.design.return_value = assessed
+
+    with (
+        patch("cloudwright_web.singletons.get_architect", return_value=architect),
+        patch("cloudwright_web.singletons.get_cost_engine") as price_engine,
+    ):
+        response = client.post(route, json={"description": "Generate a GCP web service"})
+
+    assert response.status_code == 200
+    price_engine.assert_not_called()
+    request = architect.design.call_args
+    assert request.kwargs["provider"] == "gcp"
+    assert request.args[1] is None
+
+    if route.endswith("/stream"):
+        events = [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:")]
+        cost = next(event["cost_estimate"] for event in events if event["stage"] == "costed")
+        spec = next(event["spec"] for event in events if event["stage"] == "done")
+        assert cost == (assessed.cost_estimate.model_dump() if has_quote else None)
+    else:
+        spec = response.json()["spec"]
+    assert spec["provider"] == "gcp"
+    assert spec.get("cost_estimate") == (assessed.cost_estimate.model_dump(exclude_none=True) if has_quote else None)

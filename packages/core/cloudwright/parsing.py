@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 
+from cloudwright.cost import workload_component_defaults
 from cloudwright.logging import get_logger
 from cloudwright.prompts import (
     ALL_VALID_SERVICES,
@@ -193,6 +195,7 @@ def _post_validate(spec: ArchSpec, constraints: Constraints | None) -> ArchSpec:
 
     for i, comp in enumerate(components):
         cfg = dict(comp.config)
+        workload = workload_component_defaults(comp.service, spec.metadata.get("workload_profile"))
         updated = False
 
         if comp.service in DATA_STORE_SERVICES:
@@ -204,7 +207,7 @@ def _post_validate(spec: ArchSpec, constraints: Constraints | None) -> ArchSpec:
                 updated = True
 
         if comp.service in DATABASE_SERVICES and multi_component and needs_ha:
-            if not cfg.get("multi_az"):
+            if "multi_az" not in cfg:
                 cfg["multi_az"] = True
                 updated = True
 
@@ -213,14 +216,30 @@ def _post_validate(spec: ArchSpec, constraints: Constraints | None) -> ArchSpec:
                 cfg["auto_scaling"] = True
                 updated = True
 
-        provider = comp.provider or spec.provider
+        provider = (comp.provider or spec.provider).lower()
         defaults = DEFAULT_INSTANCE_TYPES.get(provider, DEFAULT_INSTANCE_TYPES["aws"])
 
-        if comp.service in COMPUTE_SERVICES and "instance_type" not in cfg:
+        if provider == "gcp" and comp.service == "compute_engine":
+            if not {"machine_type", "instance_type", "vm_size"}.intersection(cfg):
+                cfg["machine_type"] = defaults["compute"]
+                updated = True
+        elif provider == "azure" and comp.service == "virtual_machines":
+            if not {"size", "instance_type", "machine_type", "vm_size"}.intersection(cfg):
+                cfg["instance_type"] = defaults["compute"]
+                updated = True
+        elif provider == "aws" and comp.service == "ec2":
+            if not {"instance_type", "machine_type", "vm_size"}.intersection(cfg):
+                cfg["instance_type"] = defaults["compute"]
+                updated = True
+        elif comp.service in COMPUTE_SERVICES and "instance_type" not in cfg:
             cfg["instance_type"] = defaults["compute"]
             updated = True
 
-        if comp.service in DATABASE_SERVICES and "instance_class" not in cfg:
+        if (
+            comp.service in DATABASE_SERVICES
+            and "instance_class" not in cfg
+            and not (comp.service == "cloud_sql" and "tier" in cfg)
+        ):
             cfg["instance_class"] = defaults["database"]
             updated = True
 
@@ -228,11 +247,11 @@ def _post_validate(spec: ArchSpec, constraints: Constraints | None) -> ArchSpec:
             cfg["node_type"] = defaults["cache"]
             updated = True
 
-        if comp.service in DATABASE_SERVICES and "storage_gb" not in cfg:
+        if comp.service in DATABASE_SERVICES and "storage_gb" not in cfg and "storage_gb" not in workload:
             cfg["storage_gb"] = 100
             updated = True
 
-        if comp.service in COMPUTE_SERVICES and "count" not in cfg and needs_ha:
+        if comp.service in COMPUTE_SERVICES and "count" not in cfg and "count" not in workload and needs_ha:
             cfg["count"] = 2
             updated = True
 
@@ -240,15 +259,14 @@ def _post_validate(spec: ArchSpec, constraints: Constraints | None) -> ArchSpec:
             components[i] = comp.model_copy(update={"config": cfg})
             changed = True
 
-    if constraints:
-        if constraints.budget_monthly and spec.cost_estimate:
-            total = spec.cost_estimate.monthly_total
-            if total > constraints.budget_monthly:
-                log.warning(
-                    "Architecture cost $%.2f/mo exceeds budget limit of $%.2f/mo",
-                    total,
-                    constraints.budget_monthly,
-                )
+    if constraints and constraints.budget_monthly is not None and spec.cost_estimate:
+        total = spec.cost_estimate.monthly_total
+        if total > constraints.budget_monthly:
+            log.warning(
+                "Architecture cost $%.2f/mo exceeds budget limit of $%.2f/mo",
+                total,
+                constraints.budget_monthly,
+            )
 
     if not changed:
         return spec
@@ -256,7 +274,7 @@ def _post_validate(spec: ArchSpec, constraints: Constraints | None) -> ArchSpec:
     return spec.model_copy(update={"components": components})
 
 
-def _parse_arch_spec(data: dict, constraints: Constraints | None) -> ArchSpec:
+def _parse_arch_spec(data: dict, constraints: Constraints | None, *, workload_profile: str | None = None) -> ArchSpec:
     """Parse a JSON dict (from LLM output) into a validated ArchSpec."""
     components = [
         Component(
@@ -344,6 +362,16 @@ def _parse_arch_spec(data: dict, constraints: Constraints | None) -> ArchSpec:
                 kind = "sync_request"
             elif normalized_kind in {"async", "event", "queue", "pubsub"}:
                 kind = "async_event"
+        raw_transfer = conn.get("estimated_monthly_gb")
+        transfer = None
+        if raw_transfer is not None and not isinstance(raw_transfer, bool):
+            try:
+                amount = float(raw_transfer)
+            except (TypeError, ValueError, OverflowError):
+                pass
+            else:
+                if math.isfinite(amount) and amount >= 0:
+                    transfer = amount
         connections.append(
             Connection(
                 source=src,
@@ -351,6 +379,7 @@ def _parse_arch_spec(data: dict, constraints: Constraints | None) -> ArchSpec:
                 label=conn.get("label", ""),
                 protocol=conn.get("protocol"),
                 port=conn.get("port"),
+                estimated_monthly_gb=transfer,
                 kind=kind,
             )
         )
@@ -384,8 +413,12 @@ def _parse_arch_spec(data: dict, constraints: Constraints | None) -> ArchSpec:
         metadata["rationale"] = data["rationale"]
     if "suggestions" in data:
         metadata["suggestions"] = data["suggestions"]
-    if "workload_profile" in data:
-        metadata["workload_profile"] = data["workload_profile"]
+    source_metadata = data.get("metadata")
+    model_profile = data.get("workload_profile")
+    if model_profile is None and isinstance(source_metadata, dict):
+        model_profile = source_metadata.get("workload_profile")
+    if workload_profile is not None or isinstance(model_profile, str):
+        metadata["workload_profile"] = workload_profile if workload_profile is not None else model_profile
 
     # Filter out connections with invalid references before constructing ArchSpec
     component_ids = {c.id for c in components}

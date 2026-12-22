@@ -75,7 +75,7 @@ need `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`. `compare_providers` is offline.
 |---|---|
 | `design_architecture` | Generate a cloud architecture from a natural-language description. Returns a complete ArchSpec with components, connections, and cost estimate. |
 | `modify_architecture` | Apply a natural-language modification instruction to an existing ArchSpec. Returns an updated spec. |
-| `compare_providers` | Translate an ArchSpec to one or more target providers, returning one alternative ArchSpec per provider. |
+| `compare_providers` | Translate an ArchSpec to one or more target providers, returning one alternative ArchSpec per provider. It uses the local service mappings and needs no API key. |
 
 ---
 
@@ -212,7 +212,7 @@ Sessions persist across Claude Desktop restarts (stored on disk in `~/.cloudwrig
 
 Tools that call an LLM need `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`:
 
-- `design_architecture`
+- `design_architecture`, unless a bundled template matches the request
 - `modify_architecture`
 - `chat_send`
 

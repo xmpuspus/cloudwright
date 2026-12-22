@@ -30,7 +30,7 @@ cloudwright [--json] [--stream] [--verbose] [--dry-run] <subcommand> ...
 
 Generate a cloud architecture from a natural-language description.
 
-**Needs:** `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`
+**Needs:** `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, unless a bundled template matches the description
 
 ```bash
 cloudwright design <description> [options]
@@ -38,8 +38,11 @@ cloudwright design <description> [options]
 
 | Option | Default | Description |
 |---|---|---|
-| `--provider` | `aws` | Cloud provider: `aws`, `gcp`, `azure`, `databricks` |
-| `--region` | `us-east-1` | Primary region |
+| `--provider` | see description | Cloud provider: `aws`, `gcp`, `azure`, `databricks`. A new design uses the one provider that the description names, or `aws` if it names none. |
+| `--availability` | none | Availability target, as a fraction or a percent |
+| `--pricing-tier` | `on_demand` | `on_demand`, `reserved_1yr`, `reserved_3yr` or `spot` |
+| `--workload-profile` | the design's own | `small`, `medium`, `large` or `enterprise` |
+| `--region` | none | Require a deployment region. Without this flag, the template or model selects the region. |
 | `--budget` | none | Monthly budget cap in USD |
 | `--compliance` | none | Compliance framework(s): `hipaa`, `pci-dss`, `soc2`, `fedramp`, `gdpr`. Repeatable. |
 | `--output` / `-o` | auto-save | Write YAML to this file |

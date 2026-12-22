@@ -105,6 +105,26 @@ A replaced database or bucket can lose its data.
 - **`cost --focus` writes the region of each component.** It warns about each part without a price, because the CSV
   does not have a row for it.
 
+### Design requirements
+
+- **A design keeps the region, provider and instance counts that you give, and says if it misses your budget.**
+  A new design carries four results: budget, region, availability and policy. Each one is `met`, `violated` or
+  `unknown`. See [Design requirements](docs/design-requirements.md).
+- `cloudwright design` has `--availability`, `--pricing-tier` and `--workload-profile`. It prints the results and the
+  pricing confidence, and puts the results in `data.requirements`. A violated result does not change the exit status,
+  which stays 0. Read the results in a script.
+- `--provider` and `--region` have no default now, also in the MCP design tool and the web API. A design uses the
+  provider that the description mentions, or AWS. A region is a requirement only when you give one.
+- The web cost API accepts `pricing_tier`, `workload_profile`, `require_known` and `assess_requirements`.
+- The MCP `compare_providers` tool uses the local service mappings and needs no model key.
+- A request that a bundled template matches runs without a model key.
+- **The web streams no longer send the text of an unexpected error to the browser.** They send
+  `Internal server error`, and the server log has the cause.
+- The web design, modify and chat routes refuse NaN and Infinity, and the modify routes refuse a bad quantity in
+  your design. The plain routes answer 422 with the reason.
+- A chosen provider without its key now says which variable is not set. Cloudwright removes spaces and newlines
+  around a model key.
+
 ### Added
 
 - **`cloudwright plan` reports initialization, validation and preview as separate steps.** The CLI, the web API and

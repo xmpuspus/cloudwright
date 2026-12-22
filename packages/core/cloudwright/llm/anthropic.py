@@ -54,7 +54,8 @@ def _normalize_system(system: str | list[dict]) -> list[dict]:
 
 class AnthropicLLM(BaseLLM):
     def __init__(self, api_key: str | None = None):
-        resolved_key = api_key or os.environ.get("ANTHROPIC_API_KEY")
+        # The SDK puts a key with a newline into its error text, which reaches the server log.
+        resolved_key = (api_key or os.environ.get("ANTHROPIC_API_KEY", "")).strip() or None
         self.client = anthropic.Anthropic(api_key=resolved_key, timeout=180.0)
         # Async client used by ``generate_stream_async`` — instantiated lazily
         # on first use so import-time failures (e.g. missing async deps in

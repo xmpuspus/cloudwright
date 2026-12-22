@@ -583,6 +583,8 @@ def test_an_empty_vm_size_is_the_default_size_in_the_price_and_the_export(bundle
     [
         ("gcp", "machine_type"),
         ("gcp", "instance_type"),
+        ("gcp", "vm_size"),
+        ("GCP", "vm_size"),
     ],
 )
 def test_gcp_compute_engine_prices_and_exports_legacy_vm_selectors(bundled_engine, provider, key):

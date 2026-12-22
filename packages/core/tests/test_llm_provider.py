@@ -53,6 +53,41 @@ class TestGetLLM:
                 get_llm()
 
 
+def _only_env(**values):
+    return patch.dict(os.environ, values, clear=True)
+
+
+@pytest.mark.parametrize(("provider", "variable"), [("openai", "OPENAI_API_KEY"), ("anthropic", "ANTHROPIC_API_KEY")])
+@pytest.mark.parametrize("value", [None, "", " \n"], ids=repr)
+def test_a_chosen_provider_without_its_key_names_the_missing_variable(provider, variable, value):
+    env = {"CLOUDWRIGHT_LLM_PROVIDER": provider}
+    if value is not None:
+        env[variable] = value
+    with _only_env(**env), pytest.raises(RuntimeError, match="No LLM provider") as error:
+        get_llm()
+    assert f"{variable} is not set" in str(error.value)
+
+
+def test_a_blank_key_does_not_select_its_provider():
+    with _only_env(ANTHROPIC_API_KEY=" \n", OPENAI_API_KEY="made-up-key"):
+        assert isinstance(get_llm(), OpenAILLM)
+
+
+def test_an_anthropic_auth_token_still_configures_anthropic():
+    with _only_env(CLOUDWRIGHT_LLM_PROVIDER="anthropic", ANTHROPIC_AUTH_TOKEN="made-up-token"):
+        assert isinstance(get_llm(), AnthropicLLM)
+
+
+@pytest.mark.parametrize(
+    ("client_class", "variable"), [(OpenAILLM, "OPENAI_API_KEY"), (AnthropicLLM, "ANTHROPIC_API_KEY")]
+)
+def test_the_client_gets_the_key_without_surrounding_whitespace(client_class, variable):
+    with _only_env(**{variable: " made-up-key\n"}):
+        llm = client_class()
+        assert llm.client.api_key == "made-up-key"
+        assert llm.async_client.api_key == "made-up-key"
+
+
 class TestModelOverride:
     """Tests for CLOUDWRIGHT_MODEL env var override."""
 

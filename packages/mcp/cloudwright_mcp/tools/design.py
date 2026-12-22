@@ -26,17 +26,17 @@ def register(mcp: FastMCP) -> None:
             ),
         ],
         provider: Annotated[
-            str,
+            str | None,
             Field(
                 description=(
                     "Target cloud provider for the generated architecture. "
-                    "Values: 'aws', 'gcp', 'azure', 'databricks'. Default 'aws'."
+                    "Values: 'aws', 'gcp', 'azure', 'databricks'. If omitted, infer the provider for a new design."
                 ),
                 examples=["aws", "gcp", "azure", "databricks"],
             ),
-        ] = "aws",
+        ] = None,
         region: Annotated[
-            str,
+            str | None,
             Field(
                 description=(
                     "Cloud region for the generated architecture (e.g. 'us-east-1' for AWS, "
@@ -45,7 +45,7 @@ def register(mcp: FastMCP) -> None:
                 ),
                 examples=["us-east-1", "us-central1", "eastus", "eu-west-1"],
             ),
-        ] = "us-east-1",
+        ] = None,
         budget_monthly: Annotated[
             float | None,
             Field(
@@ -80,19 +80,27 @@ def register(mcp: FastMCP) -> None:
         an existing spec, or `chat_create_session` + `chat_send` for multi-turn
         refinement.
 
-        Behavior: Calls an LLM provider (Anthropic or OpenAI depending on
-        configured keys) — incurs API costs per invocation. Deterministic
-        post-processing layers (cost engine, catalog lookup) apply safe defaults
+        Behavior: Uses a bundled template when the request matches. Other
+        requests call the configured Anthropic or OpenAI provider and can incur
+        API costs. Cost and catalog checks apply safe defaults
         like encryption-at-rest, multi-AZ on databases, and auto-scaling. Does
         not deploy or modify any cloud resources.
         """
         from cloudwright.architect import Architect
         from cloudwright.cost import CostEngine
+        from cloudwright.designer import Architect as Designer
+        from cloudwright.designer import _normalize_provider, design_provider_default
+        from cloudwright.prompts import DESIGN_SYSTEM
         from cloudwright.spec import Constraints
 
-        constraints = Constraints(regions=[region], budget_monthly=budget_monthly, compliance=compliance or [])
-        spec = Architect().design(description, constraints=constraints)
-        if not spec.cost_estimate:
+        provider = _normalize_provider(provider)
+        if provider is None and Designer._select_system_prompt(description) == DESIGN_SYSTEM:
+            provider = design_provider_default(description)
+        constraints = Constraints(
+            regions=[region] if region else [], budget_monthly=budget_monthly, compliance=compliance or []
+        )
+        spec = Architect(defer_provider=True).design(description, constraints=constraints, provider=provider)
+        if spec.cost_estimate is None and "requirements" not in spec.metadata:
             spec = spec.model_copy(update={"cost_estimate": CostEngine().estimate(spec)})
         return spec.model_dump(exclude_none=True)
 
@@ -163,12 +171,16 @@ def register(mcp: FastMCP) -> None:
                 examples=[["gcp", "azure"], ["aws", "gcp"]],
             ),
         ],
+        require_known: Annotated[
+            bool, Field(description="Return an unknown total when pricing is incomplete.")
+        ] = False,
     ) -> list[dict]:
         """Compare an architecture's **service mapping** across cloud providers.
 
         Returns one translated ArchSpec per target provider, showing which
         services the original would become on each. Use this to understand
-        architectural portability and equivalent services.
+        architectural portability and equivalent services. The target uses the
+        matching catalog region where available, or the target's default region.
 
         When to use vs `compare_provider_costs`: This tool returns full
         alternative **architectures** (with components, connections, tiers).
@@ -187,5 +199,5 @@ def register(mcp: FastMCP) -> None:
 
         spec = ArchSpec.model_validate(spec_json)
         check_pricing_quantities(spec)
-        alternatives = CostEngine().compare_providers(spec, providers)
-        return [a.model_dump(exclude_none=True) for a in alternatives]
+        alternatives = CostEngine().compare_providers(spec, providers, require_known=require_known)
+        return [a.model_dump(exclude_none=True) | {"monthly_total": a.monthly_total} for a in alternatives]

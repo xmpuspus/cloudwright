@@ -77,7 +77,7 @@ def _shop():
         _part("sqs", part="alone", tags={"team": "orders"}),
         connections=[
             Connection(source="web", target="db", protocol="HTTP", port=80, estimated_monthly_gb=1000, label="Orders"),
-            Connection(source="web", target="files"),
+            Connection(source="web", target="files", kind="batch"),
         ],
         boundaries=[
             Boundary(id="vpc", kind="vpc", label="Main", component_ids=["web", "db"], config={"note": "hidden"}),
@@ -155,6 +155,13 @@ def test_an_answer_that_leaves_things_out_does_not_remove_them(entry_point):
             assert sorted(getattr(edited, name), key=str) == sorted(getattr(spec, name), key=str), name
 
 
+@pytest.mark.parametrize(("provider", "service"), [("azure", "azure_sql"), ("gcp", "cloud_sql")])
+def test_an_answer_without_a_provider_keeps_the_cloud(provider, service):
+    spec = _design(_part(service, provider, storage_gb=300, note="keep"), region="westeurope")
+    edited = _edit(spec, lambda design: {"components": [{"id": "part", "service": service}]})
+    assert (edited.provider, edited.region, edited.components) == (provider, "westeurope", spec.components)
+
+
 @pytest.mark.parametrize("instruction", ["Remove the queue", "Make the database bigger without downtime"])
 def test_a_partial_answer_to_another_request_keeps_each_setting(instruction):
     def answer(design):
@@ -195,6 +202,9 @@ def test_a_partial_answer_to_another_request_keeps_each_setting(instruction):
             {"sku_name": "Premium", "capacity": 1, "node_type": "large"},
         ),
         ({"count": 2, "multi_az": True}, {"count": 3}, {"count": 3, "multi_az": True}),
+        # The answer repeats one name and leaves another one out.
+        ({"count": 2, "node_count": 6}, {"count": 2}, {"count": 2, "node_count": 6}),
+        ({"billing_mode": "PROVISIONED", "read_capacity": 5}, {"billing_mode": "PROVISIONED"}, None),
         # The capacity belongs to the billing mode.
         (
             {"billing_mode": "PROVISIONED", "read_capacity": 500, "write_capacity": 200},
@@ -212,7 +222,7 @@ def test_a_partial_answer_to_another_request_keeps_each_setting(instruction):
     ],
 )
 def test_a_new_value_wins_and_every_other_setting_stays(old, new, result):
-    assert _edit(_design(_part("sqs", **old)), _configure(**new)).components[0].config == result
+    assert _edit(_design(_part("sqs", **old)), _configure(**new)).components[0].config == (result or old)
 
 
 def test_a_null_removes_a_setting():
@@ -225,6 +235,8 @@ def test_a_null_removes_a_setting():
     ("instruction", "removed"),
     [
         ("Remove the replicas", "replicas"),
+        ("Delete the replica", "replicas"),
+        ("Switch off multi az", "multi_az"),
         ("Turn off multi-AZ", "multi_az"),
         ("Disable auto scaling", "auto_scaling"),
         ("Drop the backups", "backup"),
@@ -365,7 +377,10 @@ def test_a_link_that_the_answer_leaves_out_stays_unless_the_edit_replaces_it(ins
         assert link.estimated_monthly_gb == 1000
 
 
-@pytest.mark.parametrize(("instruction", "kept"), [("Rename the design", True), ("Remove the database", False)])
+@pytest.mark.parametrize(
+    ("instruction", "kept"),
+    [("Rename the design", True), ("Remove the database", False), ("Delete the database", False)],
+)
 def test_a_component_comes_back_with_its_links_unless_the_edit_removes_it(instruction, kept):
     def drop(design):
         design["components"] = [part for part in design["components"] if part["id"] != "db"]

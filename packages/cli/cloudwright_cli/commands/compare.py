@@ -44,12 +44,14 @@ def compare(
         pricing_confidence_detail=quote.pricing_confidence_detail,
     )
     comparisons = [baseline, *alternatives]
+    regions = {alt.provider: alt.spec.cost_estimate.region for alt in alternatives} | {spec.provider: quote.region}
 
     if is_json_mode(ctx):
         data = {
             "baseline": spec.provider,
             "providers": {
                 alt.provider: {
+                    "region": regions[alt.provider],
                     "monthly_total": alt.monthly_total,
                     "total_complete": alt.total_complete,
                     "priced_subtotal": alt.priced_subtotal,
@@ -83,6 +85,7 @@ def compare(
     # Monthly totals
     totals_table = Table(title="Monthly Cost Totals", show_header=True)
     totals_table.add_column("Provider")
+    totals_table.add_column("Region")
     totals_table.add_column("Monthly Total", justify="right")
     totals_table.add_column("Priced Subtotal", justify="right")
     totals_table.add_column("Confidence", justify="center")
@@ -92,6 +95,7 @@ def compare(
         diffs = "(baseline)" if alt is baseline else ", ".join(alt.key_differences[:3])
         totals_table.add_row(
             alt.provider.upper(),
+            escape(regions[alt.provider]),
             f"${alt.monthly_total:,.2f}" if alt.monthly_total is not None else "Unknown",
             f"${alt.priced_subtotal:,.2f}" if alt.priced_subtotal is not None else "-",
             alt.pricing_confidence,

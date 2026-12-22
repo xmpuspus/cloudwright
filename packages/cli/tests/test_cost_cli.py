@@ -114,12 +114,27 @@ def test_the_compare_tables_show_the_design_first_and_mark_an_unknown_total(tmp_
     shown = _cost(tmp_path, spec, "--providers", "gcp", command="compare")
 
     assert _row(shown, "api") == ["api", "API", "ec2", "compute_engine"]
-    assert _row(shown, "AWS")[:3] == ["AWS", "Unknown", f"${known:,.2f}"]
-    assert _row(shown, "AWS")[4] == "(baseline)"
-    assert _row(shown, "GCP")[:3] == ["GCP", "Unknown", f"${gcp.priced_subtotal:,.2f}"]
+    assert _row(shown, "AWS")[:4] == ["AWS", "us-east-1", "Unknown", f"${known:,.2f}"]
+    assert _row(shown, "AWS")[5] == "(baseline)"
+    assert _row(shown, "GCP")[:4] == ["GCP", "us-central1", "Unknown", f"${gcp.priced_subtotal:,.2f}"]
 
     complete = _cost(tmp_path, _spec(), "--providers", "gcp", command="compare")
-    assert _row(complete, "AWS")[1:3] == [f"${CostEngine().estimate(_spec()).monthly_total:,.2f}", "-"]
+    assert _row(complete, "AWS")[2:4] == [f"${CostEngine().estimate(_spec()).monthly_total:,.2f}", "-"]
+
+
+def test_compare_shows_the_region_that_each_price_uses(tmp_path):
+    # A Google Cloud design with an AWS region name exports to us-central1.
+    part = Component(id="files", service="cloud_storage", provider="gcp", label="Files", config={"storage_gb": 5})
+    spec = _spec(provider="gcp", region="eu-west-1", components=[part], connections=[])
+
+    output = _cost(tmp_path, spec, "--providers", "azure,aws", switches=["--json"], command="compare")
+
+    providers = json.loads(output)["data"]["comparison"]["providers"]
+    assert {name: entry["region"] for name, entry in providers.items()} == {
+        "gcp": "us-central1",
+        "azure": "eastus",
+        "aws": "us-east-1",
+    }
 
 
 def test_the_price_covers_the_machines_that_the_export_creates(tmp_path):
@@ -168,7 +183,10 @@ def test_a_focus_export_warns_about_a_part_without_a_price(tmp_path):
 
     assert [row["ResourceId"] for row in csv.DictReader(StringIO(result.stdout))] == ["api"]
     assert "the CSV has no row for web" in " ".join(result.stderr.split())
-    assert "Warning" not in CliRunner().invoke(app, ["cost", str(path), "--focus", "--saved"]).stderr
+
+    path.write_text(_spec().to_yaml())
+    complete = CliRunner().invoke(app, ["cost", str(path), "--focus"])
+    assert len(complete.stdout.splitlines()) == 3 and complete.stderr == ""
 
 
 def test_the_compare_tables_show_text_in_square_brackets(tmp_path):

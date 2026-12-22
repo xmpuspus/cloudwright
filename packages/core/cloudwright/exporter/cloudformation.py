@@ -37,7 +37,11 @@ _CFN_TYPES: dict[str, str] = {
 }
 # https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cloudformation-limits.html
 _MAX_RESOURCES = 500
-_MAX_CHARACTERS = 1_000_000
+_MAX_BYTES = 1_000_000
+_TOO_LARGE = (
+    f"A CloudFormation template holds at most {_MAX_RESOURCES} resources and 1 MB. "
+    "Lower the VM counts or shorten the texts, or export the design to Terraform."
+)
 
 
 def _to_pascal(s: str) -> str:
@@ -212,16 +216,15 @@ def render(spec: "ArchSpec") -> str:
     resources: dict[str, Any] = {}
     supported = [c for c in aws_components if c.service in _CFN_TYPES]
     counts = [vm_count(c.config) if c.service == "ec2" else 1 for c in supported]
-    # Each copy of a VM repeats its label, so also a small design can give a very large template.
-    copied = sum((n - 1) * len(repr(_build_properties(c, supported))) for n, c in zip(counts, supported) if n > 1)
-    if sum(counts) > _MAX_RESOURCES or copied > _MAX_CHARACTERS:
-        raise SpecValueError(
-            f"A CloudFormation template holds at most {_MAX_RESOURCES} resources and 1 MB. "
-            "Lower the VM counts, or export the design to Terraform."
-        )
     if supported and not sum(counts):
-        raise SpecValueError("A CloudFormation template needs a resource, but each VM count of the design is zero.")
+        raise SpecValueError(
+            "A CloudFormation template needs a resource, but the design has only VMs with a count of zero."
+        )
     keys = _resource_keys(supported)
+    # Each copy of a VM repeats its name and label, so check the size before the copies fill the memory.
+    copied = sum(n * len(f"{key}{c.label}{c.config}") for key, n, c in zip(keys, counts, supported) if n > 1)
+    if sum(counts) > _MAX_RESOURCES or copied > _MAX_BYTES:
+        raise SpecValueError(_TOO_LARGE)
     for key, count, c in zip(keys, counts, supported):
         # The first machine keeps the key of the component, so an existing stack keeps that machine.
         replicas = (name for number in itertools.count(2) if (name := f"{key}Replica{number}") not in keys)
@@ -258,4 +261,7 @@ def render(spec: "ArchSpec") -> str:
         },
     }
 
-    return yaml.dump(template, default_flow_style=False, sort_keys=False, allow_unicode=True)
+    text = yaml.dump(template, default_flow_style=False, sort_keys=False, allow_unicode=True)
+    if len(text.encode("utf-8", "replace")) > _MAX_BYTES:
+        raise SpecValueError(_TOO_LARGE)
+    return text

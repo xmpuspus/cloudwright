@@ -79,7 +79,8 @@ _RELATIONAL_DATABASES = {"rds", "aurora", "cloud_sql", "azure_sql"}
 _CACHES = {"elasticache", "memorystore", "azure_cache"}
 _CLASS_NAMES = ("instance_class", "node_type", "tier")
 
-_CONTAINER_ORCHESTRATION = {"eks", "aks", "ecs", "databricks_cluster"}
+_CONTAINER_ORCHESTRATION = {"eks", "aks", "databricks_cluster"}
+_TOO_LARGE = "Pricing quantities exceed the supported estimate range."
 
 # Per-provider internet egress rates ($/GB) by transfer type
 _EGRESS_RATES = {
@@ -666,14 +667,17 @@ class CostEngine:
             elif provider == "azure":
                 component_region = azure_resource_group_region(spec)
             effective = effective.model_copy(update={"config": _exported_config(effective, spec)})
-            monthly, confidence, is_estimated = self._price_component_with_meta(
-                effective,
-                spec_provider,
-                component_region,
-                pricing_tier,
-                _region_multiplier(component_region),
-                require_known=require_known,
-            )
+            try:
+                monthly, confidence, is_estimated = self._price_component_with_meta(
+                    effective,
+                    spec_provider,
+                    component_region,
+                    pricing_tier,
+                    _region_multiplier(component_region),
+                    require_known=require_known,
+                )
+            except OverflowError:
+                raise SpecValueError(_TOO_LARGE) from None
             if monthly is None:
                 unpriced_components.append(comp.id)
                 continue
@@ -700,7 +704,7 @@ class CostEngine:
         )
         total = round(component_total + data_transfer, 2)
         if not math.isfinite(total):
-            raise SpecValueError("Pricing quantities exceed the supported estimate range.")
+            raise SpecValueError(_TOO_LARGE)
 
         # Aggregate confidence: "high" only when every billed line item is catalog-backed
         # (not formula/fallback). A "medium" per-line confidence — a real catalog price
@@ -820,9 +824,11 @@ class CostEngine:
                 service = equivalent or comp.service
                 config = {
                     key: value
-                    for key, value in _exported_config(comp, spec, defaults=False).items()
+                    for key, value in _exported_config(comp, spec, defaults=not workload_profile).items()
                     if key not in _COMPONENT_LOCATION_KEYS
                 }
+                if service == "gke" and "count" in config and not any(key in config for key in GKE_NODE_COUNT_KEYS):
+                    config["node_count"] = config.pop("count")
                 if equivalent:
                     vm = (
                         VM_SERVICES.get(source_provider) == comp.service and VM_SERVICES.get(target_provider) == service
@@ -858,9 +864,12 @@ class CostEngine:
                     field = _GCP_COMPARISON_LOCATION_FIELDS.get(service)
                     if field:
                         config[field] = _GCP_COMPARISON_ZONES[region] if field == "zone" else region
-                mapped_components.append(
-                    comp.model_copy(update={"service": service, "provider": target_provider, "config": config})
-                )
+                mapped = comp.model_copy(update={"service": service, "provider": target_provider, "config": config})
+                mapped_components.append(mapped)
+                if target_provider == "gcp" and service == "gke" and "node_count" in config:
+                    nodes = gke_nodes(mapped, spec)[1]
+                    if nodes != config["node_count"]:
+                        moved.append(f"{nodes} nodes in place of {config['node_count']} for {comp.id}")
 
             alt_spec = spec.model_copy(
                 update={
@@ -989,6 +998,8 @@ class CostEngine:
                 return None, "unknown", False
             if provider != "azure":
                 config = {**config, "instance_type": sku}
+        if (provider, comp.service) == ("aws", "ecs") and ecs_task_count(config) == 0:
+            return 0.0, "high", False
         cloud_sql = provider == "gcp" and comp.service == "cloud_sql"
         by_class = comp.service in _RELATIONAL_DATABASES or comp.service in _CACHES
         base: float | None = None

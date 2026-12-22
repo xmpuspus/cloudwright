@@ -302,12 +302,36 @@ def test_cloudformation_creates_each_machine_of_a_vm_count():
     assert len(machines(web=500)) == 500
     with pytest.raises(ValueError, match="at most 500 resources and 1 MB"):
         machines(web=10**9)
-    # Each copy repeats the label, so 400 copies of a long one do not fit.
-    assert len(machines(label="x" * 100_000, web=2)) == 2
-    with pytest.raises(ValueError, match="at most 500 resources and 1 MB"):
-        machines(label="x" * 100_000, web=400)
-    with pytest.raises(ValueError, match="each VM count of the design is zero"):
+    with pytest.raises(ValueError, match="only VMs with a count of zero"):
         machines(web=0)
+
+
+@pytest.mark.parametrize(
+    ("name", "component_id", "label", "count"),
+    [
+        ("x", "web", "x" * 100_000, 400),
+        ("x", "w" * 100_000, "Web", 400),
+        # The copies have fewer characters than the limit, and more bytes.
+        ("x", "web", "é" * 60_000, 9),
+        ("x" * 560_000, "web", "Web", 1),
+    ],
+    ids=["label", "id", "bytes", "name"],
+)
+def test_a_cloudformation_template_stays_within_one_megabyte(monkeypatch, name, component_id, label, count):
+    from cloudwright.exporter import cloudformation
+
+    def export(count, label=label):
+        config = {"count": count}
+        part = Component(id=component_id, service="ec2", provider="aws", label=label, config=config)
+        return cloudformation.render(ArchSpec(name=name, components=[part]))
+
+    if count > 1:
+        assert len(export(1)) < 1_000_000
+    if count == 400:
+        # The refusal comes before the copies fill the memory.
+        monkeypatch.setattr(cloudformation.yaml, "dump", None)
+    with pytest.raises(ValueError, match="at most 500 resources and 1 MB"):
+        export(count)
 
 
 class TestMermaidExporter:

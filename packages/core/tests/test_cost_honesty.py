@@ -764,6 +764,30 @@ def test_an_rds_disk_and_an_ecs_task_count_reach_each_export(bundled_engine):
 
 
 @pytest.mark.parametrize(
+    ("config", "tasks"),
+    [({}, 1), ({"desired_count": 1}, 1), ({"count": 0}, 0), ({"desired_count": 0, "count": 3}, 0), ({"count": 2}, 2)],
+)
+def test_an_ecs_price_covers_the_tasks_that_the_export_starts(bundled_engine, config, tasks):
+    from cloudwright.exporter.terraform import render
+
+    part = Component(id="app", service="ecs", provider="aws", label="App", config=config)
+    spec = ArchSpec(name="Tasks", provider="aws", region="us-east-1", components=[part])
+    assert f"desired_count={tasks}\n" in render(spec).replace(" ", "")
+    assert bundled_engine.estimate(spec, require_known=True).monthly_total == pytest.approx(150 * tasks)
+
+
+def test_a_quoted_number_of_read_replicas_exports_the_database(bundled_engine):
+    from cloudwright.exporter.terraform import render
+
+    def database(replicas):
+        config = {"replicas": replicas}
+        part = Component(id="db", service="rds", provider="aws", label="DB", tier=3, config=config)
+        return render(ArchSpec(name="Replicas", provider="aws", components=[part]))
+
+    assert database("2") == database(2)
+
+
+@pytest.mark.parametrize(
     ("service", "config", "name"),
     [("rds", {"storage_gb": "lots"}, "RDS storage in GB"), ("ecs", {"count": 1.5}, "ECS task count")],
 )
@@ -823,10 +847,31 @@ def test_a_gke_comparison_keeps_the_number_of_nodes_that_google_starts(bundled_e
     spec = ArchSpec(name="Cluster", provider="gcp", region="us-central1", components=[part])
     for alternative in bundled_engine.compare_providers(spec, ["aws", "azure"]):
         assert alternative.spec.components[0].config == {"node_count": 6}
+    # Google starts three nodes without a count, and an AKS export starts one.
+    spec.components[0].config = {}
+    [azure] = bundled_engine.compare_providers(spec, ["azure"])
+    assert azure.spec.components[0].config == {"node_count": 3}
     # Without a node count in the design, the profile sets it on the other cloud too.
     spec.components[0].config = {"count": 5}
     [aws] = bundled_engine.compare_providers(spec, ["aws"], "large")
     assert aws.spec.components[0].config["node_count"] == 15
+
+
+@pytest.mark.parametrize(
+    ("config", "nodes", "difference"),
+    [
+        ({"node_count": 4}, 6, ["6 nodes in place of 4 for cluster"]),
+        ({"count": 4}, 6, ["6 nodes in place of 4 for cluster"]),
+        ({"node_count": 3}, 3, []),
+        ({}, 3, []),
+    ],
+)
+def test_a_comparison_with_gke_shows_the_nodes_that_google_adds(bundled_engine, config, nodes, difference):
+    part = Component(id="cluster", service="eks", provider="aws", label="Cluster", config=config)
+    spec = ArchSpec(name="Cluster", provider="aws", region="us-east-1", components=[part])
+    [gcp] = bundled_engine.compare_providers(spec, ["gcp"])
+    assert gcp.spec.cost_estimate.breakdown[0].notes == f"{nodes} nodes"
+    assert gcp.key_differences == [*difference, "gke instead of eks"]
 
 
 def test_a_database_comparison_keeps_the_disk_that_the_design_exports(bundled_engine):
@@ -844,9 +889,12 @@ def test_a_database_comparison_keeps_the_disk_that_the_design_exports(bundled_en
 def test_a_quote_without_a_finite_total_is_refused(bundled_engine):
     part = Component(id="files", service="s3", provider="aws", label="Files", config={"storage_gb": 1e308})
     more = part.model_copy(update={"id": "cdn", "service": "waf", "config": {"rules": 1e308}})
-    spec = ArchSpec(name="Too large", provider="aws", region="us-east-1", components=[part, more])
-    with pytest.raises(ValueError, match="exceed the supported estimate range"):
-        bundled_engine.estimate(spec)
+    requests = {"monthly_requests": 10**160, "avg_duration_ms": 10**160}
+    function = part.model_copy(update={"service": "lambda", "config": requests})
+    for parts in ([part, more], [function]):
+        spec = ArchSpec(name="Too large", provider="aws", region="us-east-1", components=parts)
+        with pytest.raises(ValueError, match="exceed the supported estimate range"):
+            bundled_engine.estimate(spec, require_known=True)
 
 
 def test_a_focus_row_has_the_region_of_its_component(bundled_engine):
@@ -858,10 +906,15 @@ def test_a_focus_row_has_the_region_of_its_component(bundled_engine):
     parts = [
         Component(id="near", service="cloud_run", provider="gcp", label="Near"),
         Component(id="far", service="cloud_run", provider="gcp", label="Far", config={"region": "europe-west1"}),
+        # A spreadsheet runs a cell with "=" as a formula.
+        Component(id="files", service="cloud_storage", provider="gcp", label="Files", config={"location": "=1+1"}),
+        Component(id="other", service="+cmd", provider="gcp", label="Other"),
     ]
     spec = ArchSpec(name="Regions", provider="gcp", region="us-central1", components=parts)
-    rows = csv.DictReader(StringIO(to_focus_csv(bundled_engine.estimate(spec))))
-    assert {row["ResourceId"]: row["RegionId"] for row in rows} == {"near": "us-central1", "far": "europe-west1"}
+    rows = list(csv.DictReader(StringIO(to_focus_csv(bundled_engine.estimate(spec)))))
+    regions = {row["ResourceId"]: row["RegionId"] for row in rows}
+    assert regions == {"near": "us-central1", "far": "europe-west1", "files": "'=1+1", "other": "us-central1"}
+    assert rows[3]["ServiceName"] == "'+cmd"
 
 
 def test_a_refused_quantity_names_its_key_and_component(bundled_engine):

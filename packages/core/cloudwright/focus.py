@@ -146,6 +146,11 @@ def _charge_period() -> tuple[str, str]:
     return start.isoformat(), end.isoformat()
 
 
+def _cell(text: str) -> str:
+    """Keep a text of the design from running as a formula in a spreadsheet."""
+    return f"'{text}" if text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
+
+
 def to_focus_csv(estimate: CostEstimate, pricing_tier: str = "on_demand") -> str:
     """Serialise a CostEstimate to a FOCUS 1.0 compliant CSV string.
 
@@ -161,7 +166,7 @@ def to_focus_csv(estimate: CostEstimate, pricing_tier: str = "on_demand") -> str
         A UTF-8 CSV string with FOCUS 1.0 column headers.
     """
     period_start, period_end = _charge_period()
-    region = estimate.region or "us-east-1"
+    region = _cell(estimate.region or "us-east-1")
     currency = estimate.currency or "USD"
     pricing_category = "Standard" if pricing_tier == "on_demand" else "Committed"
 
@@ -174,10 +179,10 @@ def to_focus_csv(estimate: CostEstimate, pricing_tier: str = "on_demand") -> str
             {
                 "BilledCost": round(item.monthly, 4),
                 "EffectiveCost": round(item.monthly, 4),
-                "ServiceName": item.service,
+                "ServiceName": _cell(item.service),
                 "ServiceCategory": _service_category(item.service),
                 "ResourceId": item.component_id,
-                "RegionId": item.region or region,
+                "RegionId": _cell(item.region) if item.region else region,
                 "ChargePeriodStart": period_start,
                 "ChargePeriodEnd": period_end,
                 "BillingCurrency": currency,

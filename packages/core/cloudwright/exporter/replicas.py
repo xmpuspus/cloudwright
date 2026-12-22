@@ -41,7 +41,7 @@ class ReplicaNames:
             # Leave room for at least three digits so ordinary scaling keeps names stable.
             limit = name_limit - max(3, len(str(count)))
             if len(self._normal_prefix(name)) > limit:
-                self._bounded[name] = self._bounded_prefix(name, limit, reserved)
+                self._bounded[name] = self._bounded_prefix(name, limit, reserved, component.id)
                 reserved.add(self._bounded[name])
 
     def _normal_prefix(self, name: str) -> str:
@@ -55,14 +55,14 @@ class ReplicaNames:
         return f"{stem}-{slot}-"
 
     @staticmethod
-    def _bounded_prefix(name: str, limit: int, reserved: set[str]) -> str:
+    def _bounded_prefix(name: str, limit: int, reserved: set[str], component_id: str) -> str:
         fingerprint = sha256(name.encode()).hexdigest()[:10]
         suffix = f"-cw-{fingerprint}-"
         slot = 0
         while True:
             space = limit - len(suffix)
             if space < 1:
-                raise SpecValueError("The VM count leaves no room for unique replica names.")
+                raise SpecValueError(f"The VM count leaves no room for unique replica names. Check {component_id}.")
             candidate = f"{name[:space].rstrip('-')}{suffix}"
             if candidate not in reserved:
                 return candidate

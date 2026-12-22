@@ -36,7 +36,7 @@ PRICING_QUANTITIES = {
     "throughput_units",
     "write_capacity",
 }
-_OTHER_QUANTITIES = {"max_instances", "min_count", "num_cache_nodes", "shard_count"}
+_OTHER_QUANTITIES = {"max_instances", "min_count", "num_cache_nodes", "replicas", "shard_count"}
 _QUANTITIES = PRICING_QUANTITIES | _OTHER_QUANTITIES
 
 _NUMBER_TEXT = re.compile(r"\s*([0-9]{1,15})(\.[0-9]{1,6})?\s*")

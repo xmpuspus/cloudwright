@@ -139,6 +139,12 @@ class TestCostAPI:
             response = client.post("/api/cost", json={"spec": sample_spec})
             assert response.status_code == 422
             assert "supported estimate range" in response.json()["detail"]
+        sample_spec["components"][0].update(
+            service="lambda", config={"monthly_requests": 10**160, "memory_mb": 10**160}
+        )
+        response = client.post("/api/cost", json={"spec": sample_spec})
+        assert response.status_code == 422
+        assert "supported estimate range" in response.json()["detail"]
 
     @pytest.mark.parametrize(
         ("service", "config", "reason"),
@@ -216,7 +222,7 @@ class TestCostAPI:
                 "Cloud SQL availability_type must be ZONAL or REGIONAL. Check part.",
             ),
             ("compute_engine", {"count": 1.5}, "VM count must be a whole number, zero or more. Check part."),
-            ("compute_engine", {"count": 10**60}, "The VM count leaves no room for unique replica names."),
+            ("compute_engine", {"count": 10**60}, "The VM count leaves no room for unique replica names. Check part."),
             (
                 "gke",
                 {"notes": "Build & test"},

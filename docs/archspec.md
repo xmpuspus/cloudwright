@@ -177,12 +177,14 @@ For `rds`, `config.storage_gb` sets the disk size in the exports and the estimat
 exports use 20 GB for a smaller value. `config.allocated_storage` sets the exact size and comes first. AWS can make a
 disk larger, but not smaller.
 
-For `ecs`, `config.desired_count` sets the number of tasks. Without it, `config.count` sets the number.
+For `ecs`, `config.desired_count` sets the number of tasks. Without it, `config.count` sets the number. The default is
+one task. A CloudFormation export creates only the cluster.
 
 ## Google Cloud places and GKE nodes
 
-A Google Cloud resource follows the region of the design. To put one resource in another region, set
-`config.region`. These services also read the setting that Google uses:
+A Google Cloud resource follows the region of the design. With an AWS or Azure region name, such as `us-east-1`, it
+goes to `us-central1`. To put one resource in another region, set `config.region`. These services also read the setting
+that Google uses:
 
 | Service | Setting |
 |---|---|

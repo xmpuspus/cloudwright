@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 from functools import partial
 from pathlib import Path
@@ -52,6 +53,32 @@ window.fetch = async (input, init) => {
         },
     }));
 };
+"""
+STOPPED_AFTER_DESIGN = "Stopped. The new design is on the canvas."
+KEY_REQUIRED = "This server requires its API key."
+KEY_REJECTED = "The server rejected this key."
+# Lets a check send a stream one event at a time.
+FED_STREAM = """
+const send = window.fetch;
+window.fetch = async (input, init) => {
+    if (!window.fixtureFed || !String(input).endsWith("/stream")) return send(input, init);
+    return new Response(new ReadableStream({
+        start(controller) {
+            window.fixturePush = (event) => controller.enqueue(
+                new TextEncoder().encode(`data: ${JSON.stringify(event)}\\n\\n`));
+            window.fixtureClose = () => controller.close();
+        },
+    }));
+};
+"""
+# Answers one stream request with the real route, on a host that has no model key.
+NO_PROVIDER = """
+import sys
+from fastapi.testclient import TestClient
+from cloudwright_web.app import app
+response = TestClient(app, raise_server_exceptions=False).post(sys.argv[1], content=sys.argv[2])
+assert response.status_code == 200, response.status_code
+sys.stdout.write(response.text)
 """
 SAVED_KEY = "fixture-saved-key"
 RECORD_FETCHES = f"""
@@ -221,6 +248,9 @@ class Canvas:
         self.modified = None
         self.events = None
         self.stream_fails = False
+        self.stream_status = None
+        self.price = None
+        self.results = []
         self.plan = None
         self.plan_status = 200
         self.page = browser.new_page(viewport={"width": 1280, "height": 900})
@@ -249,6 +279,8 @@ class Canvas:
         # A stream that is down answers before the key check, so only the plain request can ask for the key.
         if path == "/api/modify/stream" and self.stream_fails:
             return route.fulfill(status=503, json={"detail": "Fixture stream unavailable"})
+        if path.endswith("/stream") and self.stream_status:
+            return route.fulfill(status=self.stream_status, json={"detail": "Fixture gateway error"})
         if self.key and route.request.header_value("x-api-key") != self.key:
             return route.fulfill(status=401, json={"detail": "Invalid or missing API key"})
         if path.endswith("/stream") and self.events is not None:
@@ -262,9 +294,9 @@ class Canvas:
         if path == "/api/plan":
             return route.fulfill(status=self.plan_status, json=self.plan)
         if path == "/api/cost":
-            return route.fulfill(json={"estimate": None})
+            return route.fulfill(json={"estimate": self.price})
         if path == "/api/validate":
-            return route.fulfill(json={"results": []})
+            return route.fulfill(json={"results": self.results})
         if path == "/api/catalog/services":
             return route.fulfill(json={"services": []})
         if path == "/api/modules":
@@ -301,6 +333,13 @@ class Canvas:
         drawer.get_by_role("button", name="Apply", exact=True).click()
         self.node(label).wait_for()
 
+    def bar(self):
+        return self.page.locator(".summary").inner_text()
+
+    def push(self, *sent):
+        for event in sent:
+            self.page.evaluate("event => window.fixturePush(event)", event)
+
     def node(self, label):
         return self.page.locator(".react-flow__node").get_by_text(label, exact=True)
 
@@ -331,6 +370,223 @@ class Canvas:
 
 def renamed(label):
     return {**SPEC, "components": [{**SPEC["components"][0], "label": label}]}
+
+
+def price(monthly):
+    return {"monthly_total": monthly, "currency": "USD", "breakdown": []}
+
+
+def scored(passed, total):
+    return [{"checks": [{"passed": index < passed} for index in range(total)]}]
+
+
+def priced_design(browser, script=None):
+    canvas = Canvas(browser, script)
+    canvas.events = [
+        {"stage": "generated", "spec": SPEC, "yaml": "name: Plan fixture"},
+        {"stage": "validated", "passed": 9, "total": 9},
+        {"stage": "done", "spec": {**SPEC, "cost_estimate": price(10)}, "yaml": "name: Plan fixture"},
+    ]
+    canvas.design()
+    assert "$10/mo" in canvas.bar() and "WA: 9/9" in canvas.bar(), canvas.bar()
+    canvas.events = None
+    return canvas
+
+
+def changed(monthly, stage="modified"):
+    """A change as a stream sends it, with a price on the new design."""
+    spec = {**renamed("Server label"), "cost_estimate": price(monthly)}
+    return {"stage": stage, "spec": spec, "yaml": "name: Plan fixture"}
+
+
+def check_setup_error_shows(browser):
+    canvas = Canvas(browser)
+
+    def answer(route):
+        env = {**os.environ, "PYTHONPATH": f"{ROOT / 'packages/core'}:{ROOT / 'packages/web'}"}
+        env["PYTHON_DOTENV_DISABLED"] = "1"
+        for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CLOUDWRIGHT_LLM_PROVIDER", "CLOUDWRIGHT_API_KEY"):
+            env.pop(name, None)
+        command = [sys.executable, "-c", NO_PROVIDER, "/api/design/stream", route.request.post_data]
+        run = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60, check=True)
+        start = run.stdout.find("data: ")
+        route.fulfill(content_type="text/event-stream", body=run.stdout[start:] if start >= 0 else "")
+
+    canvas.page.route("**/api/design/stream", answer)
+    canvas.say(DESCRIPTION)
+    canvas.page.locator(".msg--error").wait_for(timeout=60_000)
+    assert "No LLM provider configured" in canvas.reply_text(), canvas.reply_text()
+
+
+def check_change_replaces_price_and_score(browser):
+    canvas = priced_design(browser)
+    canvas.events = [changed(10), {"stage": "costed", "cost_estimate": price(20)}, changed(20, "done")]
+    canvas.price = price(20)
+    canvas.results = scored(3, 7)
+    canvas.say(MODIFICATION)
+    canvas.page.get_by_text("Modified", exact=False).wait_for()
+    assert "$20/mo" in canvas.bar() and "WA: 3/7" in canvas.bar(), canvas.bar()
+
+
+def check_plain_change_drops_old_price_and_score(browser):
+    canvas = priced_design(browser)
+    canvas.stream_fails = True
+    canvas.modified = changed(10)["spec"]
+    canvas.say(MODIFICATION)
+    canvas.page.get_by_text("Modified", exact=False).wait_for()
+    assert "$" not in canvas.bar() and "WA:" not in canvas.bar(), canvas.bar()
+    assert "$" not in canvas.reply_text(), canvas.reply_text()
+
+
+def check_cut_change_is_priced_and_checked(browser, cut):
+    canvas = priced_design(browser, CUT_STREAM)
+    canvas.events = [changed(10)]
+    canvas.price = price(25)
+    canvas.results = scored(3, 7)
+    canvas.page.evaluate("cut => { window.fixtureCut = cut; }", cut)
+    canvas.say(MODIFICATION)
+    canvas.page.get_by_text("Modified", exact=False).wait_for()
+    assert "$25/mo" in canvas.bar() and "WA: 3/7" in canvas.bar(), canvas.bar()
+    assert "$25.00/mo" in canvas.reply_text(), canvas.reply_text()
+    assert canvas.paid() == ["/api/design/stream", "/api/modify/stream"], canvas.paid()
+
+
+def check_cut_change_without_price_shows_none(browser):
+    canvas = priced_design(browser, CUT_STREAM)
+    canvas.events = [changed(10)]
+    canvas.page.evaluate("() => { window.fixtureCut = 'drop'; }")
+    canvas.say(MODIFICATION)
+    canvas.page.get_by_text("Modified", exact=False).wait_for()
+    assert "$" not in canvas.bar() and "WA:" not in canvas.bar(), canvas.bar()
+    assert "$" not in canvas.reply_text(), canvas.reply_text()
+
+
+def check_cut_design_is_priced_and_checked(browser):
+    canvas = Canvas(browser)
+    canvas.events = [{"stage": "generated", "spec": SPEC, "yaml": "name: Plan fixture"}]
+    canvas.price = price(25)
+    canvas.results = scored(3, 7)
+    canvas.design()
+    assert "$25/mo" in canvas.bar() and "WA: 3/7" in canvas.bar(), canvas.bar()
+    assert canvas.paid() == ["/api/design/stream"], canvas.paid()
+
+
+def check_stop_hides_old_price_and_score(browser):
+    canvas = priced_design(browser, CUT_STREAM)
+    canvas.events = [changed(10)]
+    canvas.page.evaluate("() => { window.fixtureCut = 'open'; }")
+    canvas.say(MODIFICATION)
+    canvas.node("Server label").wait_for()
+    canvas.page.get_by_role("button", name="Stop", exact=True).click()
+    canvas.page.locator(".msg--error").wait_for()
+    canvas.settle()
+    assert "$" not in canvas.bar() and "WA:" not in canvas.bar(), canvas.bar()
+
+
+def check_stop_during_the_late_price(browser):
+    canvas = priced_design(browser)
+    canvas.events = [changed(10)]
+    canvas.hold.add("/api/cost")
+    canvas.say(MODIFICATION)
+    canvas.wait_for_held("/api/cost")
+    canvas.page.get_by_role("button", name="Stop", exact=True).click()
+    canvas.page.get_by_text(STOPPED_AFTER_DESIGN, exact=True).wait_for()
+    canvas.settle()
+    assert canvas.page.get_by_text("Modified", exact=False).count() == 0
+    assert canvas.node("Server label").count() == 1
+
+
+def check_turn_results_keep_positions(browser):
+    canvas = Canvas(browser, FED_STREAM).design()
+    canvas.page.evaluate("() => { window.fixtureFed = true; }")
+    canvas.say(MODIFICATION)
+    canvas.page.wait_for_function("() => window.fixturePush")
+    canvas.push(changed(10))
+    canvas.node("Server label").wait_for()
+    node = canvas.drag()
+    dragged = node.bounding_box()
+    canvas.push({"stage": "costed", "cost_estimate": price(20)})
+    canvas.settle()
+    assert node.bounding_box() == dragged, "the price of the turn moved the dragged node"
+    canvas.push(changed(20, "done"))
+    canvas.settle()
+    assert node.bounding_box() == dragged, "the final design of the turn moved the dragged node"
+    canvas.page.evaluate("() => window.fixtureClose()")
+    canvas.page.get_by_text("Modified", exact=False).wait_for()
+    canvas.settle()
+    assert node.bounding_box() == dragged, "the late check moved the dragged node"
+
+
+def check_gateway_error_sends_one_request(browser, status):
+    canvas = Canvas(browser).design()
+    canvas.stream_status = status
+    canvas.say(MODIFICATION)
+    canvas.page.locator(".msg--error").wait_for()
+    canvas.settle()
+    assert canvas.paid() == ["/api/design/stream", "/api/modify/stream"], canvas.paid()
+    assert canvas.reply_text() == "Error: Fixture gateway error", canvas.reply_text()
+
+
+def check_rejected_key_has_its_own_message(browser):
+    canvas = Canvas(browser)
+    canvas.key = "fixture-right-key"
+    canvas.say(DESCRIPTION)
+    field = canvas.page.get_by_label("Server API key")
+    field.wait_for()
+    alert = canvas.page.get_by_role("alert")
+    alert.get_by_text(KEY_REQUIRED, exact=True).wait_for()
+    field.fill("fixture-wrong-key")
+    canvas.page.get_by_role("button", name="Retry design", exact=True).click()
+    alert.get_by_text(KEY_REJECTED, exact=True).wait_for()
+
+
+def check_late_price_after_new(browser):
+    canvas = Canvas(browser).design()
+    canvas.hold.add("/api/cost")
+    canvas.relabel("New local label")
+    late = canvas.wait_for_held("/api/cost")
+    canvas.page.get_by_role("button", name="New", exact=True).click()
+    canvas.page.get_by_role("button", name="Discard and start fresh", exact=True).click()
+    late.fulfill(json={"estimate": price(5)})
+    canvas.settle()
+    assert canvas.page.locator(".react-flow__node").count() == 0, "a late price brought the discarded design back"
+
+
+def check_late_check_result_after_edit(browser):
+    canvas = Canvas(browser).design()
+    canvas.hold.add("/api/validate")
+    canvas.relabel("First label")
+    late = canvas.wait_for_held("/api/validate")
+    canvas.relabel("Second label")
+    canvas.settle()
+    late.fulfill(json={"results": scored(3, 7)})
+    canvas.settle()
+    assert "WA:" not in canvas.bar(), "the check result of an older edit shows"
+
+
+def check_stop_during_the_plain_request(browser):
+    canvas = Canvas(browser).design()
+    canvas.stream_fails = True
+    canvas.hold.add("/api/modify")
+    canvas.say(MODIFICATION)
+    canvas.wait_for_held("/api/modify")
+    canvas.page.get_by_role("button", name="Stop", exact=True).click()
+    canvas.page.get_by_text("Stopped.", exact=True).wait_for()
+
+
+def check_late_price_keeps_running_preview(browser):
+    canvas = Canvas(browser).design()
+    canvas.hold.add("/api/cost")
+    canvas.relabel("New local label")
+    late_price = canvas.wait_for_held("/api/cost")
+    canvas.hold.add("/api/plan")
+    canvas.page.locator("#tab-plan").click()
+    canvas.page.get_by_role("button", name="Run preview", exact=True).click()
+    late_plan = canvas.wait_for_held("/api/plan")
+    late_price.fulfill(json={"estimate": price(5)})
+    canvas.page.get_by_text("$5/mo", exact=False).wait_for()
+    late_plan.fulfill(json=plan_body(VALID, PREVIEWED, INITIALIZED))
+    canvas.page.get_by_text(PREVIEWED["message"], exact=True).wait_for()
 
 
 def check_late_401_after_edit(browser):
@@ -515,6 +771,7 @@ def check_plan_rows(browser, validation, preview):
     rows = canvas.page.locator("#panel-plan dl > div")
     rows.first.wait_for()
     shown = [(row.locator("dt").inner_text(), row.locator("dd").inner_text()) for row in rows.all()]
+    assert canvas.page.locator("#panel-plan").get_by_text("Deployable").count() == 0
     assert shown == [
         (f"Initialization {INITIALIZED['status']}", INITIALIZED["message"]),
         (f"Validation {validation['status']}", validation["message"]),
@@ -620,7 +877,7 @@ def check_stop_after_design(browser):
     canvas.node("Server label").wait_for()
     before = len(canvas.sent)
     canvas.page.get_by_role("button", name="Stop", exact=True).click()
-    canvas.page.get_by_text("Stopped.", exact=True).wait_for()
+    canvas.page.get_by_text(STOPPED_AFTER_DESIGN, exact=True).wait_for()
     canvas.settle()
     assert len(canvas.sent) == before, canvas.sent[before:]
     assert canvas.page.get_by_text("Modified", exact=False).count() == 0
@@ -779,8 +1036,8 @@ def retry_stage(page, key, action, retry, outcome, screenshot=None):
     assert page.get_by_label("Server API key").count() == 0
 
 
-def enter_design_key(page, key, action):
-    page.get_by_role("alert").get_by_text("This server requires its API key.").wait_for()
+def enter_design_key(page, key, action, message=KEY_REQUIRED):
+    page.get_by_role("alert").get_by_text(message).wait_for()
     field = page.get_by_label("Server API key")
     assert field.get_attribute("type") == "password"
     assert field.evaluate("(element) => element === document.activeElement")
@@ -810,7 +1067,7 @@ def check_protected_design(browser, key, *, fallback):
     page.get_by_role("button", name="Validate configuration", exact=True).click()
     page.get_by_text("Preview skipped", exact=True).wait_for()
     assert requests == [("terraform", False, True)]
-    expected_analysis = [("/api/cost", True), ("/api/validate", True)] if fallback else []
+    expected_analysis = [("/api/cost", True), ("/api/validate", True)]
     assert sorted(state["analysis_requests"]) == expected_analysis
 
     replacement_key = key + "-rotated"
@@ -821,7 +1078,7 @@ def check_protected_design(browser, key, *, fallback):
     modify_body = {"spec": SPEC, "instruction": MODIFICATION}
     expected.append(("/api/modify/stream", modify_body, False))
     assert state["design_requests"] == expected
-    enter_design_key(page, replacement_key, "Retry modification")
+    enter_design_key(page, replacement_key, "Retry modification", KEY_REJECTED)
     page.get_by_text("Modified", exact=False).wait_for()
     expected.append(("/api/modify/stream", modify_body, True))
     if fallback:
@@ -847,6 +1104,7 @@ def check_target_change(browser, key):
     page.get_by_role("button", name="Retry validation", exact=True).wait_for()
     page.get_by_role("button", name="Pulumi (Python)", exact=True).click()
     page.get_by_label("Server API key").wait_for(state="hidden")
+    assert page.get_by_role("button", name="Validate configuration", exact=True).count() == 0
     retry_stage(page, key, "Run preview", "Retry preview", "Preview passed")
     assert requests == [("terraform", False, False), ("pulumi-python", True, False), ("pulumi-python", True, True)]
 
@@ -907,6 +1165,19 @@ def cases(browser, key):
         check_stored_unsendable_key,
         check_every_request_has_the_key,
         check_keyed_requests_refuse_redirects,
+        check_setup_error_shows,
+        check_change_replaces_price_and_score,
+        check_plain_change_drops_old_price_and_score,
+        check_cut_change_without_price_shows_none,
+        check_cut_design_is_priced_and_checked,
+        check_stop_hides_old_price_and_score,
+        check_stop_during_the_late_price,
+        check_turn_results_keep_positions,
+        check_rejected_key_has_its_own_message,
+        check_late_price_after_new,
+        check_late_check_result_after_edit,
+        check_stop_during_the_plain_request,
+        check_late_price_keeps_running_preview,
     ):
         yield check.__name__.removeprefix("check_").replace("_", " "), partial(check, browser)
 
@@ -914,6 +1185,10 @@ def cases(browser, key):
         yield f"stream {name} after a change", partial(check_stream_cut_after_design, browser, cut)
         for path in ("design", "modify"):
             yield f"stream {name} without a {path}", partial(check_stream_without_design, browser, path, cut)
+    for cut, name in (("", "ends"), ("drop", "drops")):
+        yield f"stream {name}: the change is priced", partial(check_cut_change_is_priced_and_checked, browser, cut)
+    for status in (502, 504):
+        yield f"gateway {status} sends one request", partial(check_gateway_error_sends_one_request, browser, status)
     for path in ("design", "modify"):
         yield f"stream error: {path}", partial(check_stream_error, browser, path)
     yield "stream error after a change", partial(check_stream_error, browser, "modify", partial_design=True)

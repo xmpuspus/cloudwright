@@ -13,7 +13,7 @@ import ConfirmDialog from "./components/ConfirmDialog";
 import EmptyState from "./components/EmptyState";
 import Icon, { type IconName } from "./components/Icon";
 import { parseApiError } from "./lib/apiError";
-import { fetchWithApiKey, saveApiKey, UNSENDABLE_KEY_MESSAGE } from "./lib/sessionApiKey";
+import { fetchWithApiKey, savedApiKey, saveApiKey, UNSENDABLE_KEY_MESSAGE } from "./lib/sessionApiKey";
 import { useTheme } from "./lib/theme";
 import { useToast } from "./lib/toast";
 import { withoutLayout } from "./lib/withoutLayout";
@@ -197,6 +197,11 @@ async function enrichSpec(
   return spec;
 }
 
+/** A node drag does not move the canvas revision, so a later result keeps the layout on screen. */
+function keepLayout(next: ArchSpec) {
+  return (shown: ArchSpec | null): ArchSpec => ({ ...next, metadata: shown?.metadata });
+}
+
 interface StreamCallbacks {
   onStart: () => void;
   onStage: (stage: string, message?: string) => void;
@@ -217,6 +222,8 @@ async function streamDesignOrModify(
   signal?: AbortSignal,
 ) {
   const response = await postArchitecture(`${path}/stream`, payload, signal);
+  // A gateway can give up while the server still runs the model.
+  if (response.status === 502 || response.status === 504) callbacks.onStart();
   await checkArchitectureResponse(response);
 
   const reader = response.body?.getReader();
@@ -342,7 +349,8 @@ function App() {
       const controller = new AbortController();
       abortRef.current = controller;
       const owns = () => abortRef.current === controller;
-      const showSpec = (next: ArchSpec) => {
+      const sentKey = savedApiKey();
+      const showSpec = (next: React.SetStateAction<ArchSpec | null>) => {
         canvasRevision.current += 1;
         setCurrentSpec(next);
       };
@@ -353,6 +361,12 @@ function App() {
       let finalYaml = "";
       let streaming = turn.streaming;
       let started = false;
+      let checked = false;
+      // The server copies the old estimate onto a changed design.
+      const unpriced = (next: ArchSpec) => (isModify ? { ...next, cost_estimate: undefined } : next);
+      const showScore = (summary: { passed: number; total: number } | null) => {
+        if (owns()) setValidationSummary(summary);
+      };
 
       const callbacks: StreamCallbacks = {
         onStart: () => {
@@ -364,24 +378,27 @@ function App() {
         },
         onSpec: (spec, yaml) => {
           // Early render, so the diagram appears before pricing finishes.
-          showSpec(spec);
-          finalSpec = spec;
+          finalSpec = unpriced(spec);
+          showSpec(finalSpec);
+          setValidationSummary(null);
           finalYaml = yaml;
           setLoadingStage("costing");
         },
         onCost: (estimate) => {
           if (estimate && finalSpec) {
             finalSpec = { ...finalSpec, cost_estimate: estimate };
-            showSpec(finalSpec);
+            showSpec(keepLayout(finalSpec));
           }
         },
         onValidation: (passed, total) => {
-          if (passed !== null) setValidationSummary({ passed, total: total ?? 0 });
+          if (passed === null) return;
+          checked = true;
+          setValidationSummary({ passed, total: total ?? 0 });
         },
         onDone: (spec, yaml) => {
+          showSpec(finalSpec ? keepLayout(spec) : spec);
           finalSpec = spec;
           finalYaml = yaml;
-          showSpec(spec);
           setLoadingStage("done");
         },
         onUsage: (usage) => setLastUsage(usage),
@@ -406,13 +423,23 @@ function App() {
           if (data.usage) setLastUsage(data.usage as UsageInfo);
 
           setLoadingStage("costing");
-          finalSpec = await enrichSpec(data.spec as ArchSpec, (summary) => {
-            if (owns()) setValidationSummary(summary);
-          }, controller.signal);
+          setValidationSummary(null);
+          finalSpec = await enrichSpec(unpriced(data.spec as ArchSpec), showScore, controller.signal);
           // enrichSpec swallows the abort, so a dropped turn gets this far.
           if (!owns()) return;
           showSpec(finalSpec);
           setLoadingStage("done");
+        }
+
+        // A change stream sends no check result, and a stream can stop before the price.
+        const arrived = finalSpec as ArchSpec | null;
+        if (streaming && arrived && !(arrived.cost_estimate && checked)) {
+          setLoadingStage("costing");
+          const enriched = await enrichSpec(arrived, showScore, controller.signal);
+          if (!owns()) return;
+          controller.signal.throwIfAborted();
+          finalSpec = enriched;
+          showSpec(keepLayout(enriched));
         }
 
         const spec = finalSpec as ArchSpec | null;
@@ -440,11 +467,12 @@ function App() {
       } catch (err) {
         if (!owns()) return;
         if (controller.signal.aborted) {
-          setMessages((prev) => [...prev, { role: "assistant", content: "Stopped.", isError: true }]);
+          const content = finalSpec ? "Stopped. The new design is on the canvas." : "Stopped.";
+          setMessages((prev) => [...prev, { role: "assistant", content, isError: true }]);
         } else if (err instanceof ArchitectureKeyRequired) {
           setMobilePane("chat");
           setKeyDraft("");
-          setKeyError(null);
+          setKeyError(sentKey ? "The server rejected this key." : null);
           setPendingTurn({ ...turn, streaming });
         } else {
           const text = err instanceof Error ? err.message : "Unknown error";
@@ -552,8 +580,7 @@ function App() {
         const enriched = await enrichSpec(updatedSpec, (summary) => {
           if (isCurrent()) setValidationSummary(summary);
         });
-        // A node dragged during a turn does not move the revision, so the layout on screen wins.
-        if (isCurrent()) setCurrentSpec((shown) => ({ ...enriched, metadata: shown?.metadata }));
+        if (isCurrent()) setCurrentSpec(keepLayout(enriched));
       } catch {
         // Keep the deterministic canvas edit even if cost or validation refresh fails.
       }

@@ -77,7 +77,6 @@ async def design_stream(req: DesignRequest, request: Request):
         return err
 
     async def event_generator():
-        architect = _singletons.get_architect()
         constraints = None
         if req.budget_monthly or req.compliance:
             constraints = Constraints(budget_monthly=req.budget_monthly, compliance=req.compliance)
@@ -85,6 +84,8 @@ async def design_stream(req: DesignRequest, request: Request):
         yield sse_event("generating", message="Generating architecture...")
 
         try:
+            # A missing provider key raises here. The stream has started, so only an event can say so.
+            architect = _singletons.get_architect()
             # ``asyncio.wait_for`` cancels the awaitable on timeout, which
             # propagates ``CancelledError`` into the ``to_thread`` shim. The
             # underlying ``architect.design`` is still a sync SDK call, so it
@@ -175,11 +176,10 @@ async def modify_stream(req: ModifyRequest, request: Request):
         return err
 
     async def event_generator():
-        architect = _singletons.get_architect()
-
         yield sse_event("modifying", message="Applying modifications...")
 
         try:
+            architect = _singletons.get_architect()
             updated = await asyncio.wait_for(
                 asyncio.to_thread(architect.modify, spec, req.instruction),
                 timeout=_LLM_DESIGN_TIMEOUT_S,
@@ -197,6 +197,8 @@ async def modify_stream(req: ModifyRequest, request: Request):
             return
 
         usage = getattr(architect, "last_usage", None) or {}
+        # ``modify`` keeps the old estimate, which would pass for the price of the new design.
+        updated = updated.model_copy(update={"cost_estimate": None})
         yield sse_event("modified", spec=updated.model_dump(exclude_none=True), yaml=updated.to_yaml(), usage=usage)
 
         yield sse_event("costing", message="Estimating cost...")

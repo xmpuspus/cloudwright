@@ -243,12 +243,30 @@ def test_cost_route_refuses_a_bad_quantity_with_and_without_an_assessment(client
 
 
 @pytest.mark.parametrize("path", ["/api/modify", "/api/modify/stream"])
-def test_modify_refuses_a_design_that_does_not_match_the_schema(client, path):
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"connections": [{"source": "web", "target": "web", "estimated_monthly_gb": -1}]},
+        {"components": [{}] * 2000},
+    ],
+    ids=["negative", "many"],
+)
+def test_modify_refuses_a_design_that_does_not_match_the_schema(client, path, change):
     body = _body(path)
-    body["spec"]["connections"] = [{"source": "web", "target": "web", "estimated_monthly_gb": -1}]
+    body["spec"].update(change)
     response = client.post(path, json=body)
     assert response.status_code == 400
     assert response.json()["code"] == "invalid_spec"
+    assert len(response.content) < 5000
+
+
+def test_design_route_checks_the_requested_availability(client, monkeypatch):
+    from cloudwright_web import singletons
+
+    monkeypatch.setattr(singletons, "_architect", Architect(defer_provider=True))
+    body = {"description": "AWS three-tier 3-tier web app with RDS and ALB", "availability": 99.99}
+    results = client.post("/api/design", json=body).json()["spec"]["metadata"]["requirements"]
+    assert next(item for item in results if item["name"] == "availability")["limit"] == pytest.approx(0.9999)
 
 
 def test_cost_route_assesses_with_the_saved_rate_unless_the_request_sets_one(client):

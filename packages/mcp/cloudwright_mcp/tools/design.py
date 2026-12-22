@@ -68,12 +68,18 @@ def register(mcp: FastMCP) -> None:
                 examples=[["hipaa"], ["soc2", "gdpr"], ["fedramp"]],
             ),
         ] = None,
+        availability: Annotated[
+            float | None,
+            Field(description="Optional availability target, as a fraction or a percent.", examples=[99.9, 0.9999]),
+        ] = None,
     ) -> dict:
         """Design a cloud architecture from a natural-language description.
 
         Primary entry point for greenfield architecture design. Returns a complete
         ArchSpec (YAML-serializable dict) with components, connections, tier
-        assignments, and a cost estimate.
+        assignments, and a cost estimate. `metadata.requirements` says for the budget,
+        region, availability and policy if the design met or violated the request, or
+        if the result is unknown.
 
         When to use: You have a requirement (prose) and need a concrete architecture
         with services, wiring, and cost. Use `modify_architecture` to iterate on
@@ -93,7 +99,10 @@ def register(mcp: FastMCP) -> None:
 
         provider = _normalize_provider(provider)
         constraints = Constraints(
-            regions=[region] if region else [], budget_monthly=budget_monthly, compliance=compliance or []
+            regions=[region] if region else [],
+            budget_monthly=budget_monthly,
+            availability=availability,
+            compliance=compliance or [],
         )
         spec = Architect(defer_provider=True).design(description, constraints=constraints, provider=provider)
         if spec.cost_estimate is None and "requirements" not in spec.metadata:

@@ -104,7 +104,7 @@ def _run_terminal_chat(resume: str | None = None, debug: bool = False) -> None:
             session = store.load(resume)
             console.print(f"[cyan]Resumed session: {resume}[/cyan]")
             if session.current_spec:
-                console.print(f"[dim]Current architecture: {session.current_spec.name}[/dim]")
+                console.print(f"[dim]Current architecture: {escape(session.current_spec.name)}[/dim]")
         except FileNotFoundError:
             console.print(f"[yellow]Session {resume!r} not found. Starting fresh.[/yellow]")
 
@@ -173,7 +173,7 @@ def _run_terminal_chat(resume: str | None = None, debug: bool = False) -> None:
                 console.print("[dim]No saved sessions.[/dim]")
             else:
                 for s in sessions:
-                    spec_note = f"  [{s['spec_name']}]" if s.get("spec_name") else ""
+                    spec_note = escape(f"  [{s['spec_name']}]") if s.get("spec_name") else ""
                     console.print(f"  [cyan]{s['session_id']}[/cyan]  {s['turn_count']} turns{spec_note}")
             continue
 

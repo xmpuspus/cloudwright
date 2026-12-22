@@ -306,6 +306,18 @@ def test_dry_run_rejects_pricing_selectors_that_execution_rejects(option):
         assert "Unsupported" in result.stdout and "unsupported" in result.stdout
 
 
+@pytest.mark.parametrize("switches", [["--json"], ["--json", "--dry-run"]])
+@pytest.mark.parametrize("option", ["--budget", "--availability"])
+def test_a_limit_that_is_not_a_number_stops_the_design_and_the_dry_run(switches, option):
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    result = CliRunner().invoke(app, [*switches, "design", "AWS web app", option, "nan"])
+    assert result.exit_code == 1
+    error = json.loads(result.stdout)["error"]
+    assert error["code"] == "value_error" and "finite number" in error["message"]
+
+
 def test_compare_exposes_priced_subtotals_without_a_model(tmp_path):
     file = FIXTURES / "head-saved.yaml"
     args = ("compare", file, "--providers", "gcp")

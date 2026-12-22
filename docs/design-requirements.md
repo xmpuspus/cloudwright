@@ -11,7 +11,9 @@ cloudwright design 'AWS three-tier 3-tier web app with RDS and ALB' \
 
 This prompt matches the bundled AWS design and can run without model credentials. The bundled catalog estimates it at $541.59 per month, $41.59 above the $500 budget. The JSON response includes `data.requirements`. Saved YAML carries the same assessment under `metadata.requirements`.
 
-Explicit comparison, migration, and infrastructure import descriptions use their corresponding model prompts. The `--provider` option accepts `aws`, `gcp`, `azure`, and `databricks` and takes precedence over the description. A new design that mentions one provider uses that provider. In other cases, the model chooses the cloud from the services and the region in the request. If they do not show a cloud, it uses AWS. The region result then does not check the provider. When the request names multiple providers, supply `--provider` to constrain the result.
+Explicit comparison, migration, and infrastructure import descriptions use their corresponding model prompts. The `--provider` option accepts `aws`, `gcp`, `azure`, and `databricks` and takes precedence over the description. A new design that mentions one provider uses that provider. When the request names multiple providers, supply `--provider` to constrain the result.
+
+If the description does not mention a provider, a bundled template that matches comes first. Cloudwright skips a template if a service or the region in the request belongs to another cloud. In other cases, the model chooses the cloud from the services and the region. If they do not show a cloud, it uses AWS. The region result then does not check the provider.
 
 A bundled template has its own instance counts and sizes. If your request names another number, change it with `cloudwright modify` or in the file.
 
@@ -38,8 +40,9 @@ Cloudwright keeps the design from before in these cases:
 
 - The repair adds a high or critical problem, or raises one to critical.
 - The repair removes a component or replaces its service.
+- The repair gives a component a size that the catalog cannot price.
 - A requirement result gets worse. `met` is best, then `unknown`, then `violated`.
 
 A check that already fails counts once. A repair can add another part that fails the same check, without a message.
 
-The `design` command, the web design routes and the MCP design tool give these results. A later `modify` checks them again. A design from the chat does not have them, and the web canvas does not show them.
+The `design` command, the web design routes and the MCP design tool give these results. A later `modify` checks them again. If your edit moves the design to another cloud, the first provider does not apply any more. A design that the chat model writes does not have the results, and the web canvas does not show them.

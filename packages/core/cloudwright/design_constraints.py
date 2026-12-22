@@ -53,6 +53,12 @@ def availability_fraction(value: float) -> float:
     return value / 100 if value > 1 else value
 
 
+def validate_design_limits(constraints: Constraints) -> None:
+    for name, value in (("budget", constraints.budget_monthly), ("availability", constraints.availability)):
+        if value is not None and not math.isfinite(value):
+            raise SpecValueError(f"The {name} must be a finite number.")
+
+
 def validate_design_pricing(pricing_tier: str, workload_profile: str | None) -> None:
     if pricing_tier not in PRICING_TIERS:
         raise SpecValueError(f"Unsupported pricing tier: {pricing_tier}.")
@@ -320,8 +326,13 @@ def _policy(spec: ArchSpec, constraints: Constraints) -> RequirementResult:
 
 
 def requirements_regressed(previous: ArchSpec, proposed: ArchSpec) -> bool:
-    if previous.cost_estimate is not None and proposed.cost_estimate is None:
-        return True
+    if previous.cost_estimate is not None:
+        if proposed.cost_estimate is None:
+            return True
+        # A size without a price would hide a budget overrun.
+        priced = {item.component_id for item in previous.cost_estimate.breakdown}
+        if priced.intersection(proposed.cost_estimate.unpriced_components):
+            return True
     before = {item["name"]: item for item in previous.metadata["requirements"]}
     for after in proposed.metadata["requirements"]:
         original = before[after["name"]]

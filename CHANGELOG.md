@@ -134,8 +134,10 @@ A replaced database or bucket can lose its data.
 - A request that a bundled template matches runs without a model key.
 - **The web streams no longer send the text of an unexpected error to the browser.** They send
   `Internal server error`, and the server log has the cause.
-- The web design, modify and chat routes refuse NaN and Infinity, and the modify routes refuse a bad quantity in
-  your design. The plain routes answer 422 with the reason.
+- The web design, modify and chat routes do not return a design with NaN or Infinity, because a browser cannot read
+  it. The modify routes refuse a bad quantity in your design. The plain routes answer 422 with the reason.
+- `POST /api/modify` answers 400 for a design that does not match the schema. Before, it answered 500.
+- The MCP design tool and `POST /api/design` accept `availability`, like the CLI.
 - A chosen provider without its key now says which variable is not set. Cloudwright removes spaces and newlines
   around a model key.
 

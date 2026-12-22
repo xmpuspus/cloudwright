@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 
@@ -120,6 +121,24 @@ class TestSessionsList:
             _run_terminal_chat()
 
         store.list_sessions.assert_called_once()
+
+    def test_a_design_name_keeps_its_square_brackets(self, capsys):
+        name = "Web [/x] [red]"
+        store = MagicMock()
+        store.list_sessions.return_value = [{"session_id": "abc123", "turn_count": 3, "spec_name": name}]
+        store.load.return_value = _make_session(spec=SimpleNamespace(name=name))
+        with (
+            patch("cloudwright_cli.commands.chat.ConversationSession"),
+            patch("cloudwright_cli.commands.chat.SessionStore", return_value=store),
+            patch("cloudwright_cli.commands.chat.Prompt.ask", side_effect=["/sessions", KeyboardInterrupt]),
+            patch("cloudwright_cli.commands.chat.maybe_save_on_quit"),
+        ):
+            from cloudwright_cli.commands.chat import _run_terminal_chat
+
+            _run_terminal_chat(resume="abc123")
+
+        shown = capsys.readouterr().out
+        assert f"Current architecture: {name}" in shown and f"[{name}]" in shown
 
 
 class TestResumeFlag:

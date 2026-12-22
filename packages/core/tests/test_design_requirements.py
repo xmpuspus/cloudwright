@@ -101,6 +101,8 @@ def test_aws_template_cannot_be_moved_to_a_google_region():
         (f"Compare this {TEMPLATE_DESCRIPTION} against GCP", COMPARISON_SYSTEM),
         (f"Please compare this {TEMPLATE_DESCRIPTION} to a second design", COMPARISON_SYSTEM),
         (f"Can you do a cost comparison of this {TEMPLATE_DESCRIPTION}?", COMPARISON_SYSTEM),
+        (f"I want you to compare the {TEMPLATE_DESCRIPTION} against GCP", COMPARISON_SYSTEM),
+        (f"Please give me an AWS versus GCP comparison for an {TEMPLATE_DESCRIPTION}", COMPARISON_SYSTEM),
         (f"Can you please compare this {TEMPLATE_DESCRIPTION} with GCP?", COMPARISON_SYSTEM),
         ("How can we compare RDS and Aurora?", COMPARISON_SYSTEM),
         ("How should I compare Cloud Run and App Engine?", COMPARISON_SYSTEM),
@@ -546,6 +548,35 @@ def test_a_repair_cannot_replace_a_component(one_finding, change):
     assert _repair(original, candidate).name == "Before"
 
 
+def test_a_repair_cannot_list_a_component_twice(one_finding):
+    original = _small_design()
+    candidate = original.model_copy(deep=True)
+    candidate.components.append(candidate.components[0])
+    assert _repair(original, candidate).name == "Before"
+
+
+def test_a_repair_cannot_add_a_count_to_a_component_without_one(one_finding):
+    original = _small_design()
+    original.components.append(
+        Component(id="cluster", service="databricks_cluster", provider="databricks", label="Jobs", config={})
+    )
+    candidate = original.model_copy(deep=True)
+    candidate.components[1].config["instance_count"] = 9
+    candidate.components[2].config["num_workers"] = 9
+    result = _repair(original, candidate)
+    assert result.name == "After"
+    assert "instance_count" not in result.components[1].config and "num_workers" not in result.components[2].config
+
+
+def test_a_repair_cannot_hide_a_budget_overrun_with_an_unknown_size(one_finding):
+    original = _small_design(instance_class="db.r5.4xlarge")
+    candidate = original.model_copy(deep=True)
+    candidate.components[1].config["instance_class"] = "db.zz9.huge"
+    result = _repair(original, candidate, Constraints(budget_monthly=300))
+    assert result.name == "Before"
+    assert _requirements(result)["budget"]["status"] == "violated"
+
+
 def test_a_repair_can_fix_a_single_zone_database_under_an_availability_target(one_finding):
     original = _small_design(multi_az=False)
     limits = Constraints(availability=99.99)
@@ -583,16 +614,22 @@ def test_a_request_without_a_provider_name_does_not_require_aws(request_text, tw
 
 
 @pytest.mark.parametrize(
-    ("instruction", "provider", "status"),
-    [("Move it all to Google Cloud", None, "unknown"), ("Rename the store", "aws", "violated")],
+    ("instruction", "moves", "provider", "status"),
+    [
+        ("Move it all to Google Cloud", True, None, "unknown"),
+        ("Rename the store", True, "aws", "violated"),
+        ("Add a login with Azure AD", False, "aws", "met"),
+        ("Keep it on AWS, not GCP", False, "aws", "met"),
+    ],
 )
-def test_an_edit_that_names_another_cloud_ends_the_first_provider_requirement(instruction, provider, status):
+def test_only_a_requested_move_ends_the_first_provider_requirement(instruction, moves, provider, status):
     store = Component(id="store", service="s3", provider="aws", label="Store")
     original = ArchSpec(name="Files", provider="aws", region="us-east-1", components=[store])
     original = assess_design(original, DesignOptions(provider="aws"))
     moved = store.model_copy(update={"service": "cloud_storage", "provider": "gcp"})
     google = original.model_copy(update={"provider": "gcp", "region": "us-central1", "components": [moved]})
-    llm = ModelDouble(generated=google.to_json(), repaired=google.to_json())
+    answer = (google if moves else original).to_json()
+    llm = ModelDouble(generated=answer, repaired=answer)
     updated = Architect(llm=llm, two_stage=False, repair=False).modify(original, instruction)
     assert updated.metadata["design_pricing"]["provider"] == provider
     assert _requirements(updated)["region"]["status"] == status
@@ -613,6 +650,17 @@ def test_a_region_of_another_cloud_leaves_out_the_aws_template():
     assert Architect(llm=llm, two_stage=False, repair=False).design(request).metadata["template_name"]
     spec = Architect(llm=llm, two_stage=False, repair=False).design(request, Constraints(regions=["europe-west1"]))
     assert spec.name == "Shop"
+
+
+@pytest.mark.parametrize("service", ["on GKE", "on AKS"])
+def test_a_service_of_another_cloud_leaves_out_the_aws_template(service):
+    request = "Build a Kubernetes deployment {} with k8s, containers, Docker, Helm and pods"
+    google = ArchSpec(name="Cluster", provider="gcp", region="us-central1")
+    llm = ModelDouble(generated=google.to_json())
+    architect = Architect(llm=llm, two_stage=False, repair=False)
+    assert architect.design(request.format("on EKS")).metadata["template_name"]
+    assert llm.calls == []
+    assert architect.design(request.format(service)).name == "Cluster"
 
 
 def test_a_design_without_components_meets_no_requirement():
@@ -640,7 +688,7 @@ def test_a_refused_quantity_shows_its_reason_without_a_budget():
 
 def test_a_long_run_of_spaces_does_not_slow_down_the_request_check():
     start = time.perf_counter()
-    Architect._select_system_prompt("a. " + " " * 20000 + "x")
+    Architect._select_system_prompt("a. " + " " * 60000 + "x")
     assert time.perf_counter() - start < 5
 
 

@@ -6,7 +6,7 @@ from typing import Annotated
 import typer
 from cloudwright import Architect, Constraints
 from cloudwright.ascii_diagram import render_ascii, render_next_steps
-from cloudwright.design_constraints import validate_design_pricing
+from cloudwright.design_constraints import validate_design_limits, validate_design_pricing
 from cloudwright.designer import (
     TEMPLATE_MIN_CONFIDENCE,
     _build_constraint_prompt,
@@ -61,19 +61,20 @@ def design(
 ) -> None:
     """Design a cloud architecture from a natural language description."""
     system = Architect._select_system_prompt(description)
-    try:
-        provider = _normalize_provider(provider)
-        validate_design_pricing(pricing_tier, workload_profile)
-    except ValueError as e:
-        emit_error(ctx, e)
-    if provider is None and system == DESIGN_SYSTEM:
-        provider = requested_provider(description)
     constraints = Constraints(
         regions=[region] if region else [],
         budget_monthly=budget,
         availability=availability,
         compliance=compliance or [],
     )
+    try:
+        provider = _normalize_provider(provider)
+        validate_design_pricing(pricing_tier, workload_profile)
+        validate_design_limits(constraints)
+    except ValueError as e:
+        emit_error(ctx, e)
+    if provider is None and system == DESIGN_SYSTEM:
+        provider = requested_provider(description)
 
     # Dry-run: show what the LLM call would look like
     if ctx.obj and ctx.obj.get("dry_run"):

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 import time
 from collections import Counter
@@ -21,6 +20,7 @@ from cloudwright.design_constraints import (
     design_options,
     requirements_regressed,
     saved_design_options,
+    validate_design_limits,
     validate_design_pricing,
 )
 from cloudwright.errors import SpecValueError
@@ -65,9 +65,10 @@ _SENTENCE_START = r"(?:^|[.!?](?=\s))\s*"
 _COMPARISON_REQUEST = re.compile(
     _SENTENCE_START + r"(?:then\s+)?(?:please\s+)?"
     r"(?:(?:help (?:me|us)|(?:can|could|should|would) (?:you|we)|how (?:can|could|do|should) (?:i|we|you)|"
-    r"(?:i|we) (?:want|need|would like)(?: to)?|(?:give|show) (?:me|us))\s+)?"
+    r"(?:i|we) (?:want|need|would like)(?: you)?(?: to)?|(?:give|show) (?:me|us))\s+)?"
     r"(?:please\s+)?"
-    r"(?:compar(?:e|ing)|(?:(?:do|run|make|get|create|prepare)\s+)?(?:an?\s+)?cost comparison|"
+    r"(?:compar(?:e|ing)|(?:(?:do|run|make|get|create|prepare)\s+)?(?:an?\s+)?"
+    rf"(?:cost|{_COMPARISON_CLOUD}\s+(?:and|vs\.?|versus)\s+{_COMPARISON_CLOUD}) comparison|"
     r"(?:(?:calculate|estimate|what is|what would(?: be)?|what's) the )?(?:tco|total cost of ownership))\b"
 )
 _IMPORT_REQUEST = re.compile(
@@ -111,8 +112,9 @@ _REPAIR_SYSTEM = (
     "You are revising an existing cloud architecture spec to fix specific issues. "
     "You receive the current ArchSpec JSON and a list of blocking findings from an "
     "automated review. Return ONLY a corrected ArchSpec JSON object that resolves "
-    "those findings while preserving the user's intent and existing component ids "
-    "where possible. Add missing safety components (monitoring, WAF, backups, auth, "
+    "those findings while preserving the user's intent. Keep every existing component, "
+    "with its id, service, provider, region and instance count. "
+    "Add missing safety components (monitoring, WAF, backups, auth, "
     "load balancing) when a finding calls for one. Output only the JSON object, "
     "starting with {."
 )
@@ -169,9 +171,7 @@ class Architect:
         validate_design_pricing(pricing_tier, workload_profile)
         provider = _normalize_provider(provider)
         limits = constraints or Constraints()
-        for name, value in (("budget", limits.budget_monthly), ("availability", limits.availability)):
-            if value is not None and not math.isfinite(value):
-                raise SpecValueError(f"The {name} must be a finite number.")
+        validate_design_limits(limits)
         system = self._select_system_prompt(description)
         template_result = None
         if system == DESIGN_SYSTEM:
@@ -485,9 +485,6 @@ class Architect:
         self.last_usage = {}
         current = {"architecture": json.loads(_slim_for_modify(spec)), "request": instruction}
         options = saved_design_options(spec)
-        if any(named != options.provider for named in _named_providers(instruction)):
-            # The instruction names another cloud than the first request.
-            options = replace(options, provider=None)
 
         # Simple modifications (e.g. "rename db to mydb") still go through the
         # fast single-shot path — two-stage adds latency we don't need for trivial
@@ -516,6 +513,10 @@ class Architect:
 
         updated = carry_workload_defaults(spec, updated)
         if isinstance(spec.metadata.get("design_pricing"), dict):
+            clouds = {component.provider.lower() for component in updated.components} - {options.provider}
+            if clouds.intersection(_named_providers(instruction)):
+                # The user asked for this other cloud, so the provider of the first request does not apply now.
+                options = replace(options, provider=None)
             return assess_design(updated, options)
         if spec.cost_estimate and not updated.cost_estimate:
             updated = updated.model_copy(update={"cost_estimate": spec.cost_estimate})
@@ -610,6 +611,12 @@ def _is_simple_modification(instruction: str) -> bool:
 
 
 _AWS_REGION = re.compile(r"[a-z]{2}(?:-[a-z]+)+-[0-9]")
+# Services that only one cloud has. A request with one of them does not get the template of another cloud.
+_OWN_SERVICES = {
+    "aws": re.compile(r"\b(?:eks|ecs|ec2|fargate|dynamodb|cloudfront|redshift|eventbridge)\b"),
+    "gcp": re.compile(r"\b(?:gke|google kubernetes engine|cloud run|cloud sql|bigquery|firestore|pub/?sub)\b"),
+    "azure": re.compile(r"\b(?:aks|cosmos ?db|app service|azure sql)\b"),
+}
 
 
 def _has_region(provider: str, region: str) -> bool:
@@ -629,6 +636,7 @@ def _match_template_for_design(
     if not desc_words:
         return None
 
+    shown = {cloud for cloud, names in _OWN_SERVICES.items() if names.search(desc_lower)}
     best_match = None
     best_score = 0.0
 
@@ -639,8 +647,8 @@ def _match_template_for_design(
         cloud = tmpl.get("provider", "").lower()
         if provider and cloud != provider.lower():
             continue
-        if regions and not provider and not any(_has_region(cloud, region) for region in regions):
-            continue  # The region belongs to another cloud, and the request does not name one.
+        if not provider and (shown - {cloud} or (regions and not any(_has_region(cloud, name) for name in regions))):
+            continue  # A service or the region of the request belongs to another cloud.
         hits = sum(1 for kw in keywords if kw in desc_lower)
         score = hits / len(keywords) if keywords else 0.0
         if score > best_score:
@@ -655,16 +663,16 @@ def _match_template_for_design(
 def _keep_request(spec: ArchSpec, repaired: ArchSpec) -> ArchSpec | None:
     """Put the places and the counts of the design back into a repair. Refuse a repair that replaces a component."""
     after = {component.id: component for component in repaired.components}
+    if len(after) < len(repaired.components):
+        return None  # Two parts with one id would count and cost twice.
     kept = {}
+    fixed = INSTANCE_COUNTS | {"region", "zone", "location"}
     for original in spec.components:
         component = after.get(original.id)
         if component is None or component.service != original.service:
             return None
         if component.provider.lower() != original.provider.lower():
             return None
-        fixed = {"region", "zone", "location"}
-        if INSTANCE_COUNTS & original.config.keys():
-            fixed |= INSTANCE_COUNTS
         config = {key: value for key, value in component.config.items() if key not in fixed}
         config |= {key: value for key, value in original.config.items() if key in fixed}
         kept[original.id] = component.model_copy(update={"config": config})

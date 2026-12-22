@@ -29,6 +29,13 @@ def test_mcp_design_uses_a_shipped_template_before_resolving_a_provider(register
     provider.assert_not_called()
 
 
+def test_mcp_design_checks_the_requested_availability(register_tools):
+    tool = register_tools(design)["design_architecture"]
+    result = tool(description="AWS three-tier 3-tier web app with RDS and ALB", availability=99.99)
+    results = {item["name"]: item for item in result["metadata"]["requirements"]}
+    assert results["availability"]["limit"] == pytest.approx(0.9999)
+
+
 @pytest.mark.parametrize("provider", ["gcp", "GCP"])
 @pytest.mark.parametrize("region", [None, "europe-west1"])
 def test_mcp_design_only_constrains_an_explicit_region(register_tools, monkeypatch, provider, region):

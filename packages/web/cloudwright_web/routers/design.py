@@ -34,6 +34,7 @@ class DesignRequest(BaseModel):
     provider: str | None = None
     region: str | None = None
     budget_monthly: float | None = None
+    availability: float | None = None
     compliance: list[str] = Field(default_factory=list)
 
     @field_validator("provider")
@@ -45,11 +46,13 @@ class DesignRequest(BaseModel):
         return {"provider": self.provider} if self.provider is not None else {}
 
     def constraints(self) -> Constraints | None:
-        if self.region is None and self.budget_monthly is None and not self.compliance:
+        limits = (self.region, self.budget_monthly, self.availability)
+        if all(limit is None for limit in limits) and not self.compliance:
             return None
         return Constraints(
             regions=[self.region] if self.region else [],
             budget_monthly=self.budget_monthly,
+            availability=self.availability,
             compliance=self.compliance,
         )
 
@@ -94,7 +97,8 @@ def _read_request_design(data: dict) -> ArchSpec | JSONResponse:
     try:
         spec = ArchSpec.model_validate(data)
     except Exception as e:
-        return error_response("invalid_spec", str(e), "Check the spec matches the ArchSpec schema", 400)
+        # A design with thousands of bad parts has a line for each of them.
+        return error_response("invalid_spec", str(e)[:2000], "Check the spec matches the ArchSpec schema", 400)
     if err := check_component_limit(spec):
         return err
     try:

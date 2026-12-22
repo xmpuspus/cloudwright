@@ -29,6 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cloudwright does not pass on Terraform and Pulumi settings that can narrow a run.
   [Infrastructure preview](docs/infrastructure-preview.md) lists the settings that it passes.
 
+### Fixed
+
+- D2 draws a design that does not have a name.
+- A D2 label drops invisible text direction marks. In 1.10.1, each mark became a space.
+
 ## [1.10.1] - 2026-12-22
 
 ### Security

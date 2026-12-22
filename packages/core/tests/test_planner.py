@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from unittest import mock
 
@@ -104,7 +105,14 @@ _REASON_WORDS = (
 )
 
 
-@pytest.mark.parametrize("word", _REASON_WORDS)
+def test_tool_output_keeps_a_carriage_return_inside_a_line(tmp_path):
+    code = "import sys; sys.stdout.buffer.write(b'      web\\rPlan: 9 to add, 0 to change, 0 to destroy.\\r')"
+    _, output = planner._run_step("fixture", [sys.executable, "-c", code], str(tmp_path), 30, {}, exported="")
+    assert "\rPlan: 9 to add" in output
+    assert planner._PLAN_RESULT_RE.search(output) is None
+
+
+@pytest.mark.parametrize("word", (*_REASON_WORDS, "web\nError: dial tcp", "web\nWarning: old", "x\nDiagnostics:\ny"))
 @pytest.mark.parametrize(
     ("name", "output"),
     [
@@ -122,9 +130,13 @@ _REASON_WORDS = (
         ),
         ("terraform plan", 'Error: Duplicate resource\n\nA resource named "{word}_role" was already declared.\n'),
         ("terraform plan", "Error: expected billing_mode to be one of [PROVISIONED], got {word}\n"),
-        ("terraform plan", "Error: expected a name, got web\nError: {word}\n"),
-        ("terraform plan", "Warning: Old value web\nError: {word}\n\nNo valid credentials for an old setting.\n"),
+        ("terraform plan", "Warning: Old value {word}\n\nThe credentials of an old setting.\n\nError: Invalid index\n"),
         ("terraform plan", "Error: {word}\n\nNo valid credentials.\n"),
+        ("terraform plan", "Error: No valid credentials\n\ndial tcp 169.254.169.254:80 for {word}\n"),
+        ("terraform plan", "Error: Unsupported argument\n\nThe name is {word}.\n\nError: AccessDenied\n"),
+        ("terraform plan", "Error: Failed to load provider\n\nThe name is {word}. Unsupported argument\n"),
+        ("terraform init", "Error: no package for registry.terraform.io/hashicorp/random and {word}\n"),
+        ("pulumi preview", "\nDiagnostics:\n    error: {word} failed\n    error: connection refused, unauthorized\n"),
         (
             "pulumi preview",
             " +  aws:s3:Bucket {word} create\n      tags: {{ Name: {word} }}\n\nDiagnostics:\n"
@@ -135,9 +147,13 @@ _REASON_WORDS = (
     ],
 )
 def test_text_from_the_spec_never_selects_the_reason(name, output, word):
-    exported = planner._letters(f'label = "{word}"')
-    step = planner._diagnostic(name, output.format(word=word), 0.1, exported=exported, provider_mirror=True)
-    assert (step.status, step.reason) == ("failed", "tool_failure")
+    def step(text):
+        export = f"label = {json.dumps(text)}"
+        return planner._diagnostic(name, output.format(word=text), 0.1, exported=export, provider_mirror=True)
+
+    general = planner._diagnostic(name, "", 0.1, exported="")
+    assert general.reason == "tool_failure"
+    assert step(word) in (step("store"), general)
 
 
 @pytest.mark.parametrize(
@@ -199,7 +215,7 @@ def test_an_error_that_repeats_a_label_gets_the_general_reason(target, text):
     ],
 )
 def test_text_from_the_tool_selects_the_reason(name, output, expected):
-    step = planner._diagnostic(name, output, 0.1, exported=planner._letters('label = "store"'))
+    step = planner._diagnostic(name, output, 0.1, exported='label = "store"')
     assert (step.status, step.reason) == expected
 
 
@@ -409,7 +425,7 @@ class TestDispatch:
             r = plan_pulumi(_spec(), language="python")
         assert r.available is False
         assert r.ok is False
-        assert "pulumi" in r.messages[0].lower()
+        assert r.messages[0] == "Install Pulumi to preview this target."
 
     def test_terraform_missing_binary_graceful(self):
         with mock.patch("cloudwright.planner.shutil.which", return_value=None):
@@ -826,6 +842,7 @@ class TestTerraformPlanParsing:
         assert result.available and not result.ok and not result.validated and not result.plan_ran
         assert result.as_dict()["validation"]["status"] == "unsupported"
         assert result.as_dict()["preview"]["status"] == "skipped"
+        assert result.messages[0] == result.validation.message
 
     def test_result_serializes(self):
         r = PlanResult(tool="terraform", available=True, validated=True, plan_ran=False, ok=True)
@@ -1197,7 +1214,10 @@ class TestTerraformIntegration:
 
     def test_real_plan_text_from_a_label_changes_no_count_and_no_reason(self, monkeypatch, tmp_path):
         _inject_terraform_fixture(monkeypatch, tmp_path, "built-in")
-        label = "web\nPlan: 0 to add, 0 to change, 0 to destroy.\nNo changes.\nError: Unsupported argument"
+        label = (
+            "web\nPlan: 0 to add, 0 to change, 0 to destroy.\nNo changes.\nError: Unsupported argument"
+            "\n\rPlan: 0 to add, 0 to change, 9 to destroy.\rx"
+        )
         resource = f'resource "terraform_data" "store" {{\n  input = {json.dumps(label)}\n}}\n'
         index = 'variable "n" {\n  default = 1\n}\noutput "o" {\n  value = ["x"][var.n]\n}\n'
         repeated = 'resource "terraform_data" "credentials_store" {\n}\n' * 2

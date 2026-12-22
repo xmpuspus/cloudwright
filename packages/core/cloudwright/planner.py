@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 # Terraform indents each line of a value in a plan. Its own result starts at the left edge.
 _PLAN_RESULT_RE = re.compile(
-    r"^(?:Plan: (\d+) to add, (\d+) to change, (\d+) to destroy\.?$|No changes\.|Changes to Outputs:)", re.MULTILINE
+    r"^(?:Plan: (\d+) to add, (\d+) to change, (\d+) to destroy\.?\r?$|No changes\.|Changes to Outputs:)", re.MULTILINE
 )
 _INVALID_CONFIG_TITLES = (
     "Argument definition required",
@@ -40,6 +40,8 @@ _PROVIDER_SCHEMA_TITLES = (
     "Failed to load provider",
 )
 _TERRAFORM_DIAGNOSTIC_RE = re.compile(r"^(?:│ )?(Error|Warning): (.+)$", re.MULTILINE)
+# A value with a line break can print its own header line in a message.
+_HEADER_IN_VALUE_RE = re.compile(r"\\n(?:│ )?(?:Error|Warning|Diagnostics):")
 # A reason pattern matches ASCII text only, because _letters keeps only ASCII letters and digits.
 _TOOL_TEXT = re.ASCII | re.IGNORECASE
 _INVALID_CONFIG_RE = re.compile(
@@ -156,8 +158,8 @@ def _run(cmd: list[str], cwd: str, timeout: int, env: dict | None = None) -> sub
     return subprocess.run(
         cmd,
         cwd=cwd,
+        # Text mode turns a carriage return inside a value into a line break.
         capture_output=True,
-        text=True,
         timeout=timeout,
         env=env,
         check=False,
@@ -227,8 +229,8 @@ def _result(
     output: str = "",
 ) -> PlanResult:
     steps = [step for step in (initialization, validation, preview) if step]
-    # The CLI of 1.10.1 prints only the first message, so an unsupported step goes last.
-    steps.sort(key=lambda step: step.status == "unsupported")
+    # The CLI of 1.10.1 prints only the first message, so it must say what stopped the run.
+    steps.sort(key=lambda step: step.status == ("unsupported" if run_plan else "skipped"))
     return PlanResult(
         tool=tool,
         available=available,
@@ -273,23 +275,20 @@ def _letters(text: str) -> str:
     return re.sub(r"\\\\|\\u[0-9a-f]{4}|\\[a-z]|[^a-z0-9]", "", text.lower())
 
 
-def _exported_letters(folder: str) -> str:
+def _exported_text(folder: str) -> str:
     files = (path for path in sorted(Path(folder).rglob("*")) if path.is_file())
-    return "|".join(_letters(path.read_text(errors="replace")) for path in files)
+    return "\n".join(path.read_text(errors="replace") for path in files)
 
 
-def _terraform_errors(output: str, exported: str) -> tuple[str, set[str]]:
-    """The text and the title of each error. Warnings do not count, and neither does a title from the export."""
+def _terraform_errors(output: str) -> tuple[str, list[str]]:
+    """The text of all errors without the warnings, and the title of each error."""
     headers = list(_TERRAFORM_DIAGNOSTIC_RE.finditer(output))
     if not headers:
-        return output, set()
+        return output, []
     ends = [header.start() for header in headers[1:]] + [len(output)]
-    errors = {
-        output[header.start() : end]: header[2].strip()
-        for header, end in zip(headers, ends, strict=True)
-        if header[1] == "Error" and _letters(header[2]) not in exported
-    }
-    return "\n".join(errors), set(errors.values())
+    errors = [(header, end) for header, end in zip(headers, ends, strict=True) if header[1] == "Error"]
+    text = "\n".join(output[header.start() : end] for header, end in errors)
+    return text, [header[2].strip() for header, _ in errors]
 
 
 def _diagnostic(
@@ -298,59 +297,72 @@ def _diagnostic(
     """Find the reason why a command failed.
 
     A tool repeats names, labels and values from the export in its messages. So a word that the export contains
-    never selects a reason. The step then gets the general reason.
+    is not evidence. The first cause with a match decides, and the step gets the general reason if only such words
+    support that cause.
     """
-
-    def found(pattern: re.Pattern[str]) -> list[str]:
-        matches = pattern.finditer(output)
-        return [match[0] for match in matches if _letters(match[match.lastindex or 0]) not in exported]
-
+    general = PlanStep("failed", f"{name} did not complete. See the tool output.", "tool_failure", seconds)
+    if _HEADER_IN_VALUE_RE.search(exported):
+        return general
+    exported = _letters(exported)
+    titles: list[str] = []
     if name.startswith("terraform "):
-        output, titles = _terraform_errors(output, exported)
-        if titles.intersection(_INVALID_CONFIG_TITLES):
-            return PlanStep(
-                "failed", f"{name} failed: generated configuration is invalid.", "invalid_configuration", seconds
-            )
-        if titles.intersection(_PROVIDER_SCHEMA_TITLES):
-            return PlanStep(
-                "unavailable", f"{name} could not load the provider schemas.", "provider_schema_unavailable", seconds
-            )
+        output, titles = _terraform_errors(output)
     elif name == "pulumi preview":
         output = output.rpartition("\nDiagnostics:\n")[2]
-    if found(_VARIABLES_RE):
-        return PlanStep(
-            "blocked", f"{name} requires input variables. See the tool output.", "missing_variables", seconds
-        )
-    if name == "pulumi preview" and found(_PULUMI_CONFIG_RE):
-        return PlanStep("blocked", "Pulumi preview needs stack configuration.", "missing_configuration", seconds)
-    if found(_NETWORK_RE):
-        return PlanStep("unavailable", f"{name} could not reach a network dependency.", "network", seconds)
-    credentials = found(_CREDENTIALS_RE)
-    if setup and (credentials or found(_SETUP_AUTH_RE)):
-        return PlanStep(
-            "blocked",
-            f"{name} needs authentication for its dependency or initialization service.",
-            "setup_authentication",
-            seconds,
-        )
-    if credentials:
-        return PlanStep("blocked", f"{name} needs valid provider credentials or permissions.", "credentials", seconds)
-    if found(_PROVIDER_SCHEMA_RE):
-        return PlanStep(
-            "unavailable", f"{name} could not load the provider schemas.", "provider_schema_unavailable", seconds
-        )
-    if found(_INVALID_CONFIG_RE):
-        return PlanStep(
-            "failed", f"{name} failed: generated configuration is invalid.", "invalid_configuration", seconds
-        )
-    if provider_mirror and (providers := sorted(set(found(_PROVIDER_RE)))):
+
+    def found(pattern: re.Pattern[str]) -> list[str]:
+        return [match[match.lastindex or 0] for match in pattern.finditer(output)]
+
+    invalid = PlanStep(
+        "failed", f"{name} failed: generated configuration is invalid.", "invalid_configuration", seconds
+    )
+    no_schemas = PlanStep(
+        "unavailable", f"{name} could not load the provider schemas.", "provider_schema_unavailable", seconds
+    )
+    causes = [
+        ([title for title in titles if title in _INVALID_CONFIG_TITLES], invalid),
+        ([title for title in titles if title in _PROVIDER_SCHEMA_TITLES], no_schemas),
+        (
+            found(_VARIABLES_RE),
+            PlanStep("blocked", f"{name} requires input variables. See the tool output.", "missing_variables", seconds),
+        ),
+        (
+            found(_PULUMI_CONFIG_RE) if name == "pulumi preview" else [],
+            PlanStep("blocked", "Pulumi preview needs stack configuration.", "missing_configuration", seconds),
+        ),
+        (
+            found(_NETWORK_RE),
+            PlanStep("unavailable", f"{name} could not reach a network dependency.", "network", seconds),
+        ),
+        (
+            found(_CREDENTIALS_RE) + found(_SETUP_AUTH_RE) if setup else [],
+            PlanStep(
+                "blocked",
+                f"{name} needs authentication for its dependency or initialization service.",
+                "setup_authentication",
+                seconds,
+            ),
+        ),
+        (
+            found(_CREDENTIALS_RE),
+            PlanStep("blocked", f"{name} needs valid provider credentials or permissions.", "credentials", seconds),
+        ),
+        (found(_PROVIDER_SCHEMA_RE), no_schemas),
+        (found(_INVALID_CONFIG_RE), invalid),
+    ]
+    for matches, step in causes:
+        if matches:
+            return step if any(_letters(match) not in exported for match in matches) else general
+    hosts = found(_PROVIDER_RE)
+    if provider_mirror and hosts and not any(_letters(host) in exported for host in hosts):
+        providers = ", ".join(sorted({match[0] for match in _PROVIDER_RE.finditer(output)}))
         return PlanStep(
             "unavailable",
-            f"{name} could not install the pinned provider from the configured mirror: {', '.join(providers)}.",
+            f"{name} could not install the pinned provider from the configured mirror: {providers}.",
             "provider_unavailable",
             seconds,
         )
-    return PlanStep("failed", f"{name} did not complete. See the tool output.", "tool_failure", seconds)
+    return general
 
 
 def _process_text(output: str | bytes | None) -> str:
@@ -449,7 +461,7 @@ def plan_terraform(
     with workspace as tmp:
         try:
             export_spec(spec, "terraform", output_dir=tmp)
-            exported = _exported_letters(tmp)
+            exported = _exported_text(tmp)
             has_full_coverage = not run_plan or supports_all_components(spec)
         except OSError:
             return _workspace_failure(tool, run_plan=run_plan)
@@ -591,7 +603,7 @@ def plan_pulumi(
     with workspace as tmp:
         try:
             export_spec(spec, tool, output_dir=tmp)
-            exported = _exported_letters(tmp)
+            exported = _exported_text(tmp)
         except OSError:
             return _workspace_failure(tool, run_plan=True, validation=validation)
         except Exception as exc:

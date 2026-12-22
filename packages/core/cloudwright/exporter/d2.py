@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import re
 from typing import TYPE_CHECKING
 
+from cloudwright.exporter.text import comment_text, d2_id, d2_quoted
 from cloudwright.icons import get_category_color, get_icon_or_default, get_icon_url
 
 if TYPE_CHECKING:
@@ -30,10 +30,6 @@ _D2_SHAPE_MAP = {
 }
 
 
-def _safe_id(raw: str) -> str:
-    return re.sub(r"[^a-zA-Z0-9_]", "_", raw)
-
-
 def _edge_label(conn) -> str:
     parts = []
     if conn.protocol:
@@ -52,13 +48,13 @@ def _render_node(c, indent: str, show_icons: bool) -> list[str]:
     icon = get_icon_or_default(c.provider, c.service)
     color = get_category_color(icon.category)
     d2_shape = _D2_SHAPE_MAP.get(icon.shape, "rectangle")
-    node_id = _safe_id(c.id)
+    node_id = d2_id(c.id)
     provider_badge = f" [{c.provider.upper()}]" if c.provider else ""
-    lines = [f'{indent}{node_id}: "{c.label}{provider_badge}" {{']
+    lines = [f"{indent}{node_id}: {d2_quoted(c.label + provider_badge)} {{"]
     lines.append(f"{indent}  shape: {d2_shape}")
     if show_icons:
         icon_url = get_icon_url(c.provider, c.service)
-        lines.append(f"{indent}  icon: {icon_url}")
+        lines.append(f"{indent}  icon: {d2_quoted(icon_url)}")
     lines.append(f'{indent}  style.fill: "#1e293b"')
     lines.append(f'{indent}  style.stroke: "{color}"')
     lines.append(f'{indent}  style.font-color: "#F8FAFC"')
@@ -69,7 +65,7 @@ def _render_node(c, indent: str, show_icons: bool) -> list[str]:
 def render(spec: "ArchSpec", *, theme: str = "dark", show_boundaries: bool = True, show_icons: bool = True) -> str:
     lines: list[str] = []
     lines.append("# Designed with Cloudwright (https://github.com/xmpuspus/cloudwright)")
-    lines.append(f"# {spec.name}")
+    lines.append(f"# {comment_text(spec.name)}")
     lines.append("")
     lines.append("vars: {")
     lines.append("  d2-config: {")
@@ -95,9 +91,9 @@ def render(spec: "ArchSpec", *, theme: str = "dark", show_boundaries: bool = Tru
         unassigned = [c for c in spec.components if c.id not in comp_to_boundary]
 
         for b in spec.boundaries:
-            container_id = _safe_id(b.id)
+            container_id = d2_id(b.id)
             label = b.label or b.id
-            lines.append(f'{container_id}: "{label}" {{')
+            lines.append(f"{container_id}: {d2_quoted(label)} {{")
             for c in spec.components:
                 if comp_to_boundary.get(c.id) == b.id:
                     comp_container[c.id] = container_id
@@ -120,7 +116,7 @@ def render(spec: "ArchSpec", *, theme: str = "dark", show_boundaries: bool = Tru
 
         for tier_num in sorted(tiers):
             tier_label = _TIER_LABELS.get(tier_num, f"Tier {tier_num}")
-            container_id = _safe_id(f"tier_{tier_num}")
+            container_id = d2_id(f"tier_{tier_num}")
             lines.append(f"{container_id}: {tier_label} {{")
             for c in tiers[tier_num]:
                 comp_container[c.id] = container_id
@@ -135,8 +131,8 @@ def render(spec: "ArchSpec", *, theme: str = "dark", show_boundaries: bool = Tru
     for conn in spec.connections:
         src_container = comp_container.get(conn.source, "")
         tgt_container = comp_container.get(conn.target, "")
-        src_id = _safe_id(conn.source)
-        tgt_id = _safe_id(conn.target)
+        src_id = d2_id(conn.source)
+        tgt_id = d2_id(conn.target)
 
         src_path = f"{src_container}.{src_id}" if src_container else src_id
         tgt_path = f"{tgt_container}.{tgt_id}" if tgt_container else tgt_id
@@ -148,7 +144,7 @@ def render(spec: "ArchSpec", *, theme: str = "dark", show_boundaries: bool = Tru
         )
 
         if label:
-            lines.append(f"{src_path} -> {tgt_path}: {label} {{")
+            lines.append(f"{src_path} -> {tgt_path}: {d2_quoted(label)} {{")
         else:
             lines.append(f"{src_path} -> {tgt_path}: {{")
 
@@ -165,7 +161,7 @@ def render(spec: "ArchSpec", *, theme: str = "dark", show_boundaries: bool = Tru
         if icon.category not in seen:
             seen.add(icon.category)
             color = get_category_color(icon.category)
-            cat_id = _safe_id(icon.category)
+            cat_id = d2_id(icon.category)
             lines.append(f'  {cat_id}: "{icon.category}" {{')
             lines.append(f'    style.fill: "{color}"')
             lines.append('    style.font-color: "#F8FAFC"')

@@ -53,7 +53,7 @@ def render(spec: "ArchSpec") -> str:
             <div class="stat-bar">
                 <div class="stat">Monthly Total: <strong>${cost_total:,.2f}</strong></div>
                 <div class="stat">Components: <strong>{len(spec.components)}</strong></div>
-                <div class="stat">Provider: <strong>{spec.provider.upper()}</strong></div>
+                <div class="stat">Provider: <strong>{html_mod.escape(spec.provider.upper())}</strong></div>
             </div>
             <table>
                 <thead><tr><th>Component</th><th>Service</th><th>Monthly</th><th>Notes</th></tr></thead>

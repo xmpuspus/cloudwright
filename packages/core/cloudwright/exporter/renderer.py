@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import tempfile
@@ -21,6 +22,11 @@ _THEME_MAP = {
     "earth": "4",
     "elegant": "5",
 }
+
+
+def _error_comment(tool: str, stderr: str) -> str:
+    # The tool repeats text from the spec, and "--" could close the comment.
+    return f"<!-- {tool} render error: {re.sub('--+', '-', stderr.strip())} -->"
 
 
 class DiagramRenderer:
@@ -51,7 +57,7 @@ class DiagramRenderer:
             )
             if result.returncode != 0:
                 # Return D2 source with error info so callers can debug
-                return f"<!-- D2 render error: {result.stderr.strip()} -->\n{d2_source}"
+                return f"{_error_comment('D2', result.stderr)}\n{d2_source}"
 
             return out.read_text()
 
@@ -104,6 +110,6 @@ class DiagramRenderer:
                 timeout=30,
             )
             if result.returncode != 0:
-                return f"<!-- mmdc render error: {result.stderr.strip()} -->\n{mmd_source}"
+                return f"{_error_comment('mmdc', result.stderr)}\n{mmd_source}"
 
             return out.read_text()

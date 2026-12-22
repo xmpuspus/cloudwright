@@ -492,11 +492,6 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     else:
-        # Strip newlines from label so it cannot break out of the # comment.
-        safe_label = (c.label or "").replace("\n", " ").replace("\r", " ")
-        lines += [
-            f"# Unsupported AWS service: {svc}",
-            f"# component: {c.id} ({safe_label})",
-        ]
+        return "# Unsupported AWS service"
 
     return "\n".join(lines)

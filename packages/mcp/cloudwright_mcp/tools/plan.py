@@ -33,8 +33,9 @@ def register(mcp: FastMCP) -> None:
             bool,
             Field(
                 description=(
-                    "When False (default), only exports and runs `terraform validate` (or "
-                    "the Pulumi login/compile step): no cloud credentials needed, fast. "
+                    "When False (default), only exports and runs `terraform validate`: no "
+                    "cloud credentials needed, fast. A Pulumi target needs True, because "
+                    "Pulumi has no check that does not run the program. "
                     "When True, additionally runs `terraform plan` / `pulumi preview` for a "
                     "real resource diff, which needs cloud credentials and can take longer. "
                     "Neither mode ever applies; there is no apply path in this tool."
@@ -53,8 +54,8 @@ def register(mcp: FastMCP) -> None:
 
         Exports the spec to a throwaway temp directory and runs `terraform init
         -backend=false` + `validate` (no cloud credentials required) as the offline
-        proof of deployability, or the Pulumi equivalent. This is the same read-only
-        planner behind `cloudwright plan`.
+        proof of deployability. A Pulumi target runs only with `run_plan=True`. This is
+        the same read-only planner behind `cloudwright plan`.
 
         Returns `{'tool': str, 'available': bool, 'validated': bool, 'plan_ran': bool,
         'ok': bool, 'summary': {'add','change','destroy'}|None, 'messages': [str],
@@ -79,10 +80,15 @@ def register(mcp: FastMCP) -> None:
         directory deleted when the call returns. No cloud resources are read, created,
         or modified. Degrades to a structured `{'available': False, ...}` result when
         the binary is missing, and to `{'error': str}` for an invalid spec or unknown
-        `target`. Neither case raises.
+        `target`. Neither case raises. Terraform module declarations require planning
+        from a trusted local file, so this tool returns an error for them.
         """
-        from cloudwright.planner import plan as run_plan_fn
+        from cloudwright import planner
         from cloudwright.spec import ArchSpec
+
+        run_plan_fn = getattr(planner, "plan_untrusted", None)
+        if run_plan_fn is None:
+            return {"error": "Upgrade Cloudwright core to use infrastructure preview."}
 
         try:
             spec = ArchSpec.model_validate(spec_json)

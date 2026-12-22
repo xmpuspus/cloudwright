@@ -387,13 +387,47 @@ def plan_pulumi(
         )
 
 
-def plan(spec: ArchSpec, target: str = "terraform", *, run_plan: bool = True, timeout: int = 180) -> PlanResult:
+_PULUMI_LANGUAGES = {
+    "pulumi": "python",
+    "pulumi-py": "python",
+    "pulumi-python": "python",
+    "pulumi-ts": "typescript",
+    "pulumi-typescript": "typescript",
+}
+
+
+def plan(
+    spec: ArchSpec,
+    target: str = "terraform",
+    *,
+    run_plan: bool = True,
+    timeout: int = 180,
+    allow_terraform_modules: bool = True,
+) -> PlanResult:
     """Dispatch to the right planner for the given target."""
     target = target.lower().strip()
     if target in ("terraform", "tf"):
+        if not allow_terraform_modules:
+            from cloudwright.exporter.terraform import has_module_blocks
+
+            if has_module_blocks(spec):
+                raise ValueError("Terraform module declarations require planning from a trusted local file.")
         return plan_terraform(spec, run_plan=run_plan, timeout=timeout)
-    if target in ("pulumi-python", "pulumi-py", "pulumi"):
-        return plan_pulumi(spec, language="python", timeout=timeout)
-    if target in ("pulumi-ts", "pulumi-typescript"):
-        return plan_pulumi(spec, language="typescript", timeout=timeout)
+    if target in _PULUMI_LANGUAGES:
+        return plan_pulumi(spec, language=_PULUMI_LANGUAGES[target], timeout=timeout)
     raise ValueError(f"Unknown plan target {target!r}. Use terraform, pulumi-python, or pulumi-ts.")
+
+
+def plan_untrusted(spec: ArchSpec, target: str, *, run_plan: bool, timeout: int) -> PlanResult:
+    """Plan a request. It cannot load a Terraform module, and a Pulumi program runs only with ``run_plan``."""
+    language = _PULUMI_LANGUAGES.get(target.lower().strip())
+    if language and not run_plan:
+        return PlanResult(
+            tool="pulumi-ts" if language == "typescript" else "pulumi-python",
+            available=shutil.which("pulumi") is not None,
+            validated=False,
+            plan_ran=False,
+            ok=False,
+            messages=["Pulumi has no check without a preview, and a preview runs the program. Set run_plan to true."],
+        )
+    return plan(spec, target, run_plan=run_plan, timeout=timeout, allow_terraform_modules=False)

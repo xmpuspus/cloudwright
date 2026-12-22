@@ -1,0 +1,506 @@
+"""Properties that hold for every ArchSpec the exporters accept.
+
+1. User text never changes the structure of a program, a D2 diagram or an HTML report.
+2. A Pulumi program binds each top-level name once, and no resource takes a reserved name.
+3. A Pulumi program compiles.
+"""
+
+from __future__ import annotations
+
+import ast
+import builtins
+import io
+import itertools
+import json
+import keyword
+import random
+import re
+import shutil
+import subprocess
+import tokenize
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from html.parser import HTMLParser
+
+import pytest
+import yaml
+from cloudwright.differ import Differ
+from cloudwright.exporter import c4, d2, html_report, presentation
+from cloudwright.exporter.diff_diagram import render_diff_d2
+from cloudwright.exporter.pulumi import (
+    aws_python,
+    azure_python,
+    gcp_python,
+    project_files_python,
+    project_files_ts,
+    render_pulumi_python,
+    render_pulumi_ts,
+)
+from cloudwright.exporter.terraform import aws, azure, databricks, gcp, render
+from cloudwright.exporter.terraform.common import provider_block
+from cloudwright.exporter.text import d2_id, d2_quoted
+from cloudwright.registry import ServiceRegistry
+from cloudwright.spec import ArchSpec, Boundary, Component, ComponentCost, Connection, CostEstimate
+
+SEEDS = range(6)
+PROVIDERS = ("aws", "azure", "gcp", "databricks")
+
+_REGISTRY = ServiceRegistry()
+_SUPPORTED = {"aws": aws_python.SUPPORTED, "azure": azure_python.SUPPORTED, "gcp": gcp_python.SUPPORTED}
+_TERRAFORM = {"aws": aws, "azure": azure, "gcp": gcp, "databricks": databricks}
+# The AWS Terraform renderer handles these, but they are not in its RESOURCES table.
+_EXTRA = {"aws": {"kms", "cloudtrail", "guardduty", "kinesis", "ecr", "cloudwatch", "ebs", "codepipeline", "vpc"}}
+SERVICES = {
+    provider: sorted(
+        {definition.service_key for definition in _REGISTRY.list_services(provider)}
+        | _SUPPORTED.get(provider, set())
+        | set(_TERRAFORM[provider].RESOURCES)
+        | _EXTRA.get(provider, set())
+        | {"legacy_storage"}
+    )
+    for provider in PROVIDERS
+}
+
+PYTHON_RESERVED = {
+    *keyword.kwlist,
+    "__debug__",
+    "__builtins__",
+    *"""
+    pulumi aws gcp azure_native config db_username azure_config gcp_project gcp_region subnet vnet resource_group
+    default_vpc default_subnets amazon_linux_ami lambda_role_arn eks_role_arn cloudfront_origin_domain trail_bucket
+    task_definition_arn lambda_deployment_package
+    """.split(),
+}
+# The names that a TypeScript header or preamble binds for the resources.
+JS_SHARED = set(
+    """
+    pulumi aws gcp azure config dbUsername azureConfig gcpProject gcpRegion subnet vnet resourceGroup defaultVpc
+    defaultSubnets amazonLinuxAmi lambdaRoleArn eksRoleArn cloudfrontOriginDomain trailBucket taskDefinitionArn
+    lambdaDeploymentPackage
+    """.split()
+)
+JS_RESERVED = JS_SHARED | {
+    *"""
+    arguments await break case catch class const continue debugger default delete do else enum eval export extends
+    false finally for function if implements import in instanceof interface let new null package private protected
+    public return static super switch this throw true try typeof var void while with yield
+    """.split(),
+    # A compiled CommonJS module owns these.
+    "exports",
+    "require",
+    "module",
+    "Object",
+    "architectureName",
+}
+
+HOSTILE_IDS = sorted(
+    PYTHON_RESERVED
+    | JS_RESERVED
+    | set(
+        """
+        a-b a_b a--b a__b web web_bucket webBucket web_cluster webCluster web_service webService web_nic webNic
+        web_server webServer web_db webDb web_plan webPlan _cw_pulumi _cw_web azure-native undefined match
+        __dirname __filename __importStar __importDefault __createBinding __setModuleDefault __name__ __file__
+        """.split()
+    )
+)
+
+HOSTILE_TEXT = (
+    'x"\'\\`${a}%{b}\nresource "aws_iam_user" "owned" {}\n#',
+    "x\u2028import os\u2029\x0b\x0c\x85pulumi = 1",
+    "x\x00\x01\x1b\x7f\udc80",
+    "coding: utf-7 +AAo-raise SystemExit",
+    '\\"}); process.exit(1); //\r\n${process.env}',
+    "x\rimport os\t$${a} $$$${b} %%{c}",
+    "x\u202e\u2066y\ufffe\uffff\u061c\u200e\u200f",
+    "x</td><img src=x onerror=alert(1)><script>alert(1)</script><!--",
+    'x" {\n}\nadded: "y" {\n  icon: /etc/hosts\n}\nz: "',
+)
+NOT_NUMBERS = (*HOSTILE_TEXT, ["x"], {"x": 1}, float("inf"), float("nan"))
+
+
+class UserDict(dict):
+    """Answers every string lookup with user text and every other lookup with the default."""
+
+    def __init__(self, text, entries=None):
+        super().__init__(entries or {"_": None})
+        self.text = text
+
+    def get(self, key, default=None):
+        if key in self:
+            return self[key]
+        return self.text() if isinstance(default, str) else default
+
+
+class BadNumberDict(dict):
+    """Answers ``bad_key`` with ``value`` and records each key that expects a number or a flag."""
+
+    def __init__(self, value=None, bad_key=None):
+        super().__init__({"_": None})
+        self.value, self.bad_key, self.seen = value, bad_key, set()
+
+    def get(self, key, default=None):
+        if not isinstance(default, str):
+            self.seen.add(key)
+        return self.value if key == self.bad_key else default
+
+
+def _build(parts, text=None):
+    """An ArchSpec for ``parts``, a list of (provider, service, id). ``text`` supplies all user text."""
+    user = text or (lambda: "x")
+    components = [
+        Component(id=identifier, service=service, provider=provider, label=user(), tier=3)
+        for provider, service, identifier in parts
+    ]
+    spec = ArchSpec(name=user(), provider=parts[0][0], region=user(), components=components)
+    if text:
+        for number, component in enumerate(spec.components):
+            # Fargate adds a block, so half of the components keep that launch type.
+            component.config = UserDict(text, {"launch_type": "FARGATE"} if number % 2 else None)
+        module = {
+            "approved": True,
+            "component_ids": [parts[0][2]],
+            "terraform": {"source": text(), "version": text()},
+        }
+        spec.metadata = UserDict(
+            text, {"gcp_project": text(), "gcp_region": text(), "modules": {"instances": {text(): module}}}
+        )
+    return spec
+
+
+def _random_parts(seed, providers):
+    rng = random.Random(seed)
+    services = [(provider, service) for provider in providers for service in SERVICES[provider]]
+    rng.shuffle(services)
+    ids = rng.sample(HOSTILE_IDS + [f"c{number}" for number in range(len(services))], len(services))
+    return [(provider, service, identifier) for (provider, service), identifier in zip(services, ids)]
+
+
+def _cases():
+    cases = [_random_parts(seed, [provider]) for seed in SEEDS for provider in PROVIDERS]
+    cases += [_random_parts(seed, PROVIDERS) for seed in SEEDS]
+
+    plain = {"aws": "vpc", "azure": "aks", "gcp": "cloud_storage"}
+    derived = {"aws": ("s3", "ecs"), "azure": ("virtual_machines", "azure_sql", "azure_functions")}
+    twins = [identifier for identifier in HOSTILE_IDS if identifier.startswith("web") and identifier != "web"]
+    for provider, services in derived.items():
+        for service in services:
+            others = [(provider, plain[provider], identifier) for identifier in twins]
+            cases.append([(provider, service, "web"), *others])
+            cases.append([*others, (provider, service, "web")])
+
+    for provider, service in [*plain.items(), ("aws", "ecs"), ("azure", "virtual_machines")]:
+        cases.append([(provider, service, identifier) for identifier in HOSTILE_IDS])
+    cases.append([(p, plain[p], identifier) for identifier in HOSTILE_IDS for p in ("aws", "azure", "gcp")])
+    cases.append([("aws", "s3", "same"), ("aws", "s3", "same"), ("azure", "virtual_machines", "same")])
+    cases.append([("AWS", "s3", "web"), ("AWS", "vpc", "web_bucket"), ("AWS", "vpc", "webBucket")])
+    return cases
+
+
+CASES = _cases()
+RENDERERS = {"terraform": render, "pulumi-ts": render_pulumi_ts, "pulumi-python": render_pulumi_python}
+
+_STRING = r'"(?:\\.|[^"\\\n])*"'
+_CONTROL = re.compile(
+    "[\x00-\x09\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]"
+)
+
+
+def _hostile(number):
+    rng = random.Random(number)
+    return lambda: rng.choice(HOSTILE_TEXT)
+
+
+def _blank(source, target):
+    """The program without the content of its string literals and comments."""
+    if target == "pulumi-python":
+        return [
+            (token.type, "" if token.type in (tokenize.STRING, tokenize.COMMENT) else token.string)
+            for token in tokenize.tokenize(io.BytesIO(source.encode(errors="replace")).readline)
+            if token.type != tokenize.ENCODING
+        ]
+    comment = r"#[^\n]*" if target == "terraform" else "//[^\n\r\u2028\u2029]*"
+    return re.sub(f"({_STRING})|{comment}", lambda match: '""' if match[1] else "comment", source).split("\n")
+
+
+@pytest.mark.parametrize("target", RENDERERS)
+def test_user_text_never_changes_program_structure(target):
+    for number, parts in enumerate(CASES):
+        hostile = RENDERERS[target](_build(parts, _hostile(number)))
+        harmless = RENDERERS[target](_build(parts, lambda: "x"))
+
+        assert not _CONTROL.findall(hostile), number
+        assert _blank(hostile, target) == _blank(harmless, target), number
+        if target == "terraform":
+            for literal in re.findall(_STRING, re.sub(r"^\s*#.*", "", hostile, flags=re.MULTILINE)):
+                assert not re.search(r"[$%]\{", re.sub(r"\$\$\{|%%\{", "", literal)), literal
+            for header in re.findall(r"^resource .*", hostile, flags=re.MULTILINE):
+                assert re.fullmatch(r'resource "\w+" "[\w-]+" \{', header), header
+            for header in re.findall(r"^module .*", hostile, flags=re.MULTILINE):
+                assert re.fullmatch(r'module "[a-z_]\w*" \{', header), header
+
+
+def _diagram_spec(text):
+    """A spec with every field that a diagram or a report shows. ``text`` supplies all user text."""
+
+    def component(identifier, service, tier, **config):
+        fields = {"provider": text(), "label": text(), "description": text()}
+        return Component(id=identifier, service=service, tier=tier, config=config, **fields)
+
+    return ArchSpec(
+        name=text(),
+        provider=text(),
+        region=text(),
+        components=[
+            component("user", text(), 0),
+            component("api", "ecs", 2, containers=[{"name": "job", "label": text()}]),
+            component("db", "rds", 3, engine=text()),
+        ],
+        connections=[
+            Connection(source="user", target="api", label=text(), protocol=text(), port=443),
+            Connection(source="api", target="db", protocol=text()),
+        ],
+        boundaries=[Boundary(id="net", kind="vpc", label=text(), component_ids=["api"])],
+        cost_estimate=CostEstimate(
+            monthly_total=1, breakdown=[ComponentCost(component_id=text(), service=text(), monthly=1, notes=text())]
+        ),
+    )
+
+
+def _diff_diagram(spec):
+    old = spec.model_copy(deep=True)
+    old.components[1].service = f"{spec.name} before"
+    old.components[1].config["size"] = f"{spec.name} before"
+    # The removed connection points to the first component.
+    old.components[2].id = old.connections[1].source = "cache"
+    old.connections[1].target = spec.components[0].id
+    old.cost_estimate.monthly_total = 5
+    return render_diff_d2(old, spec, Differ().diff(old, spec))
+
+
+D2_DIAGRAMS = {
+    "d2": d2.render,
+    "d2-tiers": partial(d2.render, show_boundaries=False),
+    "c4-1": partial(c4.render, level=1),
+    "c4-2": partial(c4.render, level=2),
+    "c4-3": partial(c4.render, level=3),
+    "diff": _diff_diagram,
+}
+
+
+@pytest.mark.parametrize("diagram", D2_DIAGRAMS)
+def test_user_text_never_changes_d2_structure(diagram):
+    harmless = _blank(D2_DIAGRAMS[diagram](_diagram_spec(lambda: "x")), "terraform")
+    for number in range(60):
+        spec = _diagram_spec(_hostile(number))
+        source = D2_DIAGRAMS[diagram](spec)
+        assert not _CONTROL.findall(source), number
+        # C4 makes the id of the outer box from the spec name.
+        box = rf"\b{re.sub(r'[^a-zA-Z0-9_]', '_', spec.name)}\b"
+        assert [re.sub(box, "x", line) for line in _blank(source, "terraform")] == harmless, number
+        for literal in re.findall(_STRING, re.sub(r"^#.*", "", source, flags=re.MULTILINE)):
+            # D2 replaces "${name}" and refuses each other "$" without a backslash.
+            assert "$" not in re.sub(r"\\.", "", literal), literal
+
+
+@pytest.mark.parametrize("diagram", D2_DIAGRAMS)
+@pytest.mark.parametrize("place", [0, 1, 2])
+@pytest.mark.parametrize("word", ["link", "Icon", "_"])
+def test_a_d2_keyword_never_names_a_node(diagram, word, place):
+    def shape(name):
+        spec = _diagram_spec(lambda: "x")
+        spec.name = spec.components[place].id = spec.boundaries[0].id = name
+        for connection in spec.connections:
+            connection.source, connection.target = (
+                name if end == ("user", "api", "db")[place] else end for end in (connection.source, connection.target)
+            )
+        return _blank(D2_DIAGRAMS[diagram](spec), "terraform")
+
+    # C4 level 3 also makes "<id>_job", which is never a keyword.
+    names = rf"\b(?:{d2_id(word)}\b|{word}(?=_job\b))"
+    assert [re.sub(names, "plain", line) for line in shape(word)] == shape("plain")
+
+
+def test_d2_ids_are_never_keywords_and_stay_apart():
+    words = """
+        3d animated annotation bold class classes constraint direction fill filled font height icon italic label layers
+        layout left link multiple near opacity scenarios shadow shape steps stroke style tooltip top underline vars width
+    """.split()
+    ids = [d2_id(case + "_" * count) for word in words for case in (word, word.upper()) for count in range(3)]
+    ids += [d2_id(name) for name in ("_", "__", "web", "web_")]
+    assert len(set(ids)) == len(ids)
+    assert not {"_", *words} & {name.lower() for name in ids}
+
+
+def test_d2_labels_keep_joiners_and_line_breaks():
+    assert d2_quoted("Developer \U0001f469\u200d\U0001f4bb\nمی\u200cخواهم") == (
+        '"Developer \U0001f469\u200d\U0001f4bb\\nمی\u200cخواهم"'
+    )
+
+
+@pytest.mark.skipif(shutil.which("d2") is None, reason="d2 not installed")
+def test_d2_compiles_each_diagram(tmp_path):
+    sources = {}
+    for name, render_diagram in (D2_DIAGRAMS | {"d2": partial(d2.render, show_icons=False)}).items():
+        if name == "d2-tiers":
+            render_diagram = partial(d2.render, show_boundaries=False, show_icons=False)
+        for number in range(4):
+            sources[f"{name}-{number}"] = render_diagram(_diagram_spec(_hostile(number)))
+        keyword_spec = _diagram_spec(lambda: "x")
+        keyword_spec.name = keyword_spec.components[0].id = keyword_spec.connections[0].source = "link"
+        sources[f"{name}-keyword"] = render_diagram(keyword_spec)
+
+    def compile_diagram(name):
+        path = tmp_path / f"{name}.d2"
+        path.write_text(sources[name], encoding="utf-8")
+        result = subprocess.run(["d2", str(path)], capture_output=True, text=True, timeout=30)
+        if result.returncode:
+            # D2 draws a tooltip as plain text, but it refuses one with an unbalanced HTML tag.
+            tooltip = name.startswith("diff") and "malformed Markdown" in result.stderr
+            return None if tooltip else f"{name}: {result.stderr}"
+        svg = path.with_suffix(".svg").read_text(encoding="utf-8")
+        return f"{name}: a label became a link or an image" if re.search(r"<(?:a|image)\b", svg) else None
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        failures = [failure for failure in pool.map(compile_diagram, sources) if failure]
+    assert not failures, f"{len(failures)} of {len(sources)} failed\n{failures[0]}"
+
+
+@pytest.mark.parametrize("report", [html_report.render, presentation.render_html])
+def test_user_text_never_adds_an_html_tag(report):
+    def tags(text):
+        parser = HTMLParser()
+        found = []
+        parser.handle_starttag = lambda tag, attrs: found.append((tag, attrs))
+        parser.feed(report(_diagram_spec(text)))
+        return found
+
+    harmless = tags(lambda: "x")
+    assert ("table", []) in harmless
+    for number in range(60):
+        assert tags(_hostile(number)) == harmless, number
+
+
+@pytest.mark.parametrize("target", RENDERERS)
+def test_a_value_that_is_not_a_number_is_refused_or_never_reaches_the_program(target):
+    def shape(source):
+        return re.sub(r"\b(?:true|false)\b", "flag", str(_blank(source, target)), flags=re.IGNORECASE)
+
+    compared = set()
+    for provider in PROVIDERS:
+        for service in SERVICES[provider]:
+            spec = _build([(provider, service, "store")])
+            harmless = spec.components[0].config = BadNumberDict()
+            expected = shape(RENDERERS[target](spec))
+            # One key at a time, so an error for one key cannot hide the next key.
+            for key, value in itertools.product(sorted(harmless.seen), NOT_NUMBERS):
+                spec.components[0].config = BadNumberDict(value, key)
+                try:
+                    source = RENDERERS[target](spec)
+                except (OverflowError, TypeError, ValueError):
+                    continue
+                compared.add((provider, service, key))
+                assert shape(source) == expected, (provider, service, key, value)
+    assert compared
+
+
+def test_terraform_declares_every_variable_and_lookup_that_it_uses():
+    for number, parts in enumerate(CASES):
+        source = render(_build(parts))
+        variables = re.findall(r'^variable "(\w+)"', source, flags=re.MULTILINE)
+        lookups = [f"{kind}.{name}" for kind, name in re.findall(r'^data "(\w+)" "(\w+)"', source, flags=re.MULTILINE)]
+        # A resource can have the name "var" or "data", so a preceding dot is not a reference.
+        assert set(re.findall(r"(?<![\w.])var\.(\w+)", source)) <= set(variables), number
+        assert set(re.findall(r"(?<![\w.])data\.(\w+\.\w+)", source)) <= set(lookups), number
+
+
+@pytest.mark.parametrize("name", [*HOSTILE_TEXT, "123", "true", "null", "- item", "a: b # c", "---"])
+def test_user_text_never_changes_the_pulumi_project_files(name):
+    spec = ArchSpec(name=name, provider="aws", region="us-east-1")
+    package = json.loads(project_files_ts(spec)["package.json"])
+    assert set(package) == {"name", "main", "devDependencies", "dependencies"}
+    assert re.fullmatch(r"[a-z0-9.-]+", package["name"])
+    for files, runtime in ((project_files_ts(spec), "nodejs"), (project_files_python(spec), "python")):
+        manifest = yaml.safe_load(files["Pulumi.yaml"])
+        assert manifest == {"name": package["name"], "runtime": runtime, "description": name}
+
+
+def _bindings(source, typescript):
+    if typescript:
+        return re.findall(r"^(?:(?:export )?const|import \* as) (\S+)", source, flags=re.MULTILINE)
+    names = []
+    for node in ast.parse(source.encode(errors="replace")).body:
+        if isinstance(node, ast.Import):
+            names += [alias.asname or alias.name for alias in node.names]
+        elif isinstance(node, ast.Assign):
+            names += [target.id for target in node.targets]
+    return names
+
+
+@pytest.mark.parametrize("hostile", [False, True])
+@pytest.mark.parametrize("target", ["pulumi-ts", "pulumi-python"])
+def test_pulumi_binds_each_name_once_and_no_resource_takes_a_reserved_name(target, hostile):
+    typescript = target == "pulumi-ts"
+    marker, reserved = ("// Resources", JS_RESERVED) if typescript else ("# Resources", PYTHON_RESERVED)
+    for number, parts in enumerate(CASES):
+        spec = _build(parts, _hostile(number) if hostile else None)
+        source = RENDERERS[target](spec)
+        names = _bindings(source, typescript)
+
+        assert sorted(names) == sorted(set(names)), number
+        resources = source.split(f"\n{marker}\n")[1]
+        resources = re.sub(r"^export const .*", "", resources, flags=re.MULTILINE)
+        assert not reserved & set(_bindings(resources, typescript)), number
+        # Node, tsc and Python bind names of this form.
+        assert not [name for name in _bindings(resources, typescript) if name.startswith("__")], number
+        if typescript:
+            # A name before a colon is a property, not a reference.
+            words = re.findall(r"(?<![\w.$])[a-zA-Z_]\w*\b(?!\s*:)", "\n".join(_blank(source, target)))
+            assert JS_SHARED & set(words) <= set(names), number
+        else:
+            loaded = {
+                node.id
+                for node in ast.walk(ast.parse(source.encode(errors="replace")))
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+            }
+            assert not loaded - set(names) - set(dir(builtins)), number
+
+
+@pytest.mark.parametrize("hostile", [False, True])
+def test_pulumi_python_program_compiles(hostile):
+    for number, parts in enumerate(CASES):
+        source = render_pulumi_python(_build(parts, _hostile(number) if hostile else None))
+        # Bytes, so that an encoding declaration in a comment takes effect as it does for a file.
+        code = compile(source.encode(errors="replace"), f"case{number}", "exec")
+        assert "pulumi" in code.co_names, number
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_pulumi_typescript_program_passes_node_check(tmp_path):
+    files = []
+    for number, parts in enumerate(CASES):
+        for name, text in (("hostile", _hostile(number)), ("plain", None)):
+            path = tmp_path / f"{name}{number}.mjs"
+            path.write_text(render_pulumi_ts(_build(parts, text)), encoding="utf-8", errors="replace")
+            files.append(path)
+
+    def check(path):
+        result = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True, timeout=30)
+        return None if result.returncode == 0 else f"{path.name}: {result.stderr}"
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        failures = [failure for failure in pool.map(check, files) if failure]
+    assert not failures, f"{len(failures)} of {len(files)} failed\n{failures[0]}"
+
+
+@pytest.mark.parametrize("text", HOSTILE_TEXT)
+def test_provider_block_returns_a_fixed_notice_for_an_unknown_provider(text):
+    spec = ArchSpec(name=text, region=text, metadata={"gcp_project": text})
+
+    assert provider_block(text, spec) == "# Unsupported provider"
+    for provider in PROVIDERS:
+        block = provider_block(provider, spec)
+        assert not _CONTROL.findall(block)
+        assert re.sub(_STRING, '""', block) == re.sub(
+            _STRING, '""', provider_block(provider, ArchSpec(name="x", region="x", metadata={"gcp_project": "x"}))
+        )

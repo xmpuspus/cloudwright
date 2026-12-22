@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.pulumi.common import _dns_name, _py_string, _safe_comment, _var_name
+from cloudwright.exporter.pulumi.common import _dns_name, _py_string, _var_name
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -37,7 +37,7 @@ SUPPORTED: set[str] = {
 def render_resource(c: "Component", spec: "ArchSpec") -> str:
     svc = c.service
     cfg = c.config
-    var = _var_name(c.id)
+    var = _var_name(c, spec, typescript=False)
     name = _dns_name(c.id)
     label = c.label or c.id
     lines: list[str] = []
@@ -85,7 +85,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             f"    instance_class={_py_string(instance_class)},",
             f"    allocated_storage={int(cfg.get('allocated_storage', 20))},",
             "    username=db_username,",
-            "    password=db_password,",
+            '    password=pulumi.Config().require_secret("dbPassword"),',
             "    storage_encrypted=True,",
             "    backup_retention_period=7,",
             "    deletion_protection=True,",
@@ -322,22 +322,17 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     else:
-        lines += [
-            f"# Unsupported AWS service: {svc}",
-            f"# component: {c.id} ({_safe_comment(label)})",
-        ]
+        lines.append("# Unsupported AWS service")
 
     return "\n".join(lines)
 
 
 def render_aws_preamble() -> list[str]:
     return [
-        "import pulumi",
         "import pulumi_aws as aws",
         "",
         "config = pulumi.Config()",
         'db_username = config.get("dbUsername") or "cloudwright_admin"',
-        'db_password = config.require_secret("dbPassword")',
         'lambda_role_arn = config.get("lambdaRoleArn") or ""',
         'eks_role_arn = config.get("eksRoleArn") or ""',
         'cloudfront_origin_domain = config.get("cloudfrontOriginDomain") or "origin.example.com"',

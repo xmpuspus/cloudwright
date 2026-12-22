@@ -5,6 +5,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [1.10.1] - 2026-12-22
+
+### Security
+
+- **Text from a spec stays text in Terraform, Pulumi and D2 exports.** One module escapes names, labels, regions,
+  services and config values. Earlier versions could write that text into the export as code. Upgrade before you
+  export, preview or draw a spec from a source that you do not trust. SVG and PNG diagrams use the D2 export.
+- **An id that is a D2 keyword, such as `link` or `icon`, names a node.** The D2 export adds an underscore to it.
+- **An SVG export escapes the error text of the D2 program.**
+- **The HTML report escapes the provider name next to the cost total.**
+- **The web API and the MCP server refuse a plan with a Terraform module block.** A module source in a request can
+  point to code from any location. To plan a spec with modules, run `cloudwright plan` on a local file that you trust.
+  Upgrade the core, web and MCP packages together.
+- **The web API and the MCP server do not run a Pulumi program when `run_plan` is false.** Earlier versions ignored the
+  setting and ran a preview each time. The default stays true in the web API and false in the MCP server.
+
+### Fixed
+
+- **Pulumi exports give each component a free variable name.** Ids such as `pulumi`, `class`, `aws` or the pair `a-b`
+  and `a_b` no longer break the program. A component with a reserved id gets a `_cw_` prefix on its variable. The
+  resource names that Pulumi stores in the stack do not change.
+- **Component and boundary ids reject a trailing line break.**
+- **A D2 diagram accepts a dollar sign in a label, and a diff diagram accepts a cost change.**
+
+### Changed
+
+- An unsupported service or provider gives a fixed comment without text from the spec.
+- A Pulumi program asks for `dbPassword` only when it has a database or an Azure virtual machine.
+- A Pulumi project name that Pulumi refused, such as `my app`, is now a name that it accepts, such as `my-app`.
+
 ## [1.10.0] - 2026-08-24
 
 ### Added

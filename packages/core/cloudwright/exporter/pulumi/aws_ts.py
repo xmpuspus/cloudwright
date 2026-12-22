@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.pulumi.common import _dns_name, _safe_comment, _ts_string, _var_name
+from cloudwright.exporter.pulumi.common import _dns_name, _ts_string, _var_name
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -52,7 +52,7 @@ SUPPORTED: set[str] = {
 def render_resource(c: "Component", spec: "ArchSpec") -> str:
     svc = c.service
     cfg = c.config
-    var = _var_name(c.id)
+    var = _var_name(c, spec, typescript=True)
     name = _dns_name(c.id)
     label = c.label or c.id
     lines: list[str] = []
@@ -102,7 +102,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             f"  instanceClass: {_ts_string(instance_class)},",
             f"  allocatedStorage: {int(cfg.get('allocated_storage', 20))},",
             "  username: dbUsername,",
-            "  password: dbPassword,",
+            '  password: new pulumi.Config().requireSecret("dbPassword"),',
             "  storageEncrypted: true,",
             "  backupRetentionPeriod: 7,",
             "  deletionProtection: true,",
@@ -346,10 +346,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     else:
-        lines += [
-            f"// Unsupported AWS service: {svc}",
-            f"// component: {c.id} ({_safe_comment(label)})",
-        ]
+        lines.append("// Unsupported AWS service")
 
     return "\n".join(lines)
 
@@ -358,11 +355,9 @@ def render_aws_preamble() -> list[str]:
     """Top-level AWS imports + lookups shared across the file."""
     return [
         'import * as aws from "@pulumi/aws";',
-        'import * as pulumi from "@pulumi/pulumi";',
         "",
         "const config = new pulumi.Config();",
         'const dbUsername = config.get("dbUsername") ?? "cloudwright_admin";',
-        'const dbPassword = config.requireSecret("dbPassword");',
         'const lambdaRoleArn = config.get("lambdaRoleArn") ?? "";',
         'const eksRoleArn = config.get("eksRoleArn") ?? "";',
         'const cloudfrontOriginDomain = config.get("cloudfrontOriginDomain") ?? "origin.example.com";',

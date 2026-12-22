@@ -11,6 +11,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from cloudwright_cli.commands.compare import read_providers
 from cloudwright_cli.output import emit_success, err_console, is_json_mode
 
 console = Console()
@@ -57,6 +58,7 @@ def cost(
             )
             raise typer.Exit(1)
 
+    providers = read_providers(compare, "--compare") if compare else []
     spec = ArchSpec.from_file(spec_file)
     tier = pricing_tier or "on_demand"
 
@@ -96,6 +98,13 @@ def cost(
         if spec.cost_estimate.unpriced_components:
             estimate["monthly_total"] = None
         payload: dict = {"estimate": estimate, "source": "saved" if saved else "current"}
+        if providers:
+            alternatives = CostEngine().compare_providers(
+                spec, providers, pricing_tier=tier, workload_profile=workload_profile, require_known=True
+            )
+            payload["alternatives"] = [
+                {**alt.model_dump(exclude={"spec"}), "region": alt.spec.cost_estimate.region} for alt in alternatives
+            ]
         if carbon:
             from cloudwright.carbon import estimate_carbon
 
@@ -103,8 +112,7 @@ def cost(
         emit_success(ctx, payload)
         return
 
-    if compare:
-        providers = [p.strip().lower() for p in compare.split(",") if p.strip()]
+    if providers:
         _print_multi_cloud_table(spec, providers, tier, workload_profile)
     else:
         _print_single_cost_table(spec)

@@ -27,9 +27,15 @@ from cloudwright.providers import (
     supports_service,
     vm_count,
 )
-from cloudwright.providers.aws import ec2_instance_type, ecs_task_count, rds_storage_gb
+from cloudwright.providers.aws import ec2_instance_type, ecs_task_count, rds_instance_class, rds_storage_gb
 from cloudwright.providers.azure import virtual_machine_size
-from cloudwright.providers.gcp import GKE_NODE_COUNT_KEYS, cloud_sql_storage_gb, compute_machine_type, gke_node_count
+from cloudwright.providers.gcp import (
+    GKE_NODE_COUNT_KEYS,
+    cloud_sql_storage_gb,
+    cloud_sql_tier,
+    compute_machine_type,
+    gke_node_count,
+)
 from cloudwright.quantities import PRICING_QUANTITIES
 from cloudwright.registry import ServiceRegistry, get_registry
 from cloudwright.spec import Alternative, ArchSpec, Component, ComponentCost, Connection, CostEstimate
@@ -1011,6 +1017,8 @@ class CostEngine:
                 config = {**config, "instance_type": sku}
         if (provider, comp.service) == ("aws", "ecs") and ecs_task_count(config) == 0:
             return 0.0, "high", False
+        if (provider, comp.service) == ("aws", "rds"):
+            config = {**config, "instance_class": rds_instance_class(config)}
         cloud_sql = provider == "gcp" and comp.service == "cloud_sql"
         by_class = comp.service in _RELATIONAL_DATABASES or comp.service in _CACHES
         base: float | None = None
@@ -1174,6 +1182,10 @@ class CostEngine:
                 parts.append(vm_size)
         elif comp.service == "gke" and "node_count" in config:
             parts.append(f"{config['node_count']} nodes")
+        elif provider == "aws" and comp.service == "rds":
+            parts.append(rds_instance_class(config))
+        elif provider == "gcp" and comp.service == "cloud_sql":
+            parts.append(cloud_sql_tier(config))
         elif "instance_type" in config:
             parts.append(config["instance_type"])
         elif "instance_class" in config:

@@ -180,6 +180,11 @@ def ec2_instance_type(config: dict) -> object:
     return config.get("instance_type", config.get("machine_type", config.get("vm_size", default)))
 
 
+def rds_instance_class(config: dict) -> object:
+    """Read the class of an RDS database. The exports create the default one if the design does not have it."""
+    return config.get("instance_class", AWS_SERVICES["rds"]["default_config"]["instance_class"])
+
+
 def rds_storage_gb(config: dict) -> int:
     """Read the disk size of an RDS database. The estimate and most designs call it ``storage_gb``."""
     if "allocated_storage" in config:

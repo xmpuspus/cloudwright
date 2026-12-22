@@ -94,6 +94,32 @@ def test_the_cost_table_compares_with_the_requested_profile(tmp_path):
     assert "Priced subtotal" not in shown
 
 
+def test_the_cost_comparison_uses_the_requested_tier_in_the_table_and_in_json(tmp_path):
+    options = ("--compare", "GCP, azure", "--pricing-tier", "spot")
+    prices = CostEngine().compare_providers(_spec(), ["gcp", "azure"], pricing_tier="spot", require_known=True)
+
+    data = json.loads(_cost(tmp_path, _spec(), *options, switches=["--json"]))["data"]
+
+    assert [f"${price.monthly_total:,.2f}" for price in prices] == _row(_cost(tmp_path, _spec(), *options), "TOTAL")[2:]
+    shown = [(alt["provider"], alt["region"], alt["monthly_total"]) for alt in data["alternatives"]]
+    assert shown == [
+        ("gcp", "us-central1", prices[0].monthly_total),
+        ("azure", "eastus", prices[1].monthly_total),
+    ]
+    assert "alternatives" not in json.loads(_cost(tmp_path, _spec(), switches=["--json"]))["data"]
+
+
+@pytest.mark.parametrize("command", [["cost", "--compare", "gcp,azuer"], ["compare", "--providers", "gcp,azuer"]])
+def test_a_misspelled_provider_is_refused(tmp_path, command):
+    path = tmp_path / "spec.yaml"
+    path.write_text(_spec().to_yaml())
+
+    result = CliRunner().invoke(app, [command[0], str(path), *command[1:]])
+
+    assert result.exit_code == 1
+    assert "Unknown: azuer. Use aws, gcp, azure, databricks." in " ".join(result.output.replace("│", " ").split())
+
+
 def test_the_cost_table_shows_a_subtotal_only_for_an_incomplete_total(tmp_path):
     spec = _spec()
     spec.components.append(Component(id="files", service="s3", provider="gcp", label="Files", config={}))

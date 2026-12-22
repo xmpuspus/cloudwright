@@ -707,6 +707,7 @@ def test_gke_quote_and_export_use_the_same_node_count(bundled_engine, config, pr
         ("aws", "waf", {"rules": "https-redirect"}, {"rules": 1}),
         ("aws", "s3", {"storage_gb": 100, "rules": ["expire-90d"]}, {"storage_gb": 100}),
         ("aws", "rds", {"instance_class": "db.t3.medium", "storage_gb": 5}, {"instance_class": "db.t3.medium"}),
+        ("aws", "rds", {}, {"instance_class": "db.t3.medium"}),
         (
             "aws",
             "rds",
@@ -762,7 +763,7 @@ def test_an_rds_disk_and_an_ecs_task_count_reach_each_export(bundled_engine):
     assert "allocatedStorage: 500," in typescript and "desiredCount: 4," in typescript
     assert "AllocatedStorage: '500'" in render_cloudformation(spec)
     notes = {line.component_id: line.notes for line in bundled_engine.estimate(spec).breakdown}
-    assert notes == {"db": "500GB storage", "app": "4x"}
+    assert notes == {"db": "db.t3.medium, 500GB storage", "app": "4x"}
 
 
 @pytest.mark.parametrize(
@@ -784,6 +785,16 @@ def test_an_ecs_price_covers_the_tasks_that_the_export_starts(bundled_engine, co
     spec = ArchSpec(name="Tasks", provider="aws", region="us-east-1", components=[part])
     assert f"desired_count={tasks}\n" in render(spec).replace(" ", "")
     assert bundled_engine.estimate(spec, require_known=True).monthly_total == pytest.approx(150 * tasks)
+
+
+@pytest.mark.parametrize(("config", "tasks"), [({}, 10), ({"desired_count": 2}, 2), ({"node_count": 4}, 10)])
+def test_an_ecs_comparison_with_a_profile_keeps_only_the_tasks_of_the_design(bundled_engine, config, tasks):
+    part = Component(id="app", service="ecs", provider="aws", label="App", config=config)
+    spec = ArchSpec(name="Tasks", provider="aws", region="us-east-1", components=[part])
+    assert bundled_engine.estimate(spec, workload_profile="large").monthly_total == pytest.approx(150 * tasks)
+    [gcp] = bundled_engine.compare_providers(spec, ["gcp"], "large")
+    assert gcp.spec.components[0].config.get("count") == (tasks if "desired_count" in config else None)
+    assert "node_count" not in gcp.spec.components[0].config
 
 
 def test_a_quoted_number_of_read_replicas_exports_the_database(bundled_engine):
@@ -820,7 +831,6 @@ def test_an_aws_size_that_no_export_can_write_is_refused(bundled_engine, service
 @pytest.mark.parametrize(
     ("provider", "service", "config"),
     [
-        ("aws", "rds", {}),
         ("aws", "rds", {"instance_class": "db.unlisted"}),
         ("aws", "aurora", {}),
         ("azure", "azure_sql", {"tier": "unlisted"}),
@@ -849,6 +859,8 @@ def test_a_cloud_sql_tier_without_a_price_still_has_its_disk_and_its_real_size_i
     assert line(tier="db-unlisted").monthly > line(tier="db-unlisted", storage_gb=0).monthly
     assert line(tier="db-f1-micro").notes == "db-f1-micro, 20GB storage"
     assert line(tier="db-f1-micro", storage_gb=5).notes == "db-f1-micro, 10GB storage"
+    # The exports and the price read the tier first.
+    assert line(tier="db-f1-micro", instance_class="db-custom-4-16384").notes == "db-f1-micro, 20GB storage"
 
 
 def test_a_gke_comparison_keeps_the_number_of_nodes_that_google_starts(bundled_engine):

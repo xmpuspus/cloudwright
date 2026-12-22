@@ -90,7 +90,9 @@ A replaced database or bucket can lose its data.
   the counts by itself. Use `--workload-profile` to see the price for another size.
 - **A comparison stays in the same part of the world.** A design in `europe-west4` compares with `eu-west-1`, not with
   `us-east-1`. South America and Canada compare with the United States. `compare` shows the region of each provider.
-  `cost --compare` does not show it.
+  The table of `cost --compare` does not show it.
+- **`cost --compare` works with `--json`.** Before, the JSON output left out the other providers. Both commands now
+  refuse a misspelled provider.
 - **A comparison with another cloud keeps the node count and the disk size of the design.** If GKE must start more
   nodes, the list of differences shows both numbers. The MCP tool `compare_providers` no longer needs a model key.
 - A list or a mapping as a size or database class no longer stops an estimate. The estimate lists that
@@ -104,7 +106,7 @@ A replaced database or bucket can lose its data.
   the region. An AWS price for such a region has medium confidence at most.
 - **A typical price for a database or a cache has low confidence.** The estimate uses one if the design does not have a
   class, or if the catalog does not have the class. Before, it looked like a catalog price. Cloud SQL without a tier has
-  the price of `db-f1-micro`, because the export creates that tier.
+  the price of `db-f1-micro`, and RDS without a class has the price of `db.t3.medium`. The exports create these sizes.
 - **`cost --focus` writes the region of each component.** It warns about each part without a price, because the CSV
   does not have a row for it.
 

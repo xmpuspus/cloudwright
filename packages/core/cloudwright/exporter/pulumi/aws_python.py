@@ -12,7 +12,7 @@ from cloudwright.exporter.pulumi.common import _dns_name, _py_string, _var_name,
 from cloudwright.exporter.replicas import ReplicaNames
 from cloudwright.exporter.text import db_identifier
 from cloudwright.providers import vm_count
-from cloudwright.providers.aws import ec2_instance_type, ecs_task_count, rds_storage_gb
+from cloudwright.providers.aws import ec2_instance_type, ecs_task_count, rds_instance_class, rds_storage_gb
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -86,7 +86,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
 
     elif svc == "rds":
         engine = cfg.get("engine", "mysql")
-        instance_class = cfg.get("instance_class", "db.t3.medium")
+        instance_class = rds_instance_class(cfg)
         wants_multi_az = bool(cfg.get("multi_az") or (c.tier >= 3 and (cfg.get("replicas") or 0) > 0))
         lines += [
             f"{var} = aws.rds.Instance(",

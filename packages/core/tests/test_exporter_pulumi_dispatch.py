@@ -149,6 +149,32 @@ def test_pulumi_imports_the_shared_sdk_once(additional_providers):
     assert ts.count("const dbUsername =") == bool(additional_providers)
 
 
+def test_pulumi_resource_names_do_not_shadow_the_shared_sdk():
+    spec = ArchSpec(
+        name="Storage",
+        provider="gcp",
+        region="us-central1",
+        components=[
+            Component(id=identifier, service="cloud_storage", provider="gcp", label="Storage")
+            for identifier in ("pulumi", "_cw_pulumi")
+        ],
+    )
+    ts = export_spec(spec, "pulumi-ts")
+    assert 'const _cw_pulumi = new gcp.storage.Bucket("pulumi", {' in ts
+    assert 'const _cw__cw_pulumi = new gcp.storage.Bucket("_cw_pulumi", {' in ts
+    assert "const pulumi =" not in ts
+
+    python = export_spec(spec, "pulumi-python")
+    bindings = {
+        node.targets[0].id
+        for node in ast.parse(python).body
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+    }
+    assert {"_cw_pulumi", "_cw__cw_pulumi"} <= bindings
+    assert "pulumi" not in bindings
+    assert "pulumi.export(" in python
+
+
 @pytest.mark.parametrize(
     ("target", "vpc_lookup", "subnet_lookup", "subnet_reference", "ami_lookup", "ami_reference"),
     [

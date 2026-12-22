@@ -5,8 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from cloudwright import ArchSpec
-from cloudwright.planner import plan as run_plan
+from cloudwright import ArchSpec, planner
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
@@ -27,13 +26,14 @@ async def plan(req: PlanRequest, request: Request):
     check_api_key(request)
     if err := check_rate_limit(request):
         return err
+    run_plan = getattr(planner, "plan_untrusted", None)
+    if run_plan is None:
+        raise HTTPException(status_code=503, detail="Upgrade Cloudwright core to use infrastructure preview.")
     try:
         spec = ArchSpec.model_validate(req.spec)
         if err := check_component_limit(spec):
             return err
-        result = await asyncio.to_thread(
-            run_plan, spec, req.target, run_plan=req.run_plan, timeout=180, allow_terraform_modules=False
-        )
+        result = await asyncio.to_thread(run_plan, spec, req.target, run_plan=req.run_plan, timeout=180)
         return result.as_dict()
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e

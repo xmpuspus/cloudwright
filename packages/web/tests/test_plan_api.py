@@ -90,3 +90,10 @@ def test_plan_route_requires_the_configured_key(monkeypatch, plan_client):
     response = plan_client.post("/api/plan", json={"spec": {}}, headers={"X-API-Key": ""})
     assert response.status_code == 401
     assert response.json()["detail"] == "Invalid or missing API key"
+
+
+def test_plan_route_explains_an_incompatible_core(monkeypatch, plan_client):
+    monkeypatch.delattr("cloudwright.planner.plan_untrusted")
+    response = plan_client.post("/api/plan", json={"spec": {}})
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Upgrade Cloudwright core to use infrastructure preview."

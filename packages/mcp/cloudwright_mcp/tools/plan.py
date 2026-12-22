@@ -66,11 +66,15 @@ def register(mcp: FastMCP) -> None:
         A missing binary yields `available=False`. An invalid spec or unknown
         target yields `{'error': str}`.
         """
-        from cloudwright.planner import plan as run_plan_fn
+        from cloudwright import planner
         from cloudwright.spec import ArchSpec
 
         if not 1 <= timeout <= _MAX_TIMEOUT_SECONDS:
             return {"error": f"Timeout must be between 1 and {_MAX_TIMEOUT_SECONDS} seconds."}
+
+        run_plan_fn = getattr(planner, "plan_untrusted", None)
+        if run_plan_fn is None:
+            return {"error": "Upgrade Cloudwright core to use infrastructure preview."}
 
         try:
             spec = ArchSpec.model_validate(spec_json)
@@ -78,7 +82,7 @@ def register(mcp: FastMCP) -> None:
             return {"error": f"Invalid spec: {exc}"}
 
         try:
-            result = run_plan_fn(spec, target=target, run_plan=run_plan, timeout=timeout, allow_terraform_modules=False)
+            result = run_plan_fn(spec, target=target, run_plan=run_plan, timeout=timeout)
         except ValueError as exc:
             return {"error": str(exc)}
 

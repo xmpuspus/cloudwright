@@ -763,3 +763,8 @@ def plan(
     if target in ("pulumi-ts", "pulumi-typescript"):
         return plan_pulumi(spec, language="typescript", run_plan=run_plan, timeout=timeout)
     raise ValueError(f"Unknown plan target {target!r}. Use terraform, pulumi-python, or pulumi-ts.")
+
+
+def plan_untrusted(spec: ArchSpec, target: str, *, run_plan: bool, timeout: int) -> PlanResult:
+    """Plan a request without loading Terraform module declarations from it."""
+    return plan(spec, target, run_plan=run_plan, timeout=timeout, allow_terraform_modules=False)

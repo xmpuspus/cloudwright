@@ -58,14 +58,15 @@ def _py_string(value: object) -> str:
 def _var_name(component_id: str) -> str:
     """Translate a component id into a safe TypeScript / Python identifier.
 
-    Component ids match ``[a-zA-Z_][a-zA-Z0-9_-]*``; we just convert dashes to
-    underscores. We also fall back to a prefixed name if the id begins with a
-    digit (which ``_ID_PATTERN`` already disallows, but the cost of being
-    defensive is one ``re.match`` call).
+    Convert dashes to underscores and keep resource variables distinct from
+    the shared SDK binding. Escape the prefix itself to preserve distinct IDs
+    such as ``pulumi`` and ``_cw_pulumi``.
     """
     name = _TS_PY_VAR.sub("_", component_id)
     if not name or not re.match(r"^[a-zA-Z_]", name):
         name = f"r_{name}"
+    if name == "pulumi" or name.startswith("_cw_"):
+        name = f"_cw_{name}"
     return name
 
 

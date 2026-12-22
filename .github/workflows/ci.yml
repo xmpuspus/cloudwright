@@ -6,6 +6,13 @@ on:
   pull_request:
     branches: [main]
   workflow_call:
+    outputs:
+      release-artifact:
+        description: Verified distributions for a tag run
+        value: ${{ jobs.build.outputs.release-artifact }}
+      manifest-sha256:
+        description: Digest of the manifest for the verified distributions
+        value: ${{ jobs.build.outputs.manifest-sha256 }}
 
 jobs:
   lint:
@@ -98,48 +105,53 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
+    outputs:
+      release-artifact: ${{ steps.distributions.outputs.artifact-name }}
+      manifest-sha256: ${{ steps.distributions.outputs.manifest-sha256 }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install hatchling build
-      - name: Build core wheel
-        run: python -m build packages/core
-      - name: Verify catalog.db in wheel
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Test the release verifier
+        run: python -m unittest discover -s scripts -p 'test_release_wheels.py'
+      - name: Build locked frontend assets
         run: |
-          python -c "
-          import zipfile, glob
-          whl = glob.glob('packages/core/dist/*.whl')[0]
-          with zipfile.ZipFile(whl) as z:
-              names = z.namelist()
-              assert any('catalog.db' in n for n in names), f'catalog.db not found in wheel: {names}'
-              assert any('templates' in n for n in names), f'templates not found in wheel: {names}'
-              print('catalog.db and templates found in wheel')
-          "
-      - name: Build CLI wheel
-        run: python -m build packages/cli
-      - name: Build web wheel
-        run: python -m build packages/web
-      - name: Build MCP wheel
-        run: python -m build packages/mcp
-      - name: Verify MCP package name
+          npm ci --prefix packages/web/frontend --no-audit --no-fund
+          npm run build --prefix packages/web/frontend
+          git add --intent-to-add packages/web/cloudwright_web/static
+          git diff --exit-code HEAD -- packages/web/cloudwright_web/static
+          diff -qr packages/web/frontend/dist packages/web/cloudwright_web/static
+      - name: Build and inspect the Cloudwright distributions
+        id: distributions
         run: |
-          python -c "
-          import zipfile, glob
-          whl = glob.glob('packages/mcp/dist/*.whl')[0]
-          with zipfile.ZipFile(whl) as z:
-              names = z.namelist()
-              assert any('cloudwright_mcp' in n for n in names), f'cloudwright_mcp not found in wheel: {names}'
-              print('cloudwright_mcp package found in wheel')
-          "
-      - name: Verify web package name
-        run: |
-          python -c "
-          import zipfile, glob
-          whl = glob.glob('packages/web/dist/*.whl')[0]
-          with zipfile.ZipFile(whl) as z:
-              names = z.namelist()
-              assert any('cloudwright_web' in n for n in names), f'cloudwright_web not found in wheel: {names}'
-              print('cloudwright_web package found in wheel')
-          "
+          python -m pip install build==1.6.1 hatchling==1.33.0
+          version="$(python -c 'import json; print(json.load(open("server.json"))["version"])')"
+          python scripts/check_version_sync.py "$version"
+          revision="$(git rev-parse HEAD)"
+          candidate="$RUNNER_TEMP/ci-distributions"
+          SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$revision")"
+          export SOURCE_DATE_EPOCH
+          for package in core cli web mcp; do
+            python -m build --no-isolation --sdist --outdir "$candidate/sdists" "packages/$package"
+          done
+          for source in "$candidate/sdists/"*.tar.gz; do
+            python -m build --no-isolation --wheel --outdir "$candidate/wheels" "$source"
+          done
+          python scripts/release_wheels.py inspect --require-sdists --version "$version" --revision "$revision" \
+            --frontend packages/web/frontend/dist "$candidate" >> "$GITHUB_STEP_SUMMARY"
+          echo "artifact-name=cloudwright-ci-distributions-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "manifest-sha256=$(sha256sum "$candidate/manifest.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Save the verified distributions for the tag publisher
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.distributions.outputs.artifact-name }}
+          path: ${{ runner.temp }}/ci-distributions/
+          if-no-files-found: error
+          retention-days: 30

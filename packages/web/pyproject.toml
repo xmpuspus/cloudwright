@@ -37,5 +37,8 @@ path = "cloudwright_web/__init__.py"
 [tool.hatch.build]
 artifacts = ["cloudwright_web/static/**"]
 
+[tool.hatch.build.targets.sdist]
+exclude = ["/frontend/node_modules", "/frontend/dist"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["cloudwright_web"]

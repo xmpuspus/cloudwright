@@ -96,13 +96,20 @@ def test_modify_stream_without_a_provider_names_the_missing_key(client, monkeypa
 
 
 @pytest.mark.parametrize("path", ["/api/modify", "/api/modify/stream"])
-@pytest.mark.parametrize("count", [-1, 1.5, "many"])
-def test_modify_refuses_a_bad_quantity_in_the_request_before_the_model(client, path, count):
+@pytest.mark.parametrize(
+    ("count", "reason"),
+    [
+        (-1, QUANTITY_REASON),
+        ("many", QUANTITY_REASON),
+        (1.5, "VM count must be a whole number, zero or more. Check web."),
+    ],
+)
+def test_modify_refuses_a_bad_quantity_in_the_request_before_the_model(client, path, count, reason):
     architect = MagicMock(last_usage={})
     with patch("cloudwright_web.singletons.get_architect", return_value=architect):
         response = client.post(path, json=_body(path, count))
     assert response.status_code == 422, response.text
-    assert response.json() == {"detail": QUANTITY_REASON}
+    assert response.json() == {"detail": reason}
     architect.modify.assert_not_called()
 
 

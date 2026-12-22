@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import math
 from copy import copy
 
 from cloudwright import ArchSpec, Constraints
@@ -83,8 +82,6 @@ async def _price_spec(spec: ArchSpec) -> ArchSpec:
     """Price a design that has no assessment, unless a quantity would give a wrong total."""
     check_pricing_quantities(spec)
     estimate = await asyncio.to_thread(_singletons.get_cost_engine().estimate, spec)
-    if not math.isfinite(estimate.monthly_total):
-        raise SpecValueError("Pricing quantities exceed the supported estimate range.")
     return spec.model_copy(update={"cost_estimate": estimate})
 
 

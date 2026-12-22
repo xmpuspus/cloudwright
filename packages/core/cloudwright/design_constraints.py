@@ -16,7 +16,6 @@ from cloudwright.cost import (
     VALID_WORKLOAD_PROFILES,
     CostEngine,
     _workload_provenance,
-    has_invalid_pricing_quantities,
 )
 from cloudwright.deployment_regions import deployment_locations
 from cloudwright.errors import SpecValueError
@@ -96,11 +95,10 @@ def carry_workload_defaults(original: ArchSpec, updated: ArchSpec) -> ArchSpec:
 
 def assess_design(spec: ArchSpec, options: DesignOptions) -> ArchSpec:
     """Replace saved pricing and assess the proposed architecture."""
-    invalid_quantities = has_invalid_pricing_quantities(spec)
-    priced = spec.model_copy(update={"cost_estimate": None}) if invalid_quantities else _price_design(spec, options)
+    priced, refused = _price_design(spec, options)
     constraints = priced.constraints or Constraints()
     results = (
-        _budget(priced, constraints, invalid_quantities=invalid_quantities),
+        _budget(priced, constraints, refused),
         _region(priced, constraints, options.provider),
         _availability(priced, constraints),
         _policy(priced, constraints),
@@ -119,19 +117,22 @@ def assess_design(spec: ArchSpec, options: DesignOptions) -> ArchSpec:
     return priced.model_copy(update={"metadata": metadata})
 
 
-def _price_design(spec: ArchSpec, options: DesignOptions) -> ArchSpec:
+def _price_design(spec: ArchSpec, options: DesignOptions) -> tuple[ArchSpec, str]:
+    """Return the priced design. If pricing fails, return the design without a price and the reason."""
+    refused = "Current pricing is unavailable."
     try:
         priced = CostEngine().price(
             spec, pricing_tier=options.pricing_tier, workload_profile=options.workload_profile, require_known=True
         )
-        if priced.cost_estimate is not None and math.isfinite(priced.cost_estimate.monthly_total):
-            return priced
+        return priced, ""
+    except SpecValueError as exc:
+        refused = str(exc)
     except (OSError, ValueError, TypeError, ArithmeticError, sqlite3.Error) as exc:
         log.warning("Design pricing failed (%s)", type(exc).__name__)
-    return spec.model_copy(update={"cost_estimate": None})
+    return spec.model_copy(update={"cost_estimate": None}), refused
 
 
-def _budget(spec: ArchSpec, constraints: Constraints, *, invalid_quantities: bool) -> RequirementResult:
+def _budget(spec: ArchSpec, constraints: Constraints, refused: str) -> RequirementResult:
     name = "budget"
     limit = constraints.budget_monthly
     if limit is None:
@@ -142,12 +143,7 @@ def _budget(spec: ArchSpec, constraints: Constraints, *, invalid_quantities: boo
         )
     estimate = spec.cost_estimate
     if estimate is None:
-        reason = (
-            "Pricing quantities must be finite and non-negative."
-            if invalid_quantities
-            else "Current pricing is unavailable."
-        )
-        return RequirementResult(name=name, status="unknown", reason=reason, limit=limit)
+        return RequirementResult(name=name, status="unknown", reason=refused, limit=limit)
     total = estimate.monthly_total
     overrun = round(total - limit, 2)
     if total > limit:

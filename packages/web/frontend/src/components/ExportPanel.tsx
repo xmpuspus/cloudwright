@@ -1,5 +1,6 @@
 import React, { useState, useCallback, useRef } from "react";
 import { parseApiError } from "../lib/apiError";
+import { fetchWithApiKey } from "../lib/sessionApiKey";
 import EmptyState from "./EmptyState";
 import Icon from "./Icon";
 
@@ -94,7 +95,7 @@ export default function ExportPanel({ spec, apiBase }: ExportPanelProps) {
       setError(null);
       setCopied(false);
       try {
-        const res = await fetch(`${apiBase}/export`, {
+        const res = await fetchWithApiKey(`${apiBase}/export`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ spec, format: fmt }),

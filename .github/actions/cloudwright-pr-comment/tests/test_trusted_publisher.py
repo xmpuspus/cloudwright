@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import functools
 import hashlib
 import importlib.util
 import io
 import json
+import operator
+import random
+import re
 import stat
 import zipfile
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -20,17 +25,29 @@ REPO = "owner/repository"
 PAIR = ("a" * 40, "b" * 40)
 RUN = 987
 REPO_ID = 123
+SCOPE = "d" * 64
+COMPLETE = {
+    "status": "estimated",
+    "priced_rows": 4,
+    "reported_rows": 4,
+    "unpriced_count": 0,
+    "omitted_transfers": 0,
+    "confidence": "high",
+}
+PARTIAL = {**COMPLETE, "status": "partial", "omitted_transfers": 3, "omitted_transfer_scope_sha256": SCOPE}
 REPORT = {
     "base_sha": PAIR[0],
     "head_sha": PAIR[1],
     "head_spec": "spec.json",
+    "source_run_id": RUN,
+    "source_run_attempt": 1,
     "exit": 0,
     "terraform_changes": 0,
     "diagnostics": ["PRIVATE_EVIDENCE <img src=x>"],
     "review": {
         "cost": {
-            "base": {"monthly_total": 575.59},
-            "head": {"monthly_total": 715.75},
+            "base": {**COMPLETE, "monthly_total": 575.59, "priced_subtotal": 575.59},
+            "head": {**COMPLETE, "monthly_total": 715.75, "priced_subtotal": 715.75},
             "delta_monthly": 140.16,
             "currency": "USD",
         },
@@ -87,19 +104,176 @@ def test_validated_archive_is_rendered_locally_and_never_repeats_candidate_free_
     assert "`web.config.count` updated (2 → 4)" in comment
     assert "`SOC 2:access_controls`, high, existing" in comment and "Introduced blockers: 0" in comment
     assert "PRIVATE" not in comment and "<img" not in comment
+    assert f"/actions/runs/{RUN}/attempts/1)" in comment
     with pytest.raises(publisher.PublishError, match="identities"):
         publisher.render(checked, REPO, RUN, tuple(reversed(PAIR)))
 
 
-def test_hidden_spec_path_and_price_delta_are_checked_for_publication():
+def test_a_spec_path_stays_inside_the_repository():
     report = {**REPORT, "head_spec": ".cloudwright/spec.json"}
     assert "`.cloudwright/spec.json`" in publisher.render(report, REPO, RUN, PAIR)
     with pytest.raises(publisher.PublishError, match="spec path"):
         publisher.render({**report, "head_spec": "../spec.json"}, REPO, RUN, PAIR)
-    for wrong in (-140.16, 140.15):
-        review = {**REPORT["review"], "cost": {**REPORT["review"]["cost"], "delta_monthly": wrong}}
-        with pytest.raises(publisher.PublishError, match="change does not match"):
-            publisher.render({**report, "review": review}, REPO, RUN, PAIR)
+
+
+def render_cost(**changes):
+    review = REPORT["review"]
+    report = {**REPORT, "review": {**review, "cost": {**review["cost"], **changes}}}
+    return publisher.render(report, REPO, RUN, PAIR)
+
+
+def test_a_price_change_comes_from_the_two_amounts_and_not_from_the_report():
+    assert "USD 575.59 → USD 715.75 (change USD +140.16)" in render_cost(delta_monthly=-9000)
+    assert "USD 575.59 → USD 715.75 (change unknown)" in render_cost(delta_monthly=None)
+
+
+def test_a_partial_price_shows_what_it_leaves_out():
+    body = render_cost(
+        base={**PARTIAL, "priced_subtotal": 500, "monthly_total": 575.59},
+        head={**PARTIAL, "priced_subtotal": 600, "priced_rows": 3, "unpriced_count": 1, "confidence": "low"},
+    )
+    assert "### Monthly price of the parts with a known price\n\nUSD 500.00 → USD 600.00 (change unknown)\n" in body
+    assert "- Base components with a price: 4 of 4.\n- Base connections without a transfer price: 3.\n" in body
+    assert "- Head components with a price: 3 of 4.\n" in body and "- Head price confidence: `low`." in body
+    assert "575.59" not in body and SCOPE not in body
+
+
+def test_two_partial_prices_that_leave_out_the_same_transfers_show_a_change():
+    body = render_cost(base={**PARTIAL, "priced_subtotal": 500}, head={**PARTIAL, "priced_subtotal": 600})
+    assert "USD 500.00 → USD 600.00 (change USD +100.00)" in body
+
+
+@pytest.mark.parametrize(
+    "base", [None, {}, {"status": None, "monthly_total": None, "unpriced_count": 0, "omitted_transfers": 0}]
+)
+def test_a_first_design_shows_its_price_without_a_base(base):
+    body = render_cost(base=base, delta_monthly=None)
+    assert "### Monthly price\n\nunknown → USD 715.75 (change unknown)\n\n- Head components" in body
+    assert "Base components" not in body
+
+
+@pytest.mark.parametrize("status", ["missing", "failed"])
+def test_a_side_without_a_price_never_shows_an_amount(status):
+    body = render_cost(base={**COMPLETE, "status": status, "monthly_total": 575.59, "priced_subtotal": 575.59})
+    assert "unknown → USD 715.75 (change unknown)" in body
+    assert "- Base price: not available." in body and "575.59" not in body
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"status": "guessed"},
+        {"status": ["estimated"]},
+        {"monthly_total": "715.75"},
+        {"monthly_total": True},
+        {"monthly_total": -1},
+        {"monthly_total": 10**13},
+        {"priced_subtotal": float("inf")},
+        {"priced_rows": -1},
+        {"unpriced_count": True},
+        {"omitted_transfers": 1.5},
+        {"omitted_transfer_scope_sha256": "D" * 64},
+        {"confidence": "PRIVATE_DETAIL"},
+    ],
+)
+def test_a_price_with_an_unexpected_value_is_refused(changes):
+    with pytest.raises(publisher.PublishError, match="Unexpected"):
+        render_cost(head={**REPORT["review"]["cost"]["head"], **changes})
+
+
+PRICE_LINE = re.compile(r"\n(unknown|USD [\d,.]+) → (unknown|USD [\d,.]+) \(change (unknown|USD [+-][\d,.]+)\)\n")
+
+
+def test_each_price_change_equals_the_two_amounts_that_cover_the_same_parts():
+    chosen = random.Random(20261222)
+    shown_changes = {True: 0, False: 0}
+
+    values = {
+        "status": [None, "estimated", "saved", "partial", "missing", "failed"],
+        "monthly_total": [None, 0, -0.0, 10, 0.1 + 0.2, 100.005, 575.59],
+        "priced_subtotal": [None, 0, 7, 0.7, 99.995, 500],
+        "priced_rows": [None, 3],
+        "reported_rows": [None, 4],
+        "unpriced_count": [None, 1],
+        "omitted_transfers": [None, 0, 2],
+        "omitted_transfer_scope_sha256": [None, "e" * 64],
+    }
+
+    def side(start):
+        """A valid price with up to three changed fields."""
+        fields = chosen.sample(list(values), chosen.randrange(4))
+        amounts = {key: chosen.choice(values[key][1:]) for key in ("monthly_total", "priced_subtotal")}
+        return {**start, **amounts, **{key: chosen.choice(values[key]) for key in fields}}
+
+    for _ in range(20000):
+        start = chosen.choice([COMPLETE, PARTIAL])
+        base, head = side(start), side(start)
+        ((before, after, change),) = PRICE_LINE.findall(render_cost(base=base, head=head))
+        for report, text in ((base, before), (head, after)):
+            if report["status"] in (None, "missing", "failed"):
+                assert text == "unknown", report
+        if change != "unknown":
+            old, new, difference = (Decimal(text[4:].replace(",", "")) for text in (before, after, change))
+            assert new - old == difference, (base, head)
+            for report in (base, head):
+                assert report["priced_rows"] == report["reported_rows"] == 4 and report["unpriced_count"] == 0
+            assert base["omitted_transfers"] == head["omitted_transfers"] is not None, (base, head)
+            if base["omitted_transfers"]:
+                assert base["omitted_transfer_scope_sha256"] == head["omitted_transfer_scope_sha256"] is not None
+            else:
+                assert "partial" not in (base["status"], head["status"])
+        shown_changes[change != "unknown"] += 1
+    assert min(shown_changes.values()) > 500
+
+
+def places(value, path=()):
+    """Every place in a report that can hold a value."""
+    if isinstance(value, dict | list):
+        for key, item in value.items() if isinstance(value, dict) else enumerate(value):
+            yield (*path, key)
+            yield from places(item, (*path, key))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "HOSTILE",
+        "x\nHOSTILE",
+        "HOSTILE `code`",
+        "[HOSTILE](https://example.com)",
+        "<img src=HOSTILE>",
+        "@HOSTILE",
+        ["HOSTILE"],
+        {"HOSTILE": "HOSTILE"},
+    ],
+    ids=repr,
+)
+def test_text_of_a_report_reaches_the_comment_only_as_a_plain_name(text):
+    review = REPORT["review"]
+    full = {**REPORT, "review": {**review, "cost": {**review["cost"], "head": {**PARTIAL, "priced_subtotal": 1}}}}
+    names = 0
+    for path in places(full):
+        report = json.loads(json.dumps(full))
+        *parents, last = path
+        functools.reduce(operator.getitem, parents, report)[last] = text
+        try:
+            body = publisher.render(report, REPO, RUN, PAIR)
+        except (publisher.PublishError, TypeError):
+            continue
+        # A name inside backticks cannot add markup, a link or a mention.
+        assert "HOSTILE" not in re.sub(r"`HOSTILE(\.config\.count)?`", "", body), path
+        names += "HOSTILE" in body
+    assert names == (4 if text == "HOSTILE" else 0)
+
+
+@pytest.mark.parametrize("code", [f"PCI-DSS:encryption_in_transit:parallel:{'a' * 64}", "F" * 106])
+def test_a_long_finding_code_stays_complete(code):
+    findings = [{"code": code, "severity": "critical", "disposition": "introduced"}]
+    report = {**REPORT, "review": {**REPORT["review"], "findings": findings}}
+    assert f"`{code}`, critical, introduced" in publisher.render(report, REPO, RUN, PAIR)
+    findings[0]["code"] = "F" * 107
+    with pytest.raises(publisher.PublishError, match="Unexpected finding code"):
+        publisher.render(report, REPO, RUN, PAIR)
 
 
 @pytest.mark.parametrize(

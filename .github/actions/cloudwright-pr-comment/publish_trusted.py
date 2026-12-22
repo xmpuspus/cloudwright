@@ -15,6 +15,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
+from typing import NamedTuple
 
 MARKER = "<!-- cloudwright-pr-comment -->"
 AUTHOR = "github-actions[bot]"
@@ -23,8 +24,11 @@ WORKFLOW = ".github/workflows/cloudwright-pr-preview.yml"
 MAX_ZIP = 128 * 1024
 MAX_JSON = 256 * 1024
 SHA = re.compile(r"[0-9a-f]{40}")
+SCOPE = re.compile(r"[0-9a-f]{64}")
 REPO = re.compile(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+")
 IDENTIFIER = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.:/ -]{0,100}")
+# The code of a PCI DSS finding for one connection has 103 characters.
+FINDING_CODE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:/ -]{0,105}")
 SPEC_PATH = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*")
 ASSOCIATIONS = {"MEMBER", "OWNER", "COLLABORATOR"}
 FIELDS = {"config.count", "config.multi_az", "config.backup", "config.encryption", "tier", "port"}
@@ -212,14 +216,88 @@ def count(value):
     return value
 
 
-def price(value, currency, delta=False):
+class Price(NamedTuple):
+    """The amounts that one side of the comparison can show. A side without a usable price has none."""
+
+    total: float | None = None
+    subtotal: float | None = None
+    # The transfers that a subtotal leaves out. It is set only if every component has a price.
+    left_out: tuple[int, str] | None = None
+    notes: tuple[str, ...] = ()
+
+
+def amount(value):
+    if value is None:
+        return None
+    require(
+        type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 10**12, "Unexpected published price."
+    )
+    # Adding zero turns -0.0 into 0.0.
+    return round(value, 2) + 0.0
+
+
+def read_price(label, side):
+    side = {} if side is None else dictionary(side)
+    status = side.get("status")
+    require(status in (None, "estimated", "saved", "partial", "missing", "failed"), "Unexpected price status.")
+    if status is None:
+        return Price()
+    if status in ("missing", "failed"):
+        return Price(notes=(f"- {label} price: not available.",))
+    priced, reported, unpriced, omitted = (
+        None if side.get(key) is None else count(side[key])
+        for key in ("priced_rows", "reported_rows", "unpriced_count", "omitted_transfers")
+    )
+    scope, confidence = side.get("omitted_transfer_scope_sha256"), side.get("confidence")
+    require(scope is None or (isinstance(scope, str) and SCOPE.fullmatch(scope)), "Unexpected transfer scope.")
+    require(confidence in (None, "high", "low"), "Unexpected price confidence.")
+    every_component = priced is not None and priced == reported and unpriced == 0
+    notes = [f"- {label} components with a price: {shown(priced)} of {shown(reported)}."]
+    if omitted != 0:
+        notes.append(f"- {label} connections without a transfer price: {shown(omitted)}.")
+    if confidence is not None:
+        notes.append(f"- {label} price confidence: `{confidence}`.")
+    total = amount(side.get("monthly_total"))
+    return Price(
+        total=total if every_component and omitted == 0 and status != "partial" else None,
+        subtotal=amount(side.get("priced_subtotal")),
+        left_out=(omitted, scope) if every_component and omitted and scope else None,
+        notes=tuple(notes),
+    )
+
+
+def shown(value):
+    return "unknown" if value is None else value
+
+
+def compare_prices(cost):
+    """Return the lines for the price of both designs.
+
+    The report comes from the pull request, so its own price change is never shown. A change is the difference of the
+    two amounts in the comment, and only if both amounts cover the same parts.
+    """
+    base, head = read_price("Base", cost.get("base")), read_price("Head", cost.get("head"))
+    partial = any(side.total is None and side.subtotal is not None for side in (base, head))
+    before, after = (base.subtotal, head.subtotal) if partial else (base.total, head.total)
+    same_parts = not partial or (base.left_out is not None and base.left_out == head.left_out)
+    change = None
+    if None not in (before, after, cost.get("delta_monthly")) and same_parts:
+        change = round(after - before, 2) + 0.0
+    currency = cost.get("currency")
+    return (
+        "",
+        "### Monthly price of the parts with a known price" if partial else "### Monthly price",
+        "",
+        f"{price(before, currency)} → {price(after, currency)} (change {price(change, currency, '+')})",
+        *(("", *base.notes, *head.notes) if base.notes or head.notes else ()),
+    )
+
+
+def price(value, currency, sign=""):
     if value is None:
         return "unknown"
-    require(
-        type(value) in (int, float) and abs(value) <= 10**12 and math.isfinite(value), "Unexpected published price."
-    )
     require(isinstance(currency, str) and re.fullmatch(r"[A-Z]{3}", currency), "Unexpected currency.")
-    return f"{currency} {value:+,.2f}" if delta else f"{currency} {value:,.2f}"
+    return f"{currency} {value:{sign},.2f}"
 
 
 def render(report, repository, run_id, pair):
@@ -249,20 +327,7 @@ def render(report, repository, run_id, pair):
         lines.extend(("", "Paired monthly cost change: unknown."))
     else:
         result = dictionary(result)
-        cost = dictionary(result.get("cost"))
-        currency = cost.get("currency")
-        base_total = dictionary(cost.get("base")).get("monthly_total")
-        head_total = dictionary(cost.get("head")).get("monthly_total")
-        delta_total = cost.get("delta_monthly")
-        baseline = price(base_total, currency)
-        proposal = price(head_total, currency)
-        delta = price(delta_total, currency, delta=True)
-        if delta_total is not None:
-            require(
-                base_total is not None and head_total is not None and delta_total == round(head_total - base_total, 2),
-                "Published price change does not match the paired estimates.",
-            )
-        lines.extend(("", "### Monthly estimates", "", f"{baseline} → {proposal} (change {delta})"))
+        lines.extend(compare_prices(dictionary(result.get("cost"))))
         lines.extend(("", f"### Architecture changes ({count(result.get('change_count'))})", ""))
         for row in list_of(result.get("changes"), 30):
             row = dictionary(row)
@@ -285,9 +350,11 @@ def render(report, repository, run_id, pair):
         for finding in list_of(result.get("findings"), 20):
             finding = dictionary(finding)
             severity, position = finding.get("severity"), finding.get("disposition")
-            if severity in ("critical", "high") and finding.get("code") is not None:
+            code = finding.get("code")
+            if severity in ("critical", "high") and code is not None:
                 require(position in DISPOSITIONS, "Unexpected finding disposition.")
-                lines.append(f"- `{identifier(finding['code'])}`, {severity}, {position}")
+                require(isinstance(code, str) and FINDING_CODE.fullmatch(code), "Unexpected finding code.")
+                lines.append(f"- `{code}`, {severity}, {position}")
         decision = result.get("decision")
         require(decision in DECISIONS, "Unexpected architecture policy verdict.")
         lines.append(f"- Policy verdict: `{decision}`")
@@ -300,11 +367,12 @@ def render(report, repository, run_id, pair):
             )
             lines.append(f"- `{identifier(check.get('name'))}`: `{check_status}`")
     label = ("completed", "required check failed", "execution failed")[outcome]
+    attempt = positive_id(report.get("source_run_attempt"))
     lines.extend(
         (
             "",
             f"Review outcome: **{label}**.",
-            f"[Candidate assessment](https://github.com/{repository}/actions/runs/{run_id})",
+            f"[Candidate assessment](https://github.com/{repository}/actions/runs/{run_id}/attempts/{attempt})",
             "",
         )
     )

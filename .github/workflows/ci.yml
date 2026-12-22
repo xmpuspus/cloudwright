@@ -124,6 +124,7 @@ jobs:
         run: |
           npm ci --prefix packages/web/frontend --no-audit --no-fund
           npm run build --prefix packages/web/frontend
+          git add --intent-to-add packages/web/cloudwright_web/static
           git diff --exit-code HEAD -- packages/web/cloudwright_web/static
           diff -qr packages/web/frontend/dist packages/web/cloudwright_web/static
       - name: Build and inspect the Cloudwright distributions

@@ -117,11 +117,17 @@ class ReleaseWheelsTest(unittest.TestCase):
             release_wheels.inspect_archive(name, VERSION, path, {"index.html": b"new"})
 
     def write_sdist(
-        self, name: str, extra: str | None = None, *, build_config: bytes | None = None, extra_is_link: bool = False
+        self,
+        name: str,
+        extra: str | None = None,
+        *,
+        build_config: bytes | None = None,
+        extra_is_link: bool = False,
+        description: str = "Description",
     ) -> Path:
         path = self.sdists[name]
         root = path.name.removesuffix(".tar.gz")
-        metadata = f"Name: {name}\nVersion: {VERSION}\n\nDescription\n".encode()
+        metadata = f"Name: {name}\nVersion: {VERSION}\n\n{description}\n".encode()
         files = dict.fromkeys(release_wheels.PACKAGES[name], b"contents")
         files["pyproject.toml"] = (
             b'[build-system]\nbuild-backend = "hatchling.build"\nrequires = ["hatchling"]\n'
@@ -156,6 +162,18 @@ class ReleaseWheelsTest(unittest.TestCase):
             with self.subTest(config=config), self.assertRaisesRegex(ValueError, "pyproject.toml"):
                 path = self.write_sdist(name, build_config=config)
                 release_wheels.inspect_sdist(name, VERSION, path, {"index.html": b"contents"})
+
+    def test_source_distribution_needs_the_exact_registry_owner_name(self) -> None:
+        name = "cloudwright-ai-mcp"
+        for description, valid in ((f"mcp-name: {release_wheels.MCP_NAME}", True), ("mcp-name: other/name", False)):
+            for ending in ("", ".", "-extra"):
+                with self.subTest(description=description, ending=ending):
+                    path = self.write_sdist(name, description=description + ending)
+                    if valid and not ending:
+                        release_wheels.inspect_sdist(name, VERSION, path, {})
+                        continue
+                    with self.assertRaisesRegex(ValueError, "package ownership marker"):
+                        release_wheels.inspect_sdist(name, VERSION, path, {})
 
     def test_web_source_distribution_excludes_generated_frontend_files(self) -> None:
         name = "cloudwright-ai-web"
@@ -207,6 +225,8 @@ class ReleaseWheelsTest(unittest.TestCase):
             lambda record: record["info"].update(name="cloudwright"),
             lambda record: record["urls"][0].update(packagetype="sdist"),
             lambda record: record["urls"].append({**record["urls"][0], "filename": "unreviewed.whl"}),
+            lambda record: record["urls"].clear(),
+            lambda record: record.update(urls=None),
         ):
             record = self.pypi_record("cloudwright-ai-cli")
             change(record)
@@ -280,13 +300,16 @@ class ReleaseWheelsTest(unittest.TestCase):
     def test_transient_readback_is_retried(self) -> None:
         url = "https://pypi.org/pypi/cloudwright-ai/1.11.0/json"
         error = HTTPError(url, 503, "temporarily unavailable", None, None)
-        attempts = [error, IncompleteRead(b"", 32), RemoteDisconnected(), io.BytesIO(b'{"record": true}')]
-        with (
-            patch.object(release_wheels.time, "sleep"),
-            patch.object(release_wheels, "urlopen", side_effect=attempts) as fetch,
-        ):
-            self.assertEqual(release_wheels.fetch_record(url, wait_for_version=True), {"record": True})
-        self.assertEqual(fetch.call_count, len(attempts))
+        failures = [error, IncompleteRead(b"", 32), RemoteDisconnected(), ConnectionResetError()]
+        for waiting in (True, False):
+            attempts = [*failures, io.BytesIO(b'{"record": true}')]
+            with (
+                self.subTest(waiting=waiting),
+                patch.object(release_wheels.time, "sleep"),
+                patch.object(release_wheels, "urlopen", side_effect=attempts) as fetch,
+            ):
+                self.assertEqual(release_wheels.fetch_record(url, wait_for_version=waiting), {"record": True})
+                self.assertEqual(fetch.call_count, len(attempts))
 
     def test_exhausted_pypi_readback_cannot_stage_an_upload(self) -> None:
         pending = self.candidate / "pending"

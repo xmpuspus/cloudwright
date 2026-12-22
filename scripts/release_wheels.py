@@ -38,6 +38,8 @@ PACKAGES = {
 }
 STATIC = "cloudwright_web/static/"
 MCP_NAME = "io.github.xmpuspus/cloudwright"
+# The MCP Registry refuses a name that another character follows directly.
+_OWNER_MARKER = re.compile(rf"(?<!\S)mcp-name: {re.escape(MCP_NAME)}(?!\S)")
 _READBACK_DELAYS = (0, 1, 2, 4, 8, 16, 32, 64)
 _PREFLIGHT_DELAYS = _READBACK_DELAYS[:6]
 
@@ -90,7 +92,7 @@ def inspect_archive(name: str, version: str, path: Path, frontend: dict[str, byt
             }
             if packaged != frontend:
                 raise ValueError(f"{path.name} static assets differ from the locked frontend build")
-        if name == "cloudwright-ai-mcp" and f"mcp-name: {MCP_NAME}" not in metadata.get_payload():
+        if name == "cloudwright-ai-mcp" and not _OWNER_MARKER.search(metadata.get_payload()):
             raise ValueError(f"{path.name} is missing its package ownership marker")
 
 
@@ -131,7 +133,7 @@ def inspect_sdist(name: str, version: str, path: Path, frontend: dict[str, bytes
             packaged = {entry.removeprefix(prefix): read(entry) for entry in entries if entry.startswith(prefix)}
             if packaged != frontend:
                 raise ValueError(f"{path.name} static assets differ from the locked frontend build")
-        if name == "cloudwright-ai-mcp" and f"mcp-name: {MCP_NAME}" not in metadata.get_payload():
+        if name == "cloudwright-ai-mcp" and not _OWNER_MARKER.search(metadata.get_payload()):
             raise ValueError(f"{path.name} is missing its package ownership marker")
 
 
@@ -243,6 +245,8 @@ def reconcile_pypi(
                 raise ValueError(f"Missing public PyPI version at {api}")
             pending.extend(pair)
             continue
+        if not isinstance(record.get("urls"), list):
+            raise ValueError(f"PyPI returned no file list for {name} {version}")
         available = {item["filename"] for item in record["urls"]}
         if not available or available - filenames:
             raise ValueError(f"PyPI {name} {version} has files outside this release's tested artifacts")
@@ -364,5 +368,5 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except (HTTPException, KeyError, OSError, TarError, ValueError) as error:
+    except (HTTPException, KeyError, OSError, TarError, TypeError, ValueError) as error:
         sys.exit(f"Release verification failed: {error}")

@@ -43,15 +43,6 @@ def providers_in_spec(spec: "ArchSpec") -> set[str]:
     return {p for p in providers if p in {"aws", "gcp", "azure"}}
 
 
-def supports_all_components(spec: "ArchSpec", *, typescript: bool) -> bool:
-    supported = (
-        {"aws": aws_ts.SUPPORTED, "azure": azure_ts.SUPPORTED, "gcp": gcp_ts.SUPPORTED}
-        if typescript
-        else {"aws": aws_python.SUPPORTED, "azure": azure_python.SUPPORTED, "gcp": gcp_python.SUPPORTED}
-    )
-    return all(component.service in supported.get(component.provider.lower(), ()) for component in spec.components)
-
-
 def _render_ts_resource(c: "Component", spec: "ArchSpec") -> str:
     provider = (c.provider or "").lower()
     if provider == "aws":
@@ -81,8 +72,7 @@ def render_pulumi_ts(spec: "ArchSpec") -> str:
     parts.extend(common.header_ts(spec.name))
 
     if "aws" in providers:
-        subnets, ami = common.aws_preamble_lookups(spec)
-        parts.extend(aws_ts.render_aws_preamble(needs_default_subnets=subnets, needs_default_ami=ami))
+        parts.extend(aws_ts.render_aws_preamble())
     if "gcp" in providers:
         parts.extend(gcp_ts.render_gcp_preamble(spec))
     if "azure" in providers:
@@ -104,8 +94,7 @@ def render_pulumi_python(spec: "ArchSpec") -> str:
     parts.extend(common.header_py(spec.name))
 
     if "aws" in providers:
-        subnets, ami = common.aws_preamble_lookups(spec)
-        parts.extend(aws_python.render_aws_preamble(needs_default_subnets=subnets, needs_default_ami=ami))
+        parts.extend(aws_python.render_aws_preamble())
     if "gcp" in providers:
         parts.extend(gcp_python.render_gcp_preamble(spec))
     if "azure" in providers:

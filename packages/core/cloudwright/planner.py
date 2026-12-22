@@ -387,13 +387,30 @@ def plan_pulumi(
         )
 
 
-def plan(spec: ArchSpec, target: str = "terraform", *, run_plan: bool = True, timeout: int = 180) -> PlanResult:
+def plan(
+    spec: ArchSpec,
+    target: str = "terraform",
+    *,
+    run_plan: bool = True,
+    timeout: int = 180,
+    allow_terraform_modules: bool = True,
+) -> PlanResult:
     """Dispatch to the right planner for the given target."""
     target = target.lower().strip()
     if target in ("terraform", "tf"):
+        if not allow_terraform_modules:
+            from cloudwright.exporter.terraform import has_module_blocks
+
+            if has_module_blocks(spec):
+                raise ValueError("Terraform module declarations require planning from a trusted local file.")
         return plan_terraform(spec, run_plan=run_plan, timeout=timeout)
     if target in ("pulumi-python", "pulumi-py", "pulumi"):
         return plan_pulumi(spec, language="python", timeout=timeout)
     if target in ("pulumi-ts", "pulumi-typescript"):
         return plan_pulumi(spec, language="typescript", timeout=timeout)
     raise ValueError(f"Unknown plan target {target!r}. Use terraform, pulumi-python, or pulumi-ts.")
+
+
+def plan_untrusted(spec: ArchSpec, target: str, *, run_plan: bool, timeout: int) -> PlanResult:
+    """Plan a request without loading Terraform module declarations from it."""
+    return plan(spec, target, run_plan=run_plan, timeout=timeout, allow_terraform_modules=False)

@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import builtins
 import io
+import json
 import keyword
 import random
 import re
@@ -19,7 +20,16 @@ import tokenize
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from cloudwright.exporter.pulumi import aws_python, azure_python, gcp_python, render_pulumi_python, render_pulumi_ts
+import yaml
+from cloudwright.exporter.pulumi import (
+    aws_python,
+    azure_python,
+    gcp_python,
+    project_files_python,
+    project_files_ts,
+    render_pulumi_python,
+    render_pulumi_ts,
+)
 from cloudwright.exporter.terraform import aws, azure, databricks, gcp, render
 from cloudwright.exporter.terraform.common import provider_block
 from cloudwright.registry import ServiceRegistry
@@ -79,6 +89,7 @@ HOSTILE_IDS = sorted(
         """
         a-b a_b a--b a__b web web_bucket webBucket web_cluster webCluster web_service webService web_nic webNic
         web_server webServer web_db webDb web_plan webPlan _cw_pulumi _cw_web azure-native undefined match
+        __dirname __filename __importStar __importDefault __createBinding __setModuleDefault __name__ __file__
         """.split()
     )
 )
@@ -90,7 +101,9 @@ HOSTILE_TEXT = (
     "coding: utf-7 +AAo-raise SystemExit",
     '\\"}); process.exit(1); //\r\n${process.env}',
     "x\rimport os\t$${a} $$$${b} %%{c}",
+    "x\u202e\u2066y",
 )
+NOT_NUMBERS = (*HOSTILE_TEXT, ["x"], {"x": 1}, float("inf"), float("nan"))
 
 
 class UserDict(dict):
@@ -106,6 +119,17 @@ class UserDict(dict):
         return self.text() if isinstance(default, str) else default
 
 
+class BadNumberDict(dict):
+    """Answers every lookup that expects a number or a flag with ``value``."""
+
+    def __init__(self, value):
+        super().__init__({"_": None})
+        self.value = value
+
+    def get(self, key, default=None):
+        return default if isinstance(default, str) else self.value
+
+
 def _build(parts, text=None):
     """An ArchSpec for ``parts``, a list of (provider, service, id). ``text`` supplies all user text."""
     user = text or (lambda: "x")
@@ -115,15 +139,16 @@ def _build(parts, text=None):
     ]
     spec = ArchSpec(name=user(), provider=parts[0][0], region=user(), components=components)
     if text:
-        for component in spec.components:
-            component.config = UserDict(text)
+        for number, component in enumerate(spec.components):
+            # Fargate adds a block, so half of the components keep that launch type.
+            component.config = UserDict(text, {"launch_type": "FARGATE"} if number % 2 else None)
         module = {
             "approved": True,
             "component_ids": [parts[0][2]],
             "terraform": {"source": text(), "version": text()},
         }
         spec.metadata = UserDict(
-            text, {"gcp_project": text(), "gcp_region": text(), "modules": {"instances": {"compute": module}}}
+            text, {"gcp_project": text(), "gcp_region": text(), "modules": {"instances": {text(): module}}}
         )
     return spec
 
@@ -160,7 +185,7 @@ CASES = _cases()
 RENDERERS = {"terraform": render, "pulumi-ts": render_pulumi_ts, "pulumi-python": render_pulumi_python}
 
 _STRING = r'"(?:\\.|[^"\\\n])*"'
-_CONTROL = re.compile("[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
+_CONTROL = re.compile("[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
 
 
 def _hostile(number):
@@ -193,6 +218,47 @@ def test_user_text_never_changes_program_structure(target):
                 assert not re.search(r"[$%]\{", re.sub(r"\$\$\{|%%\{", "", literal)), literal
             for header in re.findall(r"^resource .*", hostile, flags=re.MULTILINE):
                 assert re.fullmatch(r'resource "\w+" "[\w-]+" \{', header), header
+            for header in re.findall(r"^module .*", hostile, flags=re.MULTILINE):
+                assert re.fullmatch(r'module "[a-z_]\w*" \{', header), header
+
+
+@pytest.mark.parametrize("target", RENDERERS)
+def test_a_value_that_is_not_a_number_is_refused_or_never_reaches_the_program(target):
+    def shape(source):
+        return re.sub(r"\b(?:true|false)\b", "flag", str(_blank(source, target)), flags=re.IGNORECASE)
+
+    for provider in PROVIDERS:
+        for service in SERVICES[provider]:
+            spec = _build([(provider, service, "store")])
+            expected = shape(RENDERERS[target](spec))
+            for value in NOT_NUMBERS:
+                spec.components[0].config = BadNumberDict(value)
+                try:
+                    source = RENDERERS[target](spec)
+                except (OverflowError, TypeError, ValueError):
+                    continue
+                assert shape(source) == expected, (provider, service, value)
+
+
+def test_terraform_declares_every_variable_and_lookup_that_it_uses():
+    for number, parts in enumerate(CASES):
+        source = render(_build(parts))
+        variables = re.findall(r'^variable "(\w+)"', source, flags=re.MULTILINE)
+        lookups = [f"{kind}.{name}" for kind, name in re.findall(r'^data "(\w+)" "(\w+)"', source, flags=re.MULTILINE)]
+        # A resource can have the name "var" or "data", so a preceding dot is not a reference.
+        assert set(re.findall(r"(?<![\w.])var\.(\w+)", source)) <= set(variables), number
+        assert set(re.findall(r"(?<![\w.])data\.(\w+\.\w+)", source)) <= set(lookups), number
+
+
+@pytest.mark.parametrize("name", [*HOSTILE_TEXT, "123", "true", "null", "- item", "a: b # c", "---"])
+def test_user_text_never_changes_the_pulumi_project_files(name):
+    spec = ArchSpec(name=name, provider="aws", region="us-east-1")
+    package = json.loads(project_files_ts(spec)["package.json"])
+    assert set(package) == {"name", "main", "devDependencies", "dependencies"}
+    assert re.fullmatch(r"[a-z0-9.-]+", package["name"])
+    for files, runtime in ((project_files_ts(spec), "nodejs"), (project_files_python(spec), "python")):
+        manifest = yaml.safe_load(files["Pulumi.yaml"])
+        assert manifest == {"name": package["name"], "runtime": runtime, "description": name}
 
 
 def _bindings(source, typescript):
@@ -221,6 +287,8 @@ def test_pulumi_binds_each_name_once_and_no_resource_takes_a_reserved_name(targe
         resources = source.split(f"\n{marker}\n")[1]
         resources = re.sub(r"^export const .*", "", resources, flags=re.MULTILINE)
         assert not reserved & set(_bindings(resources, typescript)), number
+        # Node, tsc and Python bind names of this form.
+        assert not [name for name in _bindings(resources, typescript) if name.startswith("__")], number
         if not typescript:
             loaded = {
                 node.id

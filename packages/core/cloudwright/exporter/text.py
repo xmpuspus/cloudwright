@@ -6,8 +6,11 @@ import json
 import re
 import unicodedata
 
+# These change the order that an editor shows, so a reviewer can misread the line.
+_BIDI = "\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069"
 # json.dumps leaves these raw. They are controls, line separators or lone surrogates.
-_RAW_IN_JSON = re.compile("[\x7f-\x9f\u2028\u2029\ud800-\udfff]")
+_RAW_IN_JSON = re.compile(f"[\x7f-\x9f\u2028\u2029\ud800-\udfff{_BIDI}]")
+_RAW_IN_HCL = re.compile(f"[\x00-\x1f\x7f-\x9f\u2028\u2029{_BIDI}]")
 _HCL_ESCAPES = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 
@@ -20,11 +23,10 @@ def quoted(value: object) -> str:
 def _hcl_char(char: str) -> str:
     if char in _HCL_ESCAPES:
         return _HCL_ESCAPES[char]
-    category = unicodedata.category(char)
     # HCL has no escape for a lone surrogate.
-    if category == "Cs":
+    if unicodedata.category(char) == "Cs":
         return "\ufffd"
-    return f"\\u{ord(char):04x}" if category in ("Cc", "Zl", "Zp") else char
+    return f"\\u{ord(char):04x}" if _RAW_IN_HCL.match(char) else char
 
 
 def hcl_quoted(value: object) -> str:

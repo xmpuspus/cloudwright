@@ -23,8 +23,6 @@ import re
 from functools import cache
 from typing import TYPE_CHECKING
 
-import yaml
-
 from cloudwright.exporter.text import comment_text, quoted
 
 if TYPE_CHECKING:
@@ -44,7 +42,7 @@ _JS_RESERVED = frozenset(
     exports require module Object
     """.split()
 )
-_PYTHON_RESERVED = frozenset(keyword.kwlist) | {"__debug__", "__builtins__"}
+_PYTHON_RESERVED = frozenset(keyword.kwlist)
 
 # The services that bind names besides the plain one, with the word each name adds.
 _DERIVED_PARTS = {
@@ -80,7 +78,7 @@ def _reserved_names(typescript: bool) -> frozenset[str]:
     source = "\n".join(
         [
             *header(""),
-            *aws.render_aws_preamble(needs_default_subnets=True, needs_default_ami=True),
+            *aws.render_aws_preamble(),
             *gcp.render_gcp_preamble(spec),
             *azure.render_azure_preamble(),
         ]
@@ -97,6 +95,8 @@ def _var_name(component: Component, spec: ArchSpec, *, typescript: bool) -> str:
 
     Components claim names in spec order. A component keeps its id as its name
     unless that name, or a name derived from it, is reserved or already claimed.
+    Node, tsc and Python bind names that start with two underscores, so those
+    are reserved as a group.
     """
     taken = set(_reserved_names(typescript))
     for other in spec.components:
@@ -104,7 +104,7 @@ def _var_name(component: Component, spec: ArchSpec, *, typescript: bool) -> str:
         parts = _DERIVED_PARTS.get((other.provider.lower(), other.service), ())
         while True:
             claimed = {name, *(name + part.capitalize() if typescript else f"{name}_{part}" for part in parts)}
-            if not claimed & taken:
+            if not claimed & taken and not name.startswith("__"):
                 break
             name = f"_cw_{name}"
         if other is component:
@@ -116,18 +116,6 @@ def _var_name(component: Component, spec: ArchSpec, *, typescript: bool) -> str:
 def _dns_name(component_id: str) -> str:
     """DNS-safe label (lowercase, dash-separated) for resource ``name`` props."""
     return component_id.replace("_", "-").lower()
-
-
-def aws_preamble_lookups(spec: ArchSpec) -> tuple[bool, bool]:
-    """Report whether the AWS resources use the default subnets and AMI."""
-    components = [component for component in spec.components if component.provider.lower() == "aws"]
-    needs_default_subnets = any(
-        component.service in ("alb", "nlb", "eks")
-        or (component.service == "ecs" and component.config.get("launch_type", "FARGATE") == "FARGATE")
-        for component in components
-    )
-    needs_default_ami = any(component.service == "ec2" for component in components)
-    return needs_default_subnets, needs_default_ami
 
 
 def header_ts(spec_name: str) -> list[str]:
@@ -158,15 +146,17 @@ def header_py(spec_name: str) -> list[str]:
 
 
 def _project_name(spec_name: str) -> str:
-    return re.sub(r"[^a-z0-9.-]+", "-", _dns_name(spec_name)).strip("-.") or "cloudwright-stack"
+    # Pulumi stores this name in each stack, so a name that it already accepts must stay the same.
+    name = _dns_name(spec_name)
+    if re.fullmatch(r"[a-z0-9.-]+", name):
+        return name
+    return re.sub(r"[^a-z0-9.-]+", "-", name).strip("-.") or "cloudwright-stack"
 
 
 def _pulumi_yaml(spec_name: str, runtime: str) -> str:
-    return yaml.safe_dump(
-        {"name": _project_name(spec_name), "runtime": runtime, "description": spec_name or "cloudwright-stack"},
-        sort_keys=False,
-        allow_unicode=True,
-    )
+    # A JSON string is also a YAML string, and it keeps names such as "123" or "true" as text.
+    name, description = quoted(_project_name(spec_name)), quoted(spec_name or "cloudwright-stack")
+    return f"name: {name}\nruntime: {runtime}\ndescription: {description}\n"
 
 
 def pulumi_yaml_ts(spec_name: str) -> str:

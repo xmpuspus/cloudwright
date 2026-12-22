@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from unittest import mock
 
 import pytest
-from cloudwright.planner import PlanResult, plan, plan_pulumi, plan_terraform
+from cloudwright.exporter.terraform import render
+from cloudwright.planner import PlanResult, plan, plan_pulumi, plan_terraform, plan_untrusted
 from cloudwright.spec import ArchSpec, Component
 
 
@@ -33,6 +35,71 @@ def _spec() -> ArchSpec:
             ),
         ],
     )
+
+
+def _module_instance(**changes) -> dict:
+    return {
+        "approved": True,
+        "terraform": {"source": "./local-module"},
+        "component_ids": ["db"],
+        "expected_component_count": 1,
+        **changes,
+    }
+
+
+def _spec_with_modules(modules) -> ArchSpec:
+    spec = _spec()
+    spec.metadata["modules"] = modules
+    return spec
+
+
+@pytest.mark.parametrize(
+    "modules",
+    [
+        *(
+            {"instances": {"fixture": _module_instance(**changes)}}
+            for changes in ({"approved": False}, {"partial": True}, {"component_ids": ["removed"]}, {"terraform": {}})
+        ),
+        {"instances": None},
+        [],
+        None,
+    ],
+)
+def test_module_metadata_that_adds_no_block_does_not_stop_an_untrusted_plan(modules):
+    spec = _spec_with_modules(modules)
+    assert not re.search("^module ", render(spec), flags=re.MULTILINE)
+    with mock.patch("cloudwright.planner.plan_terraform") as run:
+        plan_untrusted(spec, "terraform", run_plan=False, timeout=30)
+    run.assert_called_once_with(spec, run_plan=False, timeout=30)
+
+
+@pytest.mark.parametrize("target", ["terraform", "tf", " TF "])
+@pytest.mark.parametrize("label", ["fixture", 2])
+def test_a_module_block_stops_an_untrusted_plan_and_not_a_local_plan(label, target):
+    spec = _spec_with_modules({"instances": {label: _module_instance()}})
+    assert re.search("^module ", render(spec), flags=re.MULTILINE)
+    with mock.patch("cloudwright.planner.plan_terraform") as run:
+        with pytest.raises(ValueError, match="trusted local file"):
+            plan_untrusted(spec, target, run_plan=False, timeout=30)
+        run.assert_not_called()
+        plan(spec, target)
+        run.assert_called_once_with(spec, run_plan=True, timeout=180)
+
+
+def test_terraform_modules_accept_mixed_labels_and_ignore_entries_that_are_not_ids():
+    output = render(
+        _spec_with_modules(
+            {
+                "instances": {
+                    "storage": _module_instance(component_ids=[{"id": "removed"}, "store"]),
+                    2: _module_instance(),
+                }
+            }
+        )
+    )
+    assert output.index('module "module_2"') < output.index('module "storage"')
+    assert 'resource "aws_db_instance"' not in output
+    assert 'resource "aws_s3_bucket"' not in output
 
 
 class TestDispatch:

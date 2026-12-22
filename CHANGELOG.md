@@ -7,17 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
+## [1.10.1] - 2026-12-22
+
+### Security
 
 - **Text from a spec stays text in a generated program.** Terraform, Pulumi TypeScript and Pulumi Python exports
-  escape names, labels, regions, services and config values in one place. Upgrade before you export or preview a spec
-  from a source that you do not trust.
+  escape names, labels, regions, services and config values in one place. Earlier versions could write that text into
+  the program as code. Upgrade before you export or preview a spec from a source that you do not trust.
+- **The web API and the MCP server refuse a plan with a Terraform module block.** A module source in a request can
+  point to code from any location. To plan a spec with modules, run `cloudwright plan` on a local file that you trust.
+  Upgrade the core, web and MCP packages together.
+
+### Fixed
+
 - **Pulumi exports give each component a free variable name.** Ids such as `pulumi`, `class`, `aws` or the pair `a-b`
   and `a_b` no longer break the program. A component with a reserved id gets a `_cw_` prefix on its variable. The
   resource names that Pulumi stores in the stack do not change.
 - **Component and boundary ids reject a trailing line break.**
-- **Terraform exports ask only for inputs that they use.** The database password, the Lambda role and the EKS role
-  appear only with a matching resource. AWS lookups for subnets, images and zones follow the same rule.
 
 ### Changed
 

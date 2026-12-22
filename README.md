@@ -156,6 +156,9 @@ hcl = export_spec(spec, "terraform", output_dir="./infra")
 - **PH telco is the first proof.** The product remains industry-neutral. A manufacturing ERP fixture
   runs through the same planner with no domain pack.
 
+v1.10.1 is a security release for exports and previews. Upgrade before you open a spec from a source that
+you do not trust. The [changelog](CHANGELOG.md) lists what changed.
+
 Earlier releases added control-ID mapping and `plan` (v1.5.0), the self-correcting architect and OSCAL
 (v1.6.0), `cloudwright integrate` (v1.7.0), the responsive dark-theme canvas (v1.8.0), and measured
 canvas interaction fixes (v1.9.0). Full history in [CHANGELOG.md](CHANGELOG.md).

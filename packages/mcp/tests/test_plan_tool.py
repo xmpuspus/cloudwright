@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from unittest import mock
 
+import pytest
 from cloudwright.spec import ArchSpec, Component
 
 
@@ -25,6 +26,31 @@ def _spec_dict() -> dict:
 
 
 class TestPlanInfrastructure:
+    @pytest.mark.parametrize("run_plan", [True, False])
+    def test_module_declarations_stop_before_terraform_starts(self, register_tools, run_plan):
+        import cloudwright_mcp.tools.plan as mod
+
+        spec = _spec_dict()
+        module = {
+            "approved": True,
+            "component_ids": ["db"],
+            "expected_component_count": 1,
+            "terraform": {"source": "./local-module"},
+        }
+        spec["metadata"] = {"modules": {"instances": {"fixture": module}}}
+        with mock.patch("cloudwright.planner._terraform_binary") as executable:
+            result = register_tools(mod)["plan_infrastructure"](spec_json=spec, run_plan=run_plan)
+
+        executable.assert_not_called()
+        assert result == {"error": "Terraform module declarations require planning from a trusted local file."}
+
+    def test_an_incompatible_core_returns_an_error(self, monkeypatch, register_tools):
+        import cloudwright_mcp.tools.plan as mod
+
+        monkeypatch.delattr("cloudwright.planner.plan_untrusted")
+        result = register_tools(mod)["plan_infrastructure"](spec_json=_spec_dict())
+        assert result == {"error": "Upgrade Cloudwright core to use infrastructure preview."}
+
     def test_missing_binary_returns_structured_not_available(self, register_tools):
         import cloudwright_mcp.tools.plan as mod
 

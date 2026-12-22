@@ -351,9 +351,9 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
     return "\n".join(lines)
 
 
-def render_aws_preamble(*, needs_default_subnets: bool, needs_default_ami: bool) -> list[str]:
+def render_aws_preamble() -> list[str]:
     """Top-level AWS imports + lookups shared across the file."""
-    lines = [
+    return [
         'import * as aws from "@pulumi/aws";',
         "",
         "const config = new pulumi.Config();",
@@ -365,19 +365,12 @@ def render_aws_preamble(*, needs_default_subnets: bool, needs_default_ami: bool)
         'const taskDefinitionArn = config.get("taskDefinitionArn") ?? "";',
         'const lambdaDeploymentPackage = new pulumi.asset.FileArchive("./lambda.zip");',
         "",
+        "const defaultVpc = aws.ec2.getVpcOutput({ default: true });",
+        "const defaultSubnets = aws.ec2.getSubnetsOutput({",
+        '  filters: [{ name: "vpc-id", values: [defaultVpc.id] }],',
+        "});",
+        "const amazonLinuxAmi = aws.ssm.getParameterOutput({",
+        '  name: "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",',
+        "});",
+        "",
     ]
-    if needs_default_subnets:
-        lines += [
-            "const defaultVpc = aws.ec2.getVpcOutput({ default: true });",
-            "const defaultSubnets = aws.ec2.getSubnetsOutput({",
-            '  filters: [{ name: "vpc-id", values: [defaultVpc.id] }],',
-            "});",
-        ]
-    if needs_default_ami:
-        lines += [
-            "const amazonLinuxAmi = aws.ssm.getParameterOutput({",
-            '  name: "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",',
-            "});",
-        ]
-    lines.append("")
-    return lines

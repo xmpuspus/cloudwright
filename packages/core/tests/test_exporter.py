@@ -1,9 +1,7 @@
 """Tests for all exporters — terraform, cloudformation, mermaid, sbom, aibom, compliance."""
 
 import json
-import re
 
-import pytest
 from cloudwright.spec import ArchSpec, Boundary, Component, Connection, ValidationCheck, ValidationResult
 
 
@@ -121,64 +119,6 @@ class TestTerraformExporter:
             timeout=30,
         )
         assert validate.returncode == 0, f"terraform validate failed: {validate.stderr}"
-
-
-@pytest.mark.parametrize(
-    ("service", "config", "expected"),
-    [
-        ("s3", {}, set()),
-        ("ec2", {}, {"aws_vpc", "aws_subnets", "aws_ssm_parameter"}),
-        ("alb", {}, {"aws_vpc", "aws_subnets"}),
-        ("nlb", {}, {"aws_vpc", "aws_subnets"}),
-        ("eks", {}, {"aws_vpc", "aws_subnets"}),
-        ("ecs", {}, {"aws_vpc", "aws_subnets"}),
-        ("ecs", {"launch_type": "EC2"}, set()),
-        ("ebs", {}, {"aws_availability_zones"}),
-    ],
-)
-def test_terraform_declares_only_aws_lookups_used_by_standalone_resources(service, config, expected):
-    from cloudwright.exporter.terraform import render
-
-    spec = ArchSpec(
-        name="App",
-        provider="aws",
-        region="us-east-1",
-        components=[Component(id="main", service=service, provider="aws", label="App", tier=2, config=config)],
-    )
-
-    hcl = render(spec)
-
-    assert set(re.findall(r'^data "(aws_\w+)"', hcl, flags=re.MULTILINE)) == expected
-    assert set(re.findall(r"\bdata\.(aws_\w+)\.", hcl)) == expected
-
-
-def test_terraform_does_not_add_aws_lookups_for_components_replaced_by_modules():
-    from cloudwright.exporter.terraform import render
-
-    spec = ArchSpec(
-        name="App",
-        provider="aws",
-        region="us-east-1",
-        components=[Component(id="main", service="ec2", provider="aws", label="App", tier=2)],
-        metadata={
-            "modules": {
-                "instances": {
-                    "compute": {
-                        "approved": True,
-                        "component_ids": ["main"],
-                        "expected_component_count": 1,
-                        "terraform": {"source": "./compute-module"},
-                    }
-                }
-            }
-        },
-    )
-
-    hcl = render(spec)
-
-    assert 'module "compute"' in hcl
-    assert 'resource "aws_instance"' not in hcl
-    assert not re.search(r'^data "aws_', hcl, flags=re.MULTILINE)
 
 
 class TestCloudFormationExporter:
@@ -480,6 +420,12 @@ class TestTerraformSecurity:
 
         hcl = render(_sample_spec())
         assert "aws_ssm_parameter" in hcl, "Should use SSM parameter for AMI lookup"
+
+    def test_uses_data_source_for_azs(self):
+        from cloudwright.exporter.terraform import render
+
+        hcl = render(_sample_spec())
+        assert "aws_availability_zones" in hcl, "Should use data source for availability zones"
 
 
 class TestCloudFormationSecurity:

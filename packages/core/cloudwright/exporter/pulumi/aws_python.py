@@ -327,8 +327,8 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
     return "\n".join(lines)
 
 
-def render_aws_preamble(*, needs_default_subnets: bool, needs_default_ami: bool) -> list[str]:
-    lines = [
+def render_aws_preamble() -> list[str]:
+    return [
         "import pulumi_aws as aws",
         "",
         "config = pulumi.Config()",
@@ -340,19 +340,12 @@ def render_aws_preamble(*, needs_default_subnets: bool, needs_default_ami: bool)
         'task_definition_arn = config.get("taskDefinitionArn") or ""',
         'lambda_deployment_package = pulumi.FileArchive("./lambda.zip")',
         "",
+        "default_vpc = aws.ec2.get_vpc_output(default=True)",
+        "default_subnets = aws.ec2.get_subnets_output(",
+        '    filters=[aws.ec2.GetSubnetsFilterArgs(name="vpc-id", values=[default_vpc.id])],',
+        ")",
+        "amazon_linux_ami = aws.ssm.get_parameter_output(",
+        '    name="/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",',
+        ")",
+        "",
     ]
-    if needs_default_subnets:
-        lines += [
-            "default_vpc = aws.ec2.get_vpc_output(default=True)",
-            "default_subnets = aws.ec2.get_subnets_output(",
-            '    filters=[aws.ec2.GetSubnetsFilterArgs(name="vpc-id", values=[default_vpc.id])],',
-            ")",
-        ]
-    if needs_default_ami:
-        lines += [
-            "amazon_linux_ami = aws.ssm.get_parameter_output(",
-            '    name="/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",',
-            ")",
-        ]
-    lines.append("")
-    return lines

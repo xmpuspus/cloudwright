@@ -10,6 +10,8 @@ import re
 _UNSAFE = re.compile(
     "[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]"
 )
+# A diagram label drops these marks. They have no width, so a space in their place would show.
+_DIRECTION_MARKS = re.compile("[\u061c\u200e\u200f]")
 _HCL_ESCAPES = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 # The one-word names in d2ast/keywords.go of D2 0.7.1 and of its main branch on 2026-12-22.
@@ -44,7 +46,7 @@ def hcl_quoted(value: object) -> str:
 
 def d2_quoted(value: object) -> str:
     """A double-quoted D2 string with no live substitution. A line feed stays a line break in the label."""
-    lines = ("" if value is None else str(value)).split("\n")
+    lines = _DIRECTION_MARKS.sub("", "" if value is None else str(value)).split("\n")
     return '"' + "\\n".join(re.sub(r'[\\"$]', r"\\\g<0>", comment_text(line)) for line in lines) + '"'
 
 

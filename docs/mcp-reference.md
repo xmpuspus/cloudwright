@@ -162,7 +162,7 @@ Read-only deployability check. Never applies changes.
 
 | Tool | Description |
 |---|---|
-| `plan_infrastructure` | Export an ArchSpec and run `terraform`/`tofu` `init -backend=false` + `validate` (default), or a full `plan`/`preview` with `run_plan=true`. Returns a structured result. Degrades to `{available: false}` when the IaC toolchain is absent; there is no apply path. |
+| `plan_infrastructure` | Export an ArchSpec and run `terraform`/`tofu` `init -backend=false` + `validate` (default), or a full `plan`/`preview` with `run_plan=true`. Pulumi targets run only with `run_plan=true`. A spec with a Terraform module block returns an error. Returns a structured result. Degrades to `{available: false}` when the IaC toolchain is absent; there is no apply path. |
 
 ---
 

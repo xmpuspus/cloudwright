@@ -332,6 +332,11 @@ def test_d2_ids_are_never_keywords_and_stay_apart():
     assert not {"_", *words} & {name.lower() for name in ids}
 
 
+@pytest.mark.parametrize("mark", ["\u061c", "\u200e", "\u200f"])
+def test_a_direction_mark_adds_no_space_to_a_d2_label(mark):
+    assert d2_quoted(f"\u05e9\u05dc{mark}\u05d5\u05dd (API){mark} v2") == '"\u05e9\u05dc\u05d5\u05dd (API) v2"'
+
+
 def test_d2_labels_keep_joiners_and_line_breaks():
     assert d2_quoted("Developer \U0001f469\u200d\U0001f4bb\nمی\u200cخواهم") == (
         '"Developer \U0001f469\u200d\U0001f4bb\\nمی\u200cخواهم"'

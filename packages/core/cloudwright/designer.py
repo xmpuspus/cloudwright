@@ -513,9 +513,10 @@ class Architect:
 
         updated = carry_workload_defaults(spec, updated)
         if isinstance(spec.metadata.get("design_pricing"), dict):
-            clouds = {component.provider.lower() for component in updated.components} - {options.provider}
-            if clouds.intersection(_named_providers(instruction)):
-                # The user asked for this other cloud, so the provider of the first request does not apply now.
+            before, after = ({part.provider.lower() for part in design.components} for design in (spec, updated))
+            named = {cloud for cloud, names in _OWN_SERVICES.items() if names.search(instruction.lower())}
+            if (after - before).intersection(named.union(_named_providers(instruction))):
+                # The user asked for this new cloud, so the provider of the first request does not apply now.
                 options = replace(options, provider=None)
             return assess_design(updated, options)
         if spec.cost_estimate and not updated.cost_estimate:
@@ -614,8 +615,10 @@ _AWS_REGION = re.compile(r"[a-z]{2}(?:-[a-z]+)+-[0-9]")
 # Services that only one cloud has. A request with one of them does not get the template of another cloud.
 _OWN_SERVICES = {
     "aws": re.compile(r"\b(?:eks|ecs|ec2|fargate|dynamodb|cloudfront|redshift|eventbridge)\b"),
-    "gcp": re.compile(r"\b(?:gke|google kubernetes engine|cloud run|cloud sql|bigquery|firestore|pub/?sub)\b"),
-    "azure": re.compile(r"\b(?:aks|cosmos ?db|app service|azure sql)\b"),
+    "gcp": re.compile(
+        r"\b(?:gke|google kubernetes engine|cloud run|cloud sql|cloud functions|bigquery|firestore|gcs)\b"
+    ),
+    "azure": re.compile(r"\b(?:aks|cosmos ?db)\b"),
 }
 
 

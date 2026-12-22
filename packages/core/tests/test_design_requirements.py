@@ -562,10 +562,11 @@ def test_a_repair_cannot_add_a_count_to_a_component_without_one(one_finding):
     )
     candidate = original.model_copy(deep=True)
     candidate.components[1].config["instance_count"] = 9
-    candidate.components[2].config["num_workers"] = 9
+    candidate.components[2].config.update(num_workers=9, min_workers=9, max_workers=9)
     result = _repair(original, candidate)
     assert result.name == "After"
-    assert "instance_count" not in result.components[1].config and "num_workers" not in result.components[2].config
+    assert "instance_count" not in result.components[1].config
+    assert not {"num_workers", "min_workers", "max_workers"} & result.components[2].config.keys()
 
 
 def test_a_repair_cannot_hide_a_budget_overrun_with_an_unknown_size(one_finding):
@@ -617,6 +618,7 @@ def test_a_request_without_a_provider_name_does_not_require_aws(request_text, tw
     ("instruction", "moves", "provider", "status"),
     [
         ("Move it all to Google Cloud", True, None, "unknown"),
+        ("Move the files to GCS", True, None, "unknown"),
         ("Rename the store", True, "aws", "violated"),
         ("Add a login with Azure AD", False, "aws", "met"),
         ("Keep it on AWS, not GCP", False, "aws", "met"),
@@ -650,6 +652,25 @@ def test_a_region_of_another_cloud_leaves_out_the_aws_template():
     assert Architect(llm=llm, two_stage=False, repair=False).design(request).metadata["template_name"]
     spec = Architect(llm=llm, two_stage=False, repair=False).design(request, Constraints(regions=["europe-west1"]))
     assert spec.name == "Shop"
+
+
+def test_an_edit_of_a_second_cloud_that_was_there_keeps_the_provider_requirement():
+    parts = [
+        Component(id="store", service="s3", provider="aws", label="Store"),
+        Component(id="copy", service="cloud_storage", provider="gcp", label="Copy"),
+    ]
+    original = ArchSpec(name="Files", provider="aws", region="us-east-1", components=parts)
+    original = assess_design(original, DesignOptions(provider="aws"))
+    llm = ModelDouble(generated=original.to_json(), repaired=original.to_json())
+    updated = Architect(llm=llm, two_stage=False, repair=False).modify(original, "Rename the GCP bucket")
+    assert _requirements(updated)["region"]["status"] == "violated"
+
+
+@pytest.mark.parametrize("words", ["web app service with RDS and ALB", "web app with RDS, ALB and Redis pub/sub"])
+def test_common_words_do_not_leave_out_the_aws_template(words):
+    llm = ModelDouble()
+    spec = Architect(llm=llm).design(f"three-tier 3-tier {words}")
+    assert llm.calls == [] and spec.metadata["template_name"] == "3-Tier Web Application (AWS)"
 
 
 @pytest.mark.parametrize("service", ["on GKE", "on AKS"])

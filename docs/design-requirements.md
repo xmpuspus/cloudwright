@@ -13,7 +13,7 @@ This prompt matches the bundled AWS design and can run without model credentials
 
 Explicit comparison, migration, and infrastructure import descriptions use their corresponding model prompts. The `--provider` option accepts `aws`, `gcp`, `azure`, and `databricks` and takes precedence over the description. A new design that mentions one provider uses that provider. When the request names multiple providers, supply `--provider` to constrain the result.
 
-If the description does not mention a provider, a bundled template that matches comes first. Cloudwright skips a template if a service or the region in the request belongs to another cloud. In other cases, the model chooses the cloud from the services and the region. If they do not show a cloud, it uses AWS. The region result then does not check the provider.
+If the description does not mention a provider, a bundled template that matches comes first. Cloudwright skips a template if the region in the request, or a well-known service such as GKE or AKS, belongs to another cloud. In other cases, the model chooses the cloud from the services and the region. If they do not show a cloud, it uses AWS. The region result then does not check the provider.
 
 A bundled template has its own instance counts and sizes. If your request names another number, change it with `cloudwright modify` or in the file.
 
@@ -45,4 +45,4 @@ Cloudwright keeps the design from before in these cases:
 
 A check that already fails counts once. A repair can add another part that fails the same check, without a message.
 
-The `design` command, the web design routes and the MCP design tool give these results. A later `modify` checks them again. If your edit moves the design to another cloud, the first provider does not apply any more. A design that the chat model writes does not have the results, and the web canvas does not show them.
+The `design` command, the web design routes and the MCP design tool give these results. A later `modify` checks them again. If your edit asks for a part on another cloud, the first provider does not apply any more. A design that the chat model writes does not have the results, and the web canvas does not show them.

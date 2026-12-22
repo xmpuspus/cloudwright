@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useCallback, useEffect } from "react";
+import React, { useMemo, useState, useCallback, useEffect, useRef } from "react";
 import {
   ReactFlow,
   Background,
@@ -20,6 +20,7 @@ import NodeSidePanel from "./NodeSidePanel";
 import CatalogDrawer from "./CatalogDrawer";
 import ConfirmDialog from "./ConfirmDialog";
 import { parseApiError } from "../lib/apiError";
+import { fetchWithApiKey } from "../lib/sessionApiKey";
 import { useToast } from "../lib/toast";
 
 interface Component {
@@ -615,6 +616,14 @@ function ArchitectureDiagram({
     { kind: "component"; id: string; label: string } | { kind: "edges"; ids: string[] } | null
   >(null);
   const { notify } = useToast();
+  // A module arrives after a wait, so it joins the canvas as it is then. Null once the canvas is gone.
+  const latestSpec = useRef<ArchSpec | null>(spec);
+  useEffect(() => {
+    latestSpec.current = spec;
+    return () => {
+      latestSpec.current = null;
+    };
+  }, [spec]);
 
   const applySpec = useCallback((nextSpec: ArchSpec) => {
     setStandardsResult(null);
@@ -623,7 +632,7 @@ function ArchitectureDiagram({
 
   const handleExport = useCallback(async (format: "svg" | "png") => {
     try {
-      const res = await fetch(`${API_BASE}/export`, {
+      const res = await fetchWithApiKey(`${API_BASE}/export`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ spec, format }),
@@ -818,15 +827,17 @@ function ArchitectureDiagram({
 
   const handleAddModule = useCallback(async (moduleId: string) => {
     try {
-      const response = await fetch(`${API_BASE}/modules/${encodeURIComponent(moduleId)}`);
+      const response = await fetchWithApiKey(`${API_BASE}/modules/${encodeURIComponent(moduleId)}`);
       if (!response.ok) {
         notify(await parseApiError(response));
         return;
       }
       const data = (await response.json()) as { module: ModuleDetail };
       const module = data.module;
-      const usedComponents = new Set(spec.components.map((component) => component.id));
-      const metadata = cloneMetadata(spec.metadata);
+      const current = latestSpec.current;
+      if (!current) return;
+      const usedComponents = new Set(current.components.map((component) => component.id));
+      const metadata = cloneMetadata(current.metadata);
       const modules = metadata.modules ?? {};
       const instances = { ...(modules.instances ?? {}) };
       const usedInstances = new Set(Object.keys(instances));
@@ -874,20 +885,20 @@ function ArchitectureDiagram({
       metadata.modules = { ...modules, instances };
 
       applySpec({
-        ...spec,
-        components: [...spec.components, ...addedComponents],
-        connections: [...spec.connections, ...addedConnections],
+        ...current,
+        components: [...current.components, ...addedComponents],
+        connections: [...current.connections, ...addedConnections],
         metadata,
       });
       setSelectedNode(addedComponents[0]?.id ?? null);
     } catch {
       notify("That module could not be added. Check that the server is still running.");
     }
-  }, [applySpec, notify, spec]);
+  }, [applySpec, notify]);
 
   const handleCheckStandards = useCallback(async () => {
     try {
-      const response = await fetch(`${API_BASE}/canvas/validate`, {
+      const response = await fetchWithApiKey(`${API_BASE}/canvas/validate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ spec }),

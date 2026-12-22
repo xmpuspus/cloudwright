@@ -735,6 +735,14 @@ select {
 .composer__input:focus {
   outline: none;
 }
+.composer__key {
+  margin-bottom: var(--space-3);
+}
+
+.composer__key .callout {
+  margin-bottom: var(--space-2);
+}
+
 .composer__hint {
   margin-top: 6px;
   font-size: var(--text-xs);

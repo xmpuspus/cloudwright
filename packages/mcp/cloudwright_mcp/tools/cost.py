@@ -46,10 +46,11 @@ def register(mcp: FastMCP) -> None:
         Behavior: Pure computation — no LLM, no network, no API costs. Works
         offline. Does not deploy or touch cloud resources.
         """
-        from cloudwright.cost import CostEngine
+        from cloudwright.cost import CostEngine, check_pricing_quantities
         from cloudwright.spec import ArchSpec
 
         spec = ArchSpec.model_validate(spec_json)
+        check_pricing_quantities(spec)
         estimate = CostEngine().estimate(spec, pricing_tier=pricing_tier)
         return estimate.model_dump(exclude_none=True)
 
@@ -93,9 +94,13 @@ def register(mcp: FastMCP) -> None:
         Behavior: Pure computation — no LLM, no network, no API costs. Uses the
         same offline catalog as `estimate_cost`. Does not deploy.
         """
-        from cloudwright.cost import CostEngine
+        from cloudwright.cost import CostEngine, check_pricing_quantities
         from cloudwright.spec import ArchSpec
 
         spec = ArchSpec.model_validate(spec_json)
-        comparisons = CostEngine().compare_providers(spec, providers, require_known=require_known)
+        check_pricing_quantities(spec)
+        engine = CostEngine()
+        # An alternative does not read every value of the design, so price the design first.
+        engine.estimate(spec)
+        comparisons = engine.compare_providers(spec, providers, require_known=require_known)
         return [c.model_dump(exclude_none=True) | {"monthly_total": c.monthly_total} for c in comparisons]

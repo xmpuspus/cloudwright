@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from cloudwright.catalog.store import REGION_MAP
+from cloudwright.catalog.store import REGION_MAP, is_gcp_region
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -24,7 +24,8 @@ _GCP_RESOURCE_LOCATIONS = {
 
 def gcp_provider_region(spec: ArchSpec) -> object:
     """Return the value Terraform passes to the Google provider."""
-    return spec.metadata.get("gcp_region", spec.region)
+    # A design keeps the AWS default region until someone sets one, and Google refuses that name.
+    return spec.metadata.get("gcp_region", spec.region if is_gcp_region(spec.region) else "us-central1")
 
 
 def gcp_resource_location(component: Component, spec: ArchSpec) -> object:

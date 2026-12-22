@@ -155,6 +155,13 @@ REGION_MAP = {
     },
 }
 
+_GCP_REGION = re.compile(r"[a-z]+-[a-z]+[0-9]+")
+
+
+def is_gcp_region(value: object) -> bool:
+    """Check for the form of a GCP region name, which AWS and Azure names do not have."""
+    return isinstance(value, str) and _GCP_REGION.fullmatch(value) is not None
+
 
 _GCP_REGION = re.compile(r"[a-z]+-[a-z]+[0-9]+")
 

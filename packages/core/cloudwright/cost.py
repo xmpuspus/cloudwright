@@ -9,7 +9,9 @@ from typing import Any, Literal
 
 from cloudwright.catalog import _PRICING_MULTIPLIERS, REGION_MAP, Catalog
 from cloudwright.catalog.formula import PRICING_FORMULAS, default_managed_price, has_managed_fallback
+from cloudwright.catalog.store import is_gcp_region
 from cloudwright.deployment_regions import azure_resource_group_region, gcp_deployment_region, gcp_provider_region
+from cloudwright.errors import SpecValueError
 from cloudwright.providers import VM_SERVICES, get_equivalent, supports_service, valid_vm_count, vm_count
 from cloudwright.providers.aws import ec2_instance_type
 from cloudwright.providers.azure import virtual_machine_size
@@ -169,6 +171,10 @@ def _region_multiplier(region: str) -> float:
         if r.startswith(prefix):
             return mult
     return 1.00  # unknown region — assume baseline
+
+
+def _has_no_region_prices(provider: str, region: str) -> bool:
+    return provider == "gcp" and is_gcp_region(region) and region not in REGION_MAP["gcp"]
 
 
 # ---------------------------------------------------------------------------
@@ -365,6 +371,18 @@ _PRICING_QUANTITIES = {
 }
 
 
+_PRICING_NAMES = (
+    "compute_type",
+    "instance_class",
+    "instance_type",
+    "machine_type",
+    "node_type",
+    "size",
+    "tier",
+    "vm_size",
+)
+
+
 def has_invalid_pricing_quantities(spec: ArchSpec) -> bool:
     """Detect invalid quantities before they can appear as a negative or nonfinite charge."""
     return any(
@@ -373,6 +391,19 @@ def has_invalid_pricing_quantities(spec: ArchSpec) -> bool:
         for component in spec.components
         for key, value in component.config.items()
         if key in _PRICING_QUANTITIES
+    )
+
+
+def check_pricing_quantities(spec: ArchSpec) -> None:
+    if has_invalid_pricing_quantities(spec):
+        raise SpecValueError("Pricing quantities must be finite and non-negative.")
+
+
+def _has_unreadable_name(component: Component) -> bool:
+    """A list, a mapping or a huge integer is no name that the catalog can look up."""
+    return any(
+        isinstance(value, (dict, list)) or (isinstance(value, int) and not -(2**63) <= value < 2**63)
+        for value in (component.config.get(key) for key in _PRICING_NAMES)
     )
 
 
@@ -571,8 +602,8 @@ class CostEngine:
         """
         if workload_profile:
             spec = _authored_workload(spec)
-        if require_known and has_invalid_pricing_quantities(spec):
-            raise ValueError("Pricing quantities must be finite and non-negative.")
+        if require_known:
+            check_pricing_quantities(spec)
         breakdown: list[ComponentCost] = []
         unpriced_components: list[str] = []
         spec_provider = spec.provider.lower()
@@ -590,7 +621,8 @@ class CostEngine:
             if (require_known or comp.service in VM_SERVICES.values() or comp.service in _RELATIONAL_DATABASES)
             and not supports_service(comp.provider or spec_provider, comp.service, self.registry)
         }
-        unmapped = _unmapped | unsupported_services
+        unmapped = _unmapped | unsupported_services | {c.id for c in spec.components if _has_unreadable_name(c)}
+        regions_without_prices: set[str] = set()
 
         for comp in spec.components:
             if comp.id in unmapped:
@@ -614,6 +646,8 @@ class CostEngine:
             if monthly is None:
                 unpriced_components.append(comp.id)
                 continue
+            if monthly and is_estimated and _has_no_region_prices(provider, component_region):
+                regions_without_prices.add(component_region)
             hourly = round(monthly / 730, 4) if monthly > 0 else None
             notes = self._cost_notes(effective)
             breakdown.append(
@@ -654,6 +688,9 @@ class CostEngine:
             pricing_confidence_detail += ", VM services are unsupported for their assigned provider"
         if unsupported_services - unsupported_vms:
             pricing_confidence_detail += ", services are unsupported for their assigned provider"
+        if regions_without_prices:
+            names = ", ".join(sorted(regions_without_prices))
+            pricing_confidence_detail += f", no catalog prices for {names}"
         if omitted:
             pricing_confidence_detail += f", {len(omitted)} connections with unknown transfer excluded"
         if defaulted:
@@ -940,6 +977,9 @@ class CostEngine:
                 is_estimated = True
             elif region_matched:
                 confidence = "high"
+            elif _has_no_region_prices(provider, region):
+                base *= region_mult
+                is_estimated = True
             elif region_mult != 1.0:
                 confidence = "medium"
                 base *= region_mult
@@ -1096,4 +1136,4 @@ class CostEngine:
         if config.get("engine"):
             parts.append(config["engine"])
 
-        return ", ".join(parts) if parts else ""
+        return ", ".join(str(part) for part in parts if part is not None)

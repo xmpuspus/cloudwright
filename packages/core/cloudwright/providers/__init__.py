@@ -2,6 +2,7 @@
 
 from typing import TYPE_CHECKING
 
+from cloudwright.errors import SpecValueError
 from cloudwright.prompts import PROVIDER_SERVICES
 from cloudwright.providers.aws import AWS_SERVICES
 from cloudwright.providers.azure import AZURE_SERVICES
@@ -90,7 +91,7 @@ def vm_count(config: dict) -> int:
     """Read the number of VM instances, including an explicit zero."""
     count = config.get("count", 1)
     if not valid_vm_count(count):
-        raise ValueError("VM count must be a non-negative integer.")
+        raise SpecValueError("VM count must be a non-negative integer.")
     return int(count)
 
 

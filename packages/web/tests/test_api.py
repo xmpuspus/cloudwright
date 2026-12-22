@@ -140,6 +140,100 @@ class TestCostAPI:
             assert response.status_code == 422
             assert "supported estimate range" in response.json()["detail"]
 
+    @pytest.mark.parametrize(
+        ("service", "config", "reason"),
+        [
+            ("gke", {"node_count": 1.5}, "GKE node count must be a non-negative integer."),
+            ("cloud_sql", {"storage_gb": 5}, "Cloud SQL storage must be zero or a whole number of at least 10 GB."),
+            ("cloud_sql", {"availability_type": "GLOBAL"}, "Cloud SQL availability_type must be ZONAL or REGIONAL."),
+        ],
+    )
+    def test_cost_says_which_value_the_exporters_refuse(self, client, sample_spec, service, config, reason):
+        sample_spec.update(provider="gcp", region="us-central1", connections=[])
+        sample_spec["components"] = [
+            {"id": "part", "provider": "gcp", "service": service, "label": "Part", "config": config}
+        ]
+        response = client.post("/api/cost", json={"spec": sample_spec})
+        assert response.status_code == 422
+        assert response.json()["detail"] == reason
+
+    def test_cost_comparison_says_which_value_pricing_refuses(self, client, sample_spec):
+        # Only the Google alternative reads this value.
+        sample_spec["components"][1]["config"] = {"engine": "postgres", "availability_type": "GLOBAL"}
+        response = client.post("/api/cost", json={"spec": sample_spec, "compare_providers": ["gcp"]})
+        assert response.status_code == 422
+        assert response.json()["detail"] == "Cloud SQL availability_type must be ZONAL or REGIONAL."
+
+    @pytest.mark.parametrize(
+        ("service", "config"),
+        [
+            ("cloud_sql", {"tier": ["a"]}),
+            ("compute_engine", {"machine_type": {"a": 1}}),
+            ("memorystore", {"node_type": 10**30}),
+        ],
+    )
+    def test_cost_leaves_a_part_without_a_readable_name_unpriced(self, client, sample_spec, service, config):
+        sample_spec.update(provider="gcp", region="us-central1", connections=[])
+        sample_spec["components"] = [
+            {"id": "part", "provider": "gcp", "service": service, "label": "Part", "config": config}
+        ]
+        response = client.post("/api/cost", json={"spec": sample_spec, "compare_providers": ["aws"]})
+        assert response.status_code == 200
+        assert response.json()["estimate"]["unpriced_components"] == ["part"]
+
+    @pytest.mark.parametrize("engine", [True, 5, ["postgres"], None])
+    def test_cost_prices_a_component_whose_engine_is_not_text(self, client, sample_spec, engine):
+        sample_spec["components"][1]["config"]["engine"] = engine
+        assert client.post("/api/cost", json={"spec": sample_spec}).status_code == 200
+
+    def test_cost_keeps_the_text_of_an_unexpected_error(self, client, sample_spec, monkeypatch):
+        from cloudwright.cost import CostEngine
+
+        def fail(*args, **kwargs):
+            raise ValueError("internal detail")
+
+        monkeypatch.setattr(CostEngine, "estimate", fail)
+        sample_spec["name"] = "Unexpected pricing error"
+        response = client.post("/api/cost", json={"spec": sample_spec})
+        assert response.status_code == 500
+        assert response.json()["detail"] == "Internal server error"
+
+    @pytest.mark.parametrize("route", ["/api/export", "/api/download"])
+    @pytest.mark.parametrize(
+        ("service", "config", "reason"),
+        [
+            ("gke", {"node_count": 1.5}, "GKE node count must be a non-negative integer."),
+            ("cloud_sql", {"storage_gb": 5}, "Cloud SQL storage must be zero or a whole number of at least 10 GB."),
+            ("cloud_sql", {"availability_type": "GLOBAL"}, "Cloud SQL availability_type must be ZONAL or REGIONAL."),
+            ("compute_engine", {"count": 1.5}, "VM count must be a non-negative integer."),
+            (
+                "compute_engine",
+                {"count": 10**60},
+                "The Compute Engine VM count leaves no room for unique replica names.",
+            ),
+        ],
+    )
+    def test_export_says_which_value_it_refuses(self, client, sample_spec, route, service, config, reason):
+        sample_spec.update(provider="gcp", region="us-central1", connections=[])
+        sample_spec["components"] = [
+            {"id": "part", "provider": "gcp", "service": service, "label": "Part", "config": config}
+        ]
+        response = client.post(route, json={"spec": sample_spec, "format": "terraform"})
+        assert response.status_code == 422
+        assert response.json()["detail"] == reason
+
+    @pytest.mark.parametrize("route", ["/api/export", "/api/download"])
+    def test_export_keeps_the_text_of_an_unexpected_error(self, client, sample_spec, monkeypatch, route):
+        import cloudwright_web.routers.export as routes
+
+        def fail(*args, **kwargs):
+            raise ValueError("internal detail")
+
+        monkeypatch.setattr(routes, "export_spec", fail)
+        response = client.post(route, json={"spec": sample_spec, "format": "terraform"})
+        assert response.status_code == 500
+        assert response.json()["detail"] == "Internal server error"
+
     def test_cost_cache_uses_the_pricing_location_from_metadata(self, client, sample_spec):
         sample_spec.update(provider="gcp", region="us-central1", components=[], connections=[])
         sample_spec["metadata"] = {"gcp_region": "europe-west1"}

@@ -4,6 +4,7 @@ import re
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
+from cloudwright.errors import SpecValueError
 from cloudwright.providers import vm_count
 
 if TYPE_CHECKING:
@@ -60,7 +61,7 @@ class ReplicaNames:
         while True:
             space = limit - len(suffix)
             if space < 1:
-                raise ValueError("The Compute Engine VM count leaves no room for unique replica names.")
+                raise SpecValueError("The Compute Engine VM count leaves no room for unique replica names.")
             candidate = f"{name[:space].rstrip('-')}{suffix}"
             if candidate not in reserved:
                 return candidate

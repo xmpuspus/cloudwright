@@ -329,3 +329,78 @@ def test_cloud_sql_export_carries_explicit_availability(availability, engine, re
     else:
         assert "backup_configuration" not in terraform and "backup_configuration" not in python
         assert "backupConfiguration" not in typescript
+
+
+def _cloud_sql_spec_with_an_aws_region():
+    return _cloud_sql_spec({}).model_copy(update={"region": "us-east-1"})
+
+
+def test_terraform_does_not_give_google_an_aws_region():
+    terraform = render(_cloud_sql_spec_with_an_aws_region()).replace(" ", "")
+    assert 'region="us-central1"' in terraform
+    assert "us-east-1" not in terraform
+
+
+def test_pulumi_python_does_not_give_google_an_aws_region():
+    python = render_pulumi_python(_cloud_sql_spec_with_an_aws_region())
+    assert 'gcp_region = "us-central1"' in python
+    assert 'region="us-central1",' in python
+    assert "us-east-1" not in python
+
+
+def test_pulumi_typescript_does_not_give_google_an_aws_region():
+    typescript = render_pulumi_ts(_cloud_sql_spec_with_an_aws_region())
+    assert 'const gcpRegion = "us-central1";' in typescript
+    assert 'region: "us-central1",' in typescript
+    assert "us-east-1" not in typescript
+
+
+def test_quote_uses_the_exported_region_for_a_design_with_an_aws_region(regional_catalog):
+    quote = CostEngine(catalog=regional_catalog).estimate(_cloud_sql_spec_with_an_aws_region(), require_known=True)
+    assert quote.region == "us-central1"
+
+
+@pytest.mark.parametrize("region", ["europe-west2", "us-east1", "northamerica-northeast1"])
+def test_exports_keep_a_gcp_region_that_has_no_catalog_prices(region):
+    spec = _cloud_sql_spec({}).model_copy(update={"region": region})
+    assert f'region="{region}"' in render(spec).replace(" ", "")
+    assert f'gcp_region = "{region}"' in render_pulumi_python(spec)
+    assert f'const gcpRegion = "{region}";' in render_pulumi_ts(spec)
+
+
+@pytest.mark.parametrize("region", ["europe-west2", "us-east1", "northamerica-northeast1"])
+@pytest.mark.parametrize(
+    ("service", "config"),
+    [
+        ("cloud_sql", {}),
+        ("cloud_storage", {"location": "REGION"}),
+        ("compute_engine", {"zone": "REGION-a", "machine_type": "e2-medium"}),
+    ],
+)
+def test_quote_for_a_region_without_catalog_prices_is_not_exact(region, service, config):
+    config = {key: value.replace("REGION", region) for key, value in config.items()}
+    part = Component(id="part", label="Part", service=service, provider="gcp", config=config)
+    spec = ArchSpec(name="Unlisted region", provider="gcp", region=region, components=[part])
+
+    quote = CostEngine().estimate(spec, require_known=True)
+
+    assert quote.region == region
+    assert (quote.breakdown[0].confidence, quote.breakdown[0].estimated) == ("low", True)
+    assert quote.pricing_confidence == "low"
+    assert f"no catalog prices for {region}" in quote.pricing_confidence_detail
+
+
+def test_quote_with_a_regional_catalog_price_stays_exact(regional_catalog):
+    part = Component(id="vm", label="VM", service="compute_engine", provider="gcp", config={"zone": "europe-west2-a"})
+    spec = ArchSpec(name="Regional row", provider="gcp", region="europe-west2", components=[part])
+
+    quote = CostEngine(catalog=regional_catalog).estimate(spec, require_known=True)
+
+    assert quote.breakdown[0].confidence == "high"
+    assert "no catalog prices" not in quote.pricing_confidence_detail
+
+
+@pytest.mark.parametrize("region", ["us-east-1", "eastus", "", "us-central1-a"])
+def test_a_name_without_the_gcp_region_form_is_not_a_gcp_region(region):
+    spec = _cloud_sql_spec({}).model_copy(update={"region": region})
+    assert 'gcp_region = "us-central1"' in render_pulumi_python(spec)

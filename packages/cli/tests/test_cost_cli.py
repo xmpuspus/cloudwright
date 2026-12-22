@@ -88,3 +88,23 @@ def test_compare_prices_the_baseline_with_the_saved_workload(tmp_path):
 
     assert providers["aws"]["monthly_total"] == baseline.monthly_total
     assert providers["gcp"]["monthly_total"] > 0
+
+
+@pytest.mark.parametrize(
+    ("service", "config", "reason"),
+    [
+        ("gke", {"node_count": 1.5}, "GKE node count must be a non-negative integer."),
+        ("cloud_sql", {"storage_gb": 5}, "Cloud SQL storage must be zero or a whole number of at least 10 GB."),
+        ("cloud_sql", {"availability_type": "GLOBAL"}, "Cloud SQL availability_type must be ZONAL or REGIONAL."),
+    ],
+)
+@pytest.mark.parametrize("command", [["cost"], ["compare", "--providers", "aws"]])
+def test_cost_says_which_value_the_exporters_refuse(tmp_path, command, service, config, reason):
+    part = Component(id="part", service=service, provider="gcp", label="Part", config=config)
+    path = tmp_path / "spec.yaml"
+    path.write_text(_spec(provider="gcp", region="us-central1", components=[part], connections=[]).to_yaml())
+
+    result = CliRunner().invoke(app, ["--json", command[0], str(path), *command[1:]])
+
+    assert result.exit_code == 1
+    assert json.loads(result.output)["error"]["message"] == reason

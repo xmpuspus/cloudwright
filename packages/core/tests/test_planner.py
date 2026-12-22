@@ -1206,6 +1206,41 @@ def test_pulumi_dependency_failure_prevents_preview():
     assert result.preview.status == "blocked" and result.preview.reason == "initialization_failed"
 
 
+@pytest.mark.parametrize("failing", ["venv", "stack"])
+def test_a_failed_venv_or_stack_init_stops_before_the_preview(failing):
+    def runner(cmd, cwd, timeout, env):
+        return subprocess.CompletedProcess(cmd, int(failing in cmd[1:3]), "", "")
+
+    with (
+        mock.patch("cloudwright.planner.shutil.which", side_effect=lambda tool: tool),
+        mock.patch("cloudwright.planner._run", side_effect=runner) as run,
+    ):
+        result = plan(_spec(), "pulumi-python")
+
+    assert failing in run.call_args.args[0][1:3]
+    assert result.initialization.status == "failed"
+    assert (result.preview.status, result.preview.reason) == ("blocked", "initialization_failed")
+    assert not result.ok and not result.plan_ran
+
+
+def test_a_warning_header_in_a_label_gives_a_failed_command_the_general_reason():
+    spec = _spec()
+    spec.components[1].label = "web Warning: old"
+
+    def runner(cmd, cwd, timeout, env):
+        failed = cmd[1] == "plan"
+        output = "Error: Provider error\n\nNo valid credentials were found.\n" if failed else ""
+        return subprocess.CompletedProcess(cmd, int(failed), "", output)
+
+    with (
+        mock.patch("cloudwright.planner.shutil.which", side_effect=lambda tool: tool),
+        mock.patch("cloudwright.planner._run", side_effect=runner),
+    ):
+        result = plan(spec, "terraform")
+
+    assert (result.preview.status, result.preview.reason) == ("failed", "tool_failure")
+
+
 @pytest.mark.parametrize("detail", ["Registry returned HTTP 401", "401 Unauthorized"])
 @pytest.mark.parametrize(("target", "command"), [("terraform", ("tofu", "init")), ("pulumi-ts", ("npm", "install"))])
 def test_dependency_authentication_blocks_initialization_without_cloud_credential_guidance(target, command, detail):

@@ -17,6 +17,7 @@ from cloudwright.cost import (
     has_invalid_pricing_quantities,
     saved_workload_profile,
 )
+from cloudwright.errors import SpecValueError
 from cloudwright.providers import PROVIDERS
 from cloudwright.spec import CostEstimate
 from fastapi import APIRouter, HTTPException, Request
@@ -166,6 +167,8 @@ async def cost(req: CostRequest, request: Request):
         raise
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail="Invalid ArchSpec for pricing.") from exc
+    except SpecValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as e:
         log.exception("Cost endpoint failed")
         raise HTTPException(status_code=500, detail="Internal server error") from e

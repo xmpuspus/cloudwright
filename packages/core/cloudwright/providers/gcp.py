@@ -1,5 +1,7 @@
 """GCP service definitions."""
 
+from cloudwright.errors import SpecValueError
+
 GCP_SERVICES = {
     "compute_engine": {
         "name": "Google Compute Engine",
@@ -163,7 +165,7 @@ def gke_node_count(config: dict) -> int:
         or value < 0
         or (isinstance(value, float) and not value.is_integer())
     ):
-        raise ValueError("GKE node count must be a non-negative integer.")
+        raise SpecValueError("GKE node count must be a non-negative integer.")
     return int(value)
 
 
@@ -187,7 +189,7 @@ def cloud_sql_storage_gb(config: dict) -> int:
         or (value != 0 and value < 10)
         or (isinstance(value, float) and not value.is_integer())
     ):
-        raise ValueError("Cloud SQL storage must be zero or a whole number of at least 10 GB.")
+        raise SpecValueError("Cloud SQL storage must be zero or a whole number of at least 10 GB.")
     return int(value)
 
 
@@ -198,7 +200,7 @@ def cloud_sql_availability(config: dict) -> str | None:
         return "REGIONAL" if config.get("multi_az") is True else None
     normalized = str(availability).strip().upper()
     if normalized not in {"ZONAL", "REGIONAL"}:
-        raise ValueError("Cloud SQL availability_type must be ZONAL or REGIONAL.")
+        raise SpecValueError("Cloud SQL availability_type must be ZONAL or REGIONAL.")
     return normalized
 
 

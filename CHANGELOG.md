@@ -28,6 +28,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The server log replaces a model key, the server key and a proxy password with `[removed]`.** Earlier versions could
   write them to the log when a model request failed. Two examples are a key with a newline at its end, and a proxy
   password with an unescaped `#`. If you share or store server logs, look for these values and replace each one there.
+### Upgrade warning for exports over existing resources
+
+Read the plan before you apply a new export over old resources.
+A cloud resource cannot move to another region. Terraform and Pulumi replace it.
+A replaced database or bucket can lose its data.
+
+- **An Azure export can move its resource group.** Before, it always used East US. An Azure design in `westus2`,
+  `westeurope` or `southeastasia` now exports that region. All other Azure regions still give East US.
+- A Google Cloud design with an AWS or Azure region name, such as `us-east-1`, now exports `us-central1`.
+  A design with a Google Cloud region keeps it.
+- A Pulumi export now sets the region of each Cloud SQL instance. Before, the stack configuration set it.
+  If the two differ, Pulumi replaces the instance.
+- A Terraform export now puts a Cloud Storage bucket in its `location`. Before, it always used `US`.
+- A GKE export now reads `node_count` and `num_nodes`. A new node count can replace the cluster.
+- VM exports now read the size from older key names, and Cloud SQL exports read `instance_class` as the tier.
+  Both can change the size of an existing resource.
+- A Cloud SQL instance with `multi_az` now exports as regional, with backups.
+
+### Counts, regions and prices
+
+- **A VM `count` sets the number of instances.** This applies to EC2, Compute Engine and Azure virtual machines.
+  Before, an export created one. A count of zero creates none, so it removes an existing instance.
+- **A preview stops if the design has more than 200 VM instances.**
+- **A Cloud SQL disk has 20 GB by default.** Terraform and Pulumi ignore later size changes.
+- **Pricing and exports say which value they refuse.** A VM count and a GKE node count must be whole numbers.
+  A Cloud SQL disk cannot be 1 to 9 GB. `availability_type` must be `ZONAL` or `REGIONAL`. The CLI and the
+  MCP tools show the reason. The web API returns 422 with it. The MCP cost tools now refuse a negative or
+  non-numeric quantity, as the CLI and the web API do.
+- A list or a mapping as a size or database class no longer stops an estimate. The estimate lists that
+  component as unpriced.
+- **`cloudwright cost` calculates the price again by default.** Use `--saved` to see the price in the file.
+- **A total with an unknown price says so.** The `cost` and `compare` commands show `Unknown` or a subtotal.
+  The web API keeps a numeric `estimate.monthly_total`. It lists the parts without a price in `unpriced_components`.
+- **A price for a Google Cloud region without catalog prices has low confidence.** The estimate shows the region.
 
 ### Added
 

@@ -7,6 +7,7 @@ import logging
 import re
 
 from cloudwright import ArchSpec
+from cloudwright.errors import SpecValueError
 from cloudwright.exporter import FORMATS, export_spec
 from cloudwright.exporter.renderer import D2Error
 from fastapi import APIRouter, HTTPException, Request
@@ -48,6 +49,8 @@ def export(req: ExportRequest, request: Request):
         raise
     except D2Error as e:
         return _render_failed(e)
+    except SpecValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as e:
         log.exception("Export endpoint failed")
         raise HTTPException(status_code=500, detail="Internal server error") from e
@@ -87,6 +90,8 @@ async def download(request: Request):
         raise
     except D2Error as e:
         return _render_failed(e)
+    except SpecValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as e:
         log.exception("Download endpoint failed")
         raise HTTPException(status_code=500, detail="Internal server error") from e

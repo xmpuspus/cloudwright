@@ -259,6 +259,7 @@ def _diagram_spec(text):
         connections=[
             Connection(source="user", target="api", label=text(), protocol=text(), port=443),
             Connection(source="api", target="db", protocol=text()),
+            Connection(source="db", target="user"),
         ],
         boundaries=[Boundary(id="net", kind="vpc", label=text(), component_ids=["api"])],
         cost_estimate=CostEstimate(
@@ -271,9 +272,8 @@ def _diff_diagram(spec):
     old = spec.model_copy(deep=True)
     old.components[1].service = f"{spec.name} before"
     old.components[1].config["size"] = f"{spec.name} before"
-    # The removed connection points to the first component.
-    old.components[2].id = old.connections[1].source = "cache"
-    old.connections[1].target = spec.components[0].id
+    # The removed connections start or end at a component that stays.
+    old.components[2].id = old.connections[1].target = old.connections[2].source = "cache"
     old.cost_estimate.monthly_total = 5
     return render_diff_d2(old, spec, Differ().diff(old, spec))
 
@@ -327,7 +327,7 @@ def test_d2_ids_are_never_keywords_and_stay_apart():
         layout left link multiple near opacity scenarios shadow shape steps stroke style tooltip top underline vars width
     """.split()
     ids = [d2_id(case + "_" * count) for word in words for case in (word, word.upper()) for count in range(3)]
-    ids += [d2_id(name) for name in ("_", "__", "web", "web_")]
+    ids += [d2_id(name) for name in ("", "_", "__", "web", "web_")]
     assert len(set(ids)) == len(ids)
     assert not {"_", *words} & {name.lower() for name in ids}
 

@@ -45,3 +45,14 @@ def create_server(tools: set[str] | None = None) -> FastMCP:
             module.register(mcp)
 
     return mcp
+
+
+def main() -> None:
+    """Start the server as the `cloudwright-ai-mcp` command, with the options of `cloudwright mcp`."""
+    import typer
+    from cloudwright.logging import configure_logging
+    from cloudwright_cli.commands.mcp_cmd import mcp_serve
+
+    # `cloudwright` does this for each of its commands. It hides keys in the log.
+    configure_logging()
+    typer.run(mcp_serve)

@@ -20,6 +20,8 @@ pip install cloudwright-ai-mcp
 cloudwright mcp
 ```
 
+To start the server without an install first, run `uvx cloudwright-ai-mcp`. It takes the same options.
+
 Or add to your MCP client configuration:
 
 ```json

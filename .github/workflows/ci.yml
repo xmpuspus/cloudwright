@@ -119,7 +119,7 @@ jobs:
         with:
           node-version: "22"
       - name: Test the release verifier
-        run: python -m unittest discover -s scripts -p 'test_release_wheels.py'
+        run: python -m unittest discover -s scripts -p 'test_release_*.py'
       - name: Build locked frontend assets
         run: |
           npm ci --prefix packages/web/frontend --no-audit --no-fund
@@ -144,9 +144,18 @@ jobs:
             python -m build --no-isolation --wheel --outdir "$candidate/wheels" "$source"
           done
           python scripts/release_wheels.py inspect --require-sdists --version "$version" --revision "$revision" \
-            --frontend packages/web/frontend/dist "$candidate" >> "$GITHUB_STEP_SUMMARY"
-          echo "artifact-name=cloudwright-ci-distributions-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          echo "manifest-sha256=$(sha256sum "$candidate/manifest.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+            --frontend packages/web/frontend/dist --server server.json "$candidate" >> "$GITHUB_STEP_SUMMARY"
+          digest="$(sha256sum "$candidate/manifest.json" | cut -d' ' -f1)"
+          {
+            echo "version=$version"
+            echo "artifact-name=cloudwright-ci-distributions-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            echo "manifest-sha256=$digest"
+          } >> "$GITHUB_OUTPUT"
+      - name: Install the built wheels and check that they work
+        timeout-minutes: 15
+        env:
+          VERSION: ${{ steps.distributions.outputs.version }}
+        run: python scripts/smoke_release_wheels.py "$RUNNER_TEMP/ci-distributions/wheels" "$VERSION"
       - name: Save the verified distributions for the tag publisher
         if: github.ref_type == 'tag'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

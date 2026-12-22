@@ -26,6 +26,9 @@ dependencies = [
     "mcp>=1.12,<2",
 ]
 
+[project.scripts]
+cloudwright-ai-mcp = "cloudwright_mcp.server:main"
+
 [project.urls]
 Homepage = "https://github.com/xmpuspus/cloudwright"
 Repository = "https://github.com/xmpuspus/cloudwright"

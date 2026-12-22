@@ -45,3 +45,11 @@ def create_server(tools: set[str] | None = None) -> FastMCP:
             module.register(mcp)
 
     return mcp
+
+
+def main() -> None:
+    """Start the server as the `cloudwright-ai-mcp` command, with the options of `cloudwright mcp`."""
+    import typer
+    from cloudwright_cli.commands.mcp_cmd import mcp_serve
+
+    typer.run(mcp_serve)

@@ -27,7 +27,8 @@ from release_wheels import PACKAGES, STATIC
 REPOSITORY = Path(__file__).resolve().parents[1]
 # The release metadata test holds the tool count that the docs state.
 DOCUMENTED_TOOLS = REPOSITORY / "packages/core/tests/test_release_metadata.py"
-WEB_SERVER = ("-m", "uvicorn", "cloudwright_web.app:app", "--host", "127.0.0.1", "--port")
+CORE, CLI, WEB, MCP = PACKAGES
+PROTOCOL = "2025-06-18"
 _VERSIONS = """
 import importlib, json, sys
 from importlib.metadata import version
@@ -87,15 +88,15 @@ def expected_tool_count(source: Path = DOCUMENTED_TOOLS) -> int:
     return int(found[1])
 
 
-def check_versions(python: Path, cli: Path, environment: Path, version: str, *, cwd: Path, env: dict) -> None:
-    found = json.loads(run([python, "-c", _VERSIONS, *PACKAGES], cwd=cwd, env=env))
-    for name in PACKAGES:
+def check_versions(environment: Path, names: list[str], version: str, *, cwd: Path, env: dict) -> None:
+    found = json.loads(run([environment / "bin/python", "-c", _VERSIONS, *names], cwd=cwd, env=env))
+    for name in names:
         installed, imported, source = found[name]
         if (installed, imported) != (version, version):
             raise ValueError(f"{name} is {installed} installed and {imported} imported, expected {version}")
         if not Path(source).resolve().is_relative_to(environment.resolve()):
             raise ValueError(f"{name} was imported from {source}, outside the new environment")
-    shown = run([cli, "--version"], cwd=cwd, env=env).strip()
+    shown = run([environment / "bin/cloudwright", "--version"], cwd=cwd, env=env).strip()
     if shown != f"cloudwright {version}":
         raise ValueError(f"cloudwright --version shows {shown!r}, expected 'cloudwright {version}'")
 
@@ -117,7 +118,7 @@ def check_design(cli: Path, *, cwd: Path, env: dict) -> None:
             raise ValueError("validation ran no checks")
     with step("export terraform"):
         run([cli, "export", "design.yaml", "--format", "terraform", "--output", "infra"], cwd=cwd, env=env)
-        if 'resource "aws_' not in (cwd / "infra/main.tf").read_text(encoding="utf-8"):
+        if not re.search(r'^resource "aws_', (cwd / "infra/main.tf").read_text(encoding="utf-8"), re.MULTILINE):
             raise ValueError("infra/main.tf has no AWS resource")
 
 
@@ -177,9 +178,9 @@ def check_web(
                 if time.monotonic() > deadline:
                     raise ValueError(f"the web server did not answer in {timeout} seconds") from error
                 time.sleep(0.2)
-        # Without a model key the route answers 503 and "degraded".
+        # The check runs without a model key, so the route must say that it is degraded.
         health = json.loads(body)
-        if status not in (200, 503) or health.get("status") not in ("ok", "degraded"):
+        if status != 503 or health.get("status") != "degraded":
             raise ValueError(f"/api/health answered {status} {body[:200]!r}")
         if health.get("version") != version:
             raise ValueError(f"/api/health reports version {health.get('version')}, expected {version}")
@@ -218,11 +219,15 @@ def check_mcp(command: list, tools: int, *, cwd: Path, env: dict, timeout: float
 
         def request(number: int, method: str, params: dict) -> dict:
             send({"id": number, "method": method, "params": params})
+            late = ValueError(f"no answer to {method} in {timeout} seconds")
             while True:
+                # Also a server that never stops sending messages must meet the deadline.
+                if time.monotonic() > deadline:
+                    raise late
                 try:
                     line = lines.get(timeout=max(0, deadline - time.monotonic()))
                 except queue.Empty:
-                    raise ValueError(f"no answer to {method} in {timeout} seconds") from None
+                    raise late from None
                 if not line:
                     raise ValueError(f"the MCP server closed its output before it answered {method}")
                 message = json.loads(line)
@@ -232,46 +237,69 @@ def check_mcp(command: list, tools: int, *, cwd: Path, env: dict, timeout: float
                     return message["result"]
 
         client = {"name": "release-smoke", "version": "1"}
-        started = request(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": client})
+        started = request(1, "initialize", {"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": client})
         if started["serverInfo"]["name"] != "cloudwright":
             raise ValueError(f"the MCP server calls itself {started['serverInfo']['name']}")
+        if started["protocolVersion"] != PROTOCOL:
+            raise ValueError(f"the MCP server answers protocol {started['protocolVersion']}, not {PROTOCOL}")
         send({"method": "notifications/initialized"})
-        listed = request(2, "tools/list", {})["tools"]
-        if len(listed) != tools:
-            raise ValueError(f"the MCP server lists {len(listed)} tools, the docs state {tools}")
+        names = {tool["name"] for tool in request(2, "tools/list", {})["tools"]}
+        if len(names) != tools:
+            raise ValueError(f"the MCP server lists {len(names)} tools, the docs state {tools}")
+
+
+def install(environment: Path, wheels: list[Path], label: str, *, cwd: Path, env: dict) -> None:
+    python = environment / "bin/python"
+    with step(f"install {label}"):
+        if not python.exists():
+            run([sys.executable, "-m", "venv", environment], cwd=cwd, env=env)
+        run([python, "-m", "pip", "install", "--quiet", *wheels], cwd=cwd, env=env, timeout=600)
+    with step(f"pip check after {label}"):
+        run([python, "-m", "pip", "check"], cwd=cwd, env=env)
 
 
 def smoke(folder: Path, version: str) -> None:
     with step("wheels"):
-        wheels = wheel_files(folder, version)
+        wheels = dict(zip(PACKAGES, wheel_files(folder, version), strict=True))
         tools = expected_tool_count()
     with tempfile.TemporaryDirectory(prefix="cloudwright-smoke-") as temporary:
         root = Path(temporary).resolve()
-        environment, work, home = root / "venv", root / "work", root / "home"
-        work.mkdir()
-        home.mkdir()
-        python, cli = environment / "bin/python", environment / "bin/cloudwright"
-        env = clean_environment()
-        with step("create environment"):
+        work, home = root / "work", root / "home"
+        with step("temporary folder"):
             if root.is_relative_to(REPOSITORY):
                 raise ValueError(f"the temporary folder {root} is inside the checkout")
-            run([sys.executable, "-m", "venv", environment], cwd=work, env=env)
-        with step("install"):
-            run([python, "-m", "pip", "install", "--quiet", *wheels], cwd=work, env=env, timeout=600)
-        with step("pip check"):
-            run([python, "-m", "pip", "check"], cwd=work, env=env)
+            work.mkdir()
+            home.mkdir()
         # pip keeps the caller's settings and cache. The product must not read the caller's home.
-        env["HOME"] = str(home)
-        with step("versions"):
-            check_versions(python, cli, environment, version, cwd=work, env=env)
+        pip_env = clean_environment()
+        env = pip_env | {"HOME": str(home)}
+
+        # Two environments, as a user installs them. In one shared environment, the dependencies of
+        # one package hide a dependency that another package does not declare.
+        cli_env, mcp_env = root / "cli-env", root / "mcp-env"
+        cli = cli_env / "bin/cloudwright"
+        install(cli_env, [wheels[CORE], wheels[CLI]], "core and CLI", cwd=work, env=pip_env)
+        with step("versions of core and CLI"):
+            check_versions(cli_env, [CORE, CLI], version, cwd=work, env=env)
         check_design(cli, cwd=work, env=env)
         with step("migrate demo"):
             run([cli, "migrate", "demo"], cwd=work, env=env)
+        install(cli_env, [wheels[WEB]], "web beside the CLI", cwd=work, env=pip_env)
         with step("web app"):
-            web = next(path for path in wheels if path.name.startswith("cloudwright_ai_web-"))
-            check_web(lambda port: [python, *WEB_SERVER, str(port)], web, version, cwd=work, env=env)
-        with step("mcp server"):
-            check_mcp([cli, "mcp"], tools, cwd=work, env=env)
+            # BROWSER=true keeps the command from opening a browser.
+            browser = env | {"BROWSER": "true"}
+            check_web(
+                lambda port: [cli, "chat", "--web", "--port", str(port)], wheels[WEB], version, cwd=work, env=browser
+            )
+
+        install(mcp_env, [wheels[CORE], wheels[CLI], wheels[MCP]], "core, CLI and MCP", cwd=work, env=pip_env)
+        # The MCP Registry starts the package by its name. The docs also tell users to run `cloudwright mcp`.
+        for label, command in (("cloudwright-ai-mcp", [MCP]), ("cloudwright mcp", ["cloudwright", "mcp"])):
+            with step(label):
+                check_mcp([mcp_env / "bin" / command[0], *command[1:]], tools, cwd=work, env=env)
+        install(mcp_env, [wheels[WEB]], "web beside MCP", cwd=work, env=pip_env)
+        with step("versions of all four"):
+            check_versions(mcp_env, list(PACKAGES), version, cwd=work, env=env)
 
 
 def main() -> None:

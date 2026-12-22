@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import queue
 import sys
 import tempfile
 import textwrap
@@ -20,18 +21,19 @@ import smoke_release_wheels as smoke
 VERSION = "1.11.0"
 INDEX = b'<script src="/assets/app.js"></script><link href="/assets/app.css">'
 ASSETS = {"index.html": INDEX, "assets/app.js": b"script", "assets/app.css": b"style"}
+HEALTH = [503, {"status": "degraded", "version": VERSION}]
 
 WEB_STUB = """
 import http.server, json, os, pathlib, sys
 pathlib.Path("pid").write_text(str(os.getpid()))
 files = json.loads(pathlib.Path("served.json").read_text())
+health = json.loads(pathlib.Path("health.json").read_text())
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.lstrip("/") or "index.html"
-        health = path == "api/health"
-        body = json.dumps({"status": "degraded", "version": "1.11.0"}) if health else files.get(path, "")
-        self.send_response(503 if health else 200)
+        status, body = (health[0], json.dumps(health[1])) if path == "api/health" else (200, files.get(path, ""))
+        self.send_response(status)
         self.end_headers()
         self.wfile.write(body.encode())
 
@@ -44,12 +46,14 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
 MCP_STUB = """
 import json, os, pathlib, sys
 pathlib.Path("pid").write_text(str(os.getpid()))
+protocol, names = sys.argv[1], sys.argv[2:]
 for line in sys.stdin:
     message = json.loads(line)
     if message.get("method") == "initialize":
-        result = {"serverInfo": {"name": "cloudwright"}}
+        asked = message["params"]["protocolVersion"]
+        result = {"serverInfo": {"name": "cloudwright"}, "protocolVersion": asked if protocol == "same" else protocol}
     elif message.get("method") == "tools/list":
-        result = {"tools": [{"name": "one"}, {"name": "two"}]}
+        result = {"tools": [{"name": name} for name in names]}
     else:
         continue
     print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
@@ -66,10 +70,6 @@ class ReleaseSmokeTest(unittest.TestCase):
         self.wheels.mkdir()
         for name in smoke.PACKAGES:
             (self.wheels / f"{name.replace('-', '_')}-{VERSION}-py3-none-any.whl").touch()
-        self.web_wheel = self.root / "web.whl"
-        with ZipFile(self.web_wheel, "w") as archive:
-            for name, content in ASSETS.items():
-                archive.writestr(smoke.STATIC + name, content)
         self.env = dict(os.environ)
 
     def assert_stopped(self) -> None:
@@ -80,30 +80,120 @@ class ReleaseSmokeTest(unittest.TestCase):
         time.sleep(1)
         return "x" * 100_000
 
-    def stub(self, source: str) -> list:
-        return [sys.executable, "-c", textwrap.dedent(source)]
+    def stub(self, source: str, *arguments: str) -> list:
+        return [sys.executable, "-c", textwrap.dedent(source), *arguments]
 
-    def check_web(self, served: dict) -> None:
+    def check_web(self, served: dict = ASSETS, wheel: dict = ASSETS, health: list = HEALTH) -> None:
+        web_wheel = self.root / "web.whl"
+        with ZipFile(web_wheel, "w") as archive:
+            for name, content in wheel.items():
+                archive.writestr(smoke.STATIC + name, content)
         (self.root / "served.json").write_text(json.dumps({name: body.decode() for name, body in served.items()}))
+        (self.root / "health.json").write_text(json.dumps(health))
 
         def command(port: int) -> list:
-            return [*self.stub(WEB_STUB), str(port)]
+            return self.stub(WEB_STUB, str(port))
 
-        smoke.check_web(command, self.web_wheel, VERSION, cwd=self.root, env=self.env, timeout=30)
+        smoke.check_web(command, web_wheel, VERSION, cwd=self.root, env=self.env, timeout=30)
 
-    def installed(self, core: str = VERSION, shown: str = VERSION):
+    def check_mcp(self, tools: int, *names: str, protocol: str = "same") -> None:
+        smoke.check_mcp(self.stub(MCP_STUB, protocol, *names), tools, cwd=self.root, env=self.env)
+
+    def installed(self, wrong: str = "", field: int = 0, shown: str = VERSION):
         def fake(command, **_):
             if command[-1] == "--version":
                 return f"cloudwright {shown}\n"
             found = {name: [VERSION, VERSION, str(self.root / "venv/module.py")] for name in smoke.PACKAGES}
-            found["cloudwright-ai"][0] = core
+            if wrong:
+                found[wrong][field] = "1.10.1"
             return json.dumps(found)
 
         return patch.object(smoke, "run", side_effect=fake)
 
     def check_versions(self) -> None:
-        smoke.check_versions(
-            Path("python"), Path("cloudwright"), self.root / "venv", VERSION, cwd=self.root, env=self.env
+        smoke.check_versions(self.root / "venv", list(smoke.PACKAGES), VERSION, cwd=self.root, env=self.env)
+
+    def design_outputs(self, total: float = 12.5, results: list | None = None, terraform: str = ""):
+        results = [{"checks": [{"name": "one"}]}] if results is None else results
+
+        def fake(command, *, cwd, **_):
+            if "cost" in command:
+                return json.dumps({"data": {"estimate": {"monthly_total": total}}})
+            if "validate" in command:
+                return json.dumps({"data": {"results": results}})
+            if "export" in command:
+                (cwd / "infra").mkdir(exist_ok=True)
+                (cwd / "infra/main.tf").write_text(terraform or 'resource "aws_vpc" "main" {}\n')
+            return ""
+
+        return fake
+
+    def test_every_check_runs_in_the_environment_that_it_needs(self) -> None:
+        events = []
+        design = self.design_outputs()
+
+        def short(path) -> str:
+            name = Path(path).name
+            if name.endswith(".whl"):
+                return name.split("-")[0].removeprefix("cloudwright_ai").lstrip("_") or "core"
+            return f"{Path(path).parents[1].name}/{name}" if Path(path).parent.name == "bin" else str(path)
+
+        def fake(command, **options):
+            command = [str(part) for part in command]
+            if command[1:3] == ["-m", "venv"]:
+                environment = Path(command[3])
+                (environment / "bin").mkdir(parents=True)
+                (environment / "bin/python").touch()
+                events.append(f"venv {environment.name}")
+            elif "install" in command:
+                events.append(f"{short(command[0])} install {' '.join(map(short, command[5:]))}")
+            else:
+                events.append(" ".join([short(command[0]), *command[1:]]))
+            return design(command, **options)
+
+        def versions(environment, names, version, **_):
+            events.append(f"versions {environment.name} {' '.join(names)} {version}")
+
+        def web(command, wheel, version, *, env, **_):
+            self.assertNotEqual(env.get("HOME"), os.environ.get("HOME"))
+            run_as = " ".join([short(command(1)[0]), *command(1)[1:]])
+            events.append(f"web {run_as} BROWSER={env['BROWSER']} {short(wheel)} {version}")
+
+        def mcp(command, tools, **_):
+            events.append(f"mcp {' '.join([short(command[0]), *command[1:]])} {tools}")
+
+        with (
+            patch.object(smoke, "run", side_effect=fake),
+            patch.object(smoke, "check_versions", side_effect=versions),
+            patch.object(smoke, "check_web", side_effect=web),
+            patch.object(smoke, "check_mcp", side_effect=mcp),
+            patch.object(smoke, "expected_tool_count", return_value=7),
+        ):
+            smoke.smoke(self.wheels, VERSION)
+        self.assertEqual(
+            events,
+            [
+                "venv cli-env",
+                "cli-env/python install core cli",
+                "cli-env/python -m pip check",
+                "versions cli-env cloudwright-ai cloudwright-ai-cli 1.11.0",
+                "cli-env/cloudwright init --template three_tier_web --output design.yaml",
+                "cli-env/cloudwright --json cost design.yaml",
+                "cli-env/cloudwright --json validate design.yaml --well-architected",
+                "cli-env/cloudwright export design.yaml --format terraform --output infra",
+                "cli-env/cloudwright migrate demo",
+                "cli-env/python install web",
+                "cli-env/python -m pip check",
+                "web cli-env/cloudwright chat --web --port 1 BROWSER=true web 1.11.0",
+                "venv mcp-env",
+                "mcp-env/python install core cli mcp",
+                "mcp-env/python -m pip check",
+                "mcp mcp-env/cloudwright-ai-mcp 7",
+                "mcp mcp-env/cloudwright mcp 7",
+                "mcp-env/python install web",
+                "mcp-env/python -m pip check",
+                "versions mcp-env cloudwright-ai cloudwright-ai-cli cloudwright-ai-web cloudwright-ai-mcp 1.11.0",
+            ],
         )
 
     def test_a_failed_step_is_named_and_exits_nonzero(self) -> None:
@@ -126,36 +216,104 @@ class ReleaseSmokeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "(?s)exit 3 .*broken"):
             smoke.run(self.stub("print('broken'); raise SystemExit(3)"), cwd=self.root, env=self.env)
 
+    def test_an_empty_or_wrong_design_output_fails_its_step(self) -> None:
+        with patch.object(smoke, "run", side_effect=self.design_outputs()):
+            smoke.check_design(Path("cloudwright"), cwd=self.root, env=self.env)
+        for message, outputs in (
+            ("cost: monthly total is 0", {"total": 0}),
+            ("validate: validation ran no checks", {"results": []}),
+            ("validate: validation ran no checks", {"results": [{"checks": []}]}),
+            ("export terraform: .* no AWS resource", {"terraform": '# resource "aws_vpc" is left out\n'}),
+        ):
+            with (
+                self.subTest(outputs=outputs),
+                patch.object(smoke, "run", side_effect=self.design_outputs(**outputs)),
+                self.assertRaisesRegex(smoke.SmokeFailure, message),
+            ):
+                smoke.check_design(Path("cloudwright"), cwd=self.root, env=self.env)
+
     def test_a_version_that_does_not_match_fails(self) -> None:
         with self.installed():
             self.check_versions()
-        with self.installed(core="1.10.1"), self.assertRaisesRegex(ValueError, "cloudwright-ai is 1.10.1 installed"):
-            self.check_versions()
+        for name in smoke.PACKAGES:
+            for field in (0, 1):
+                with (
+                    self.subTest(name=name, field=field),
+                    self.installed(wrong=name, field=field),
+                    self.assertRaisesRegex(ValueError, f"{name} is .*1.10.1"),
+                ):
+                    self.check_versions()
         with self.installed(shown="1.10.1"), self.assertRaisesRegex(ValueError, "--version shows"):
             self.check_versions()
 
     def test_a_web_server_that_serves_the_wheel_passes_and_stops(self) -> None:
-        self.check_web(ASSETS)
+        self.check_web()
         self.assert_stopped()
 
-    def test_a_changed_served_asset_fails_and_stops_the_server(self) -> None:
-        with self.assertRaisesRegex(ValueError, "/assets/app.js answered 200 and differs"):
-            self.check_web(ASSETS | {"assets/app.js": b"stale"})
-        self.assert_stopped()
+    def test_a_wrong_web_answer_fails_and_stops_the_server(self) -> None:
+        missing = INDEX + b'<script src="/assets/gone.js"></script>'
+        chunk = ASSETS | {"assets/chunk.js": b"chunk"}
+        css_only = ASSETS | {"index.html": b'<link href="/assets/app.css">'}
+        script_only = ASSETS | {"index.html": b'<script src="/assets/app.js"></script>'}
+        for message, case in (
+            ("/assets/app.js answered 200 and differs", {"served": ASSETS | {"assets/app.js": b"stale"}}),
+            (
+                "/assets/gone.js .* differs",
+                {
+                    "served": ASSETS | {"index.html": missing},
+                    "wheel": {"index.html": missing}
+                    | {name: body for name, body in ASSETS.items() if name != "index.html"},
+                },
+            ),
+            ("/assets/chunk.js .* differs", {"served": chunk | {"assets/chunk.js": b"stale"}, "wheel": chunk}),
+            ("not the index.html of the wheel", {"served": ASSETS | {"index.html": INDEX + b"<!-- old -->"}}),
+            ("links no .js file", {"served": css_only, "wheel": css_only}),
+            ("links no .css file", {"served": script_only, "wheel": script_only}),
+            ("reports version 1.10.1", {"health": [503, {"status": "degraded", "version": "1.10.1"}]}),
+            ("/api/health answered 200", {"health": [200, {"status": "degraded", "version": VERSION}]}),
+            ("/api/health answered 503", {"health": [503, {"status": "ok", "version": VERSION}]}),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                self.check_web(**case)
+            self.assert_stopped()
 
     def test_a_web_server_that_does_not_start_fails(self) -> None:
         def command(_: int) -> list:
             return self.stub("raise SystemExit('no uvicorn')")
 
+        wheel = self.root / "empty.whl"
+        with ZipFile(wheel, "w"):
+            pass
         with self.assertRaisesRegex(ValueError, "(?s)exited with code 1.*no uvicorn"):
-            smoke.check_web(command, self.web_wheel, VERSION, cwd=self.root, env=self.env)
+            smoke.check_web(command, wheel, VERSION, cwd=self.root, env=self.env)
 
-    def test_an_mcp_server_needs_the_documented_tool_count(self) -> None:
-        smoke.check_mcp(self.stub(MCP_STUB), 2, cwd=self.root, env=self.env)
+    def test_a_wrong_mcp_answer_fails_and_stops_the_server(self) -> None:
+        self.check_mcp(2, "one", "two")
         self.assert_stopped()
-        with self.assertRaisesRegex(ValueError, "lists 2 tools, the docs state 24"):
-            smoke.check_mcp(self.stub(MCP_STUB), 24, cwd=self.root, env=self.env)
-        self.assert_stopped()
+        for message, tools, names, protocol in (
+            ("lists 2 tools, the docs state 24", 24, ("one", "two"), "same"),
+            ("lists 2 tools, the docs state 1", 1, ("one", "two"), "same"),
+            ("lists 1 tools, the docs state 2", 2, ("one", "one"), "same"),
+            ("answers protocol 1999-01-01", 2, ("one", "two"), "1999-01-01"),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                self.check_mcp(tools, *names, protocol=protocol)
+            self.assert_stopped()
+
+    def test_a_server_that_never_stops_sending_messages_meets_the_deadline(self) -> None:
+        end = time.monotonic() + 20
+
+        class NeverEmpty(queue.Queue):
+            """A message always waits. It ends after 20 seconds, so that a missing deadline fails the test."""
+
+            def get(self, block: bool = True, timeout: float | None = None) -> str:
+                return "" if time.monotonic() > end else '{"jsonrpc": "2.0", "method": "notifications/message"}'
+
+        with (
+            patch.object(smoke.queue, "Queue", NeverEmpty),
+            self.assertRaisesRegex(ValueError, "no answer to initialize in 3 seconds"),
+        ):
+            smoke.check_mcp(self.stub(MCP_STUB, "same"), 2, cwd=self.root, env=self.env, timeout=3)
 
     def test_an_mcp_server_that_does_not_start_or_answer_fails(self) -> None:
         silent = "import os, pathlib, time; pathlib.Path('pid').write_text(str(os.getpid())); time.sleep(60)"
@@ -171,7 +329,11 @@ class ReleaseSmokeTest(unittest.TestCase):
                 smoke.check_mcp(exits, 2, cwd=self.root, env=self.env)
 
     def test_the_wheel_folder_and_the_documented_tool_count_are_checked(self) -> None:
-        self.assertEqual(smoke.expected_tool_count(), 24)
+        source = self.root / "test_release_metadata.py"
+        source.write_text('    assert "31 tools in 4 groups" in readme\n')
+        self.assertEqual(smoke.expected_tool_count(source), 31)
+        # The real file must still state a count in the form that the script reads.
+        self.assertGreater(smoke.expected_tool_count(), 0)
         (self.wheels / "unreviewed.whl").touch()
         with self.assertRaisesRegex(ValueError, "exactly the four"):
             smoke.wheel_files(self.wheels, VERSION)
@@ -188,8 +350,10 @@ class ReleaseSmokeTest(unittest.TestCase):
 
     def test_the_checks_run_without_model_keys_or_import_paths(self) -> None:
         secrets = {"ANTHROPIC_API_KEY": "a", "OPENAI_API_KEY": "b", "PYTHONPATH": "packages/core"}
-        with patch.dict(os.environ, secrets):
-            self.assertFalse(secrets.keys() & smoke.clean_environment().keys())
+        with patch.dict(os.environ, secrets | {"CLOUDWRIGHT_API_KEY_FILE": "c", "PYTHON_DOTENV_DISABLED": "0"}):
+            env = smoke.clean_environment()
+        self.assertFalse((secrets.keys() | {"CLOUDWRIGHT_API_KEY_FILE"}) & env.keys())
+        self.assertEqual(env["PYTHON_DOTENV_DISABLED"], "1")
 
 
 if __name__ == "__main__":

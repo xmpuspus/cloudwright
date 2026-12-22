@@ -55,6 +55,9 @@ cloudwright mcp --tools design,cost
 
 # SSE transport for HTTP clients
 cloudwright mcp --transport sse
+
+# Without an install first. The package command takes the same options.
+uvx cloudwright-ai-mcp
 ```
 
 Valid tool group names for `--tools`: `design`, `cost`, `validate`, `analyze`, `export`, `session`, `review`, `compliance`, `plan`, `migration`.

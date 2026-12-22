@@ -34,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - D2 draws a design with an empty name.
 - A D2 label drops invisible text direction marks. In 1.10.1, each mark became a space.
+- The `cloudwright-ai-mcp` package has a start command of the same name, so `uvx cloudwright-ai-mcp` and the MCP
+  Registry entry can start the server.
 
 ## [1.10.1] - 2026-12-22
 

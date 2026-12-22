@@ -19,9 +19,13 @@ def mcp_serve(
             ),
         ),
     ] = None,
-    transport: Annotated[str, typer.Option("--transport", help="Transport: stdio or sse")] = "stdio",
+    transport: Annotated[str, typer.Option("--transport", help="Transport: stdio, sse or streamable-http")] = "stdio",
 ) -> None:
     """Start an MCP server exposing cloudwright tools."""
+    if transport not in ("stdio", "sse", "streamable-http"):
+        typer.echo(f"Error: unknown transport {transport!r}. Use stdio, sse or streamable-http.", err=True)
+        raise typer.Exit(1)
+
     try:
         from cloudwright_mcp.server import create_server
     except ImportError:

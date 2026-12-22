@@ -234,24 +234,12 @@ def export_spec(
         return content
 
     if fmt == "compliance":
-        from cloudwright.compliance import normalize_framework
-        from cloudwright.exporter.compliance_report import render
-        from cloudwright.exporter.text import markdown_text
-        from cloudwright.validator import Validator
+        from cloudwright.exporter.compliance_report import render_all
+        from cloudwright.validator import Validator, uncovered_frameworks
 
         listed = spec.constraints.compliance if spec.constraints else []
-        validator = Validator()
-        results, uncovered = [], []
-        for framework in dict.fromkeys(normalize_framework(name) or name for name in listed if name.strip()):
-            # The validator skips a framework that it does not know.
-            found = validator.validate(spec, [framework])
-            results += found
-            if not found:
-                uncovered.append(framework)
-        results = results or validator.validate(spec, well_architected=True)
-        content = "\n\n---\n\n".join(render(spec, result) for result in results)
-        if uncovered:
-            content = f"Not covered by this report: {markdown_text(', '.join(uncovered))}.\n\n{content}"
+        results = Validator().validate(spec, listed) or Validator().validate(spec, well_architected=True)
+        content = render_all(spec, results, uncovered_frameworks(listed))
         if output:
             Path(output).write_text(content)
         return content

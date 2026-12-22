@@ -408,6 +408,14 @@ class TestValidateAPI:
         data = resp.json()
         assert any(r["framework"] == "Well-Architected" for r in data["results"])
 
+    def test_validate_lists_a_framework_without_checks(self, client, sample_spec):
+        sample_spec["name"] = "Uncovered framework"
+        body = {"spec": sample_spec, "compliance": ["SOC-2", "iso27001"]}
+        for _ in range(2):  # The second answer comes from the cache.
+            data = client.post("/api/validate", json=body).json()
+            assert [row["framework"] for row in data["results"]] == ["SOC 2"]
+            assert data["not_covered"] == ["ISO27001"]
+
     def test_validate_no_frameworks(self, client, sample_spec):
         resp = client.post("/api/validate", json={"spec": sample_spec})
         assert resp.status_code == 200

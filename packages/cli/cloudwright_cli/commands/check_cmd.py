@@ -16,7 +16,6 @@ from cloudwright.change_review import (
     review_change,
     validate_review_pricing,
 )
-from rich.markup import escape
 
 from cloudwright_cli.output import _friendly_message, emit_error, emit_success, is_json_mode
 
@@ -76,8 +75,8 @@ def check(
 
 def _fail(ctx: typer.Context, exc: Exception, code: str | None = None) -> None:
     if not is_json_mode(ctx):
-        # The human output goes through Rich, and the message can quote the file.
-        exc = ValueError(escape(plain_text(_friendly_message(exc))))
+        # The message can quote the file.
+        exc = ValueError(plain_text(_friendly_message(exc)))
     emit_error(ctx, exc, code=code, exit_code=2)
 
 

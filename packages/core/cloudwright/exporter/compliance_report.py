@@ -7,10 +7,18 @@ from collections import defaultdict
 from typing import TYPE_CHECKING
 
 from cloudwright.exporter.text import markdown_text
-from cloudwright.validator import _is_encrypted
+from cloudwright.validator import _is_encrypted, result_label
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, ValidationResult
+
+
+def render_all(spec: "ArchSpec", results: "list[ValidationResult]", uncovered: list[str]) -> str:
+    """One report for each result. It starts with the listed frameworks that Cloudwright did not check."""
+    content = "\n\n---\n\n".join(render(spec, result) for result in results)
+    if uncovered:
+        return f"Not covered by this report: {markdown_text(', '.join(uncovered))}.\n\n{content}"
+    return content
 
 
 def render(spec: "ArchSpec", validation: "ValidationResult") -> str:
@@ -29,7 +37,7 @@ def render(spec: "ArchSpec", validation: "ValidationResult") -> str:
     lines.append("")
     lines.append(f"- **Framework:** {markdown_text(validation.framework)}")
     lines.append(f"- **Overall Score:** {validation.score:.0%}")
-    lines.append(f"- **Result:** {'PASS' if validation.passed else 'FAIL'}")
+    lines.append(f"- **Result:** {result_label(validation)}")
     passed_count = sum(1 for c in validation.checks if c.passed)
     lines.append(f"- **Passed:** {passed_count}/{len(validation.checks)}")
     lines.append("")

@@ -533,12 +533,16 @@ def test_a_name_without_the_gcp_region_form_is_not_a_gcp_region(region):
 @pytest.mark.parametrize(
     ("service", "config", "field", "exported_location", "approved"),
     [
-        ("memorystore", {}, "region", "us-central1", False),
-        ("cloud_functions", {}, "location", "us-central1", False),
+        ("memorystore", {}, "region", "europe-west1", True),
+        ("memorystore", {"region": "us-central1"}, "region", "us-central1", False),
+        ("cloud_functions", {}, "location", "europe-west1", True),
+        ("cloud_functions", {"location": "us-central1"}, "location", "us-central1", False),
         ("cloud_run", {"location": "us-central1"}, "location", "us-central1", False),
         ("gke", {"location": "europe-west1-b"}, "location", "europe-west1-b", True),
-        ("bigquery", {}, "location", "US", False),
-        ("cloud_storage", {"region": "europe-west1"}, "location", "US", False),
+        ("bigquery", {}, "location", "europe-west1", True),
+        ("bigquery", {"location": "US"}, "location", "US", False),
+        ("cloud_storage", {}, "location", "europe-west1", True),
+        ("cloud_storage", {"location": "US"}, "location", "US", False),
         ("cloud_storage", {"location": "europe-west1"}, "location", "europe-west1", True),
     ],
 )

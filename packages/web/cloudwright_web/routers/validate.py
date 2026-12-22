@@ -6,7 +6,7 @@ import asyncio
 import logging
 
 from cloudwright import ArchSpec
-from cloudwright.validator import Validator
+from cloudwright.validator import Validator, uncovered_frameworks
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -31,8 +31,9 @@ async def validate(req: ValidateRequest, request: Request):
     try:
         key_suffix = ",".join(sorted(req.compliance)) + str(req.well_architected)
         cached = cache.get_validation(req.spec, key_suffix)
+        not_covered = uncovered_frameworks(req.compliance)
         if cached is not None:
-            return {"results": cached}
+            return {"results": cached, "not_covered": not_covered}
 
         validator = Validator()
         spec = ArchSpec.model_validate(req.spec)
@@ -44,7 +45,7 @@ async def validate(req: ValidateRequest, request: Request):
         )
         serialized = [r.model_dump() for r in results]
         cache.set_validation(req.spec, serialized, key_suffix)
-        return {"results": serialized}
+        return {"results": serialized, "not_covered": not_covered}
     except Exception as e:
         log.exception("Validate endpoint failed")
         raise HTTPException(status_code=500, detail="Internal server error") from e

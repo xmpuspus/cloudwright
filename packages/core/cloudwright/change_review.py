@@ -17,10 +17,14 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from cloudwright import __version__
 from cloudwright.cost import CostEngine, has_invalid_pricing_quantities
 from cloudwright.critique import CritiqueFinding, CritiqueReport
-from cloudwright.design_constraints import design_options
 from cloudwright.exporter.text import comment_text
 from cloudwright.spec import ArchSpec, ComponentCost, CostEstimate
-from cloudwright.validator import connection_review_scope
+from cloudwright.validator import (
+    COVERED_FRAMEWORKS,
+    canonical_frameworks,
+    connection_review_scope,
+    uncovered_frameworks,
+)
 
 log = logging.getLogger(__name__)
 _SEVERITY = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
@@ -51,11 +55,9 @@ class ChangeReviewOptions(BaseModel):
     def normalize_frameworks(cls, value: list[str] | None) -> list[str] | None:
         if value is None:
             return None
-        aliases = {"soc 2": "soc2", "pci_dss": "pci-dss", "pci dss": "pci-dss"}
-        names = [item.strip().lower() for item in value]
-        frameworks = {aliases.get(name, name) for name in names}
+        frameworks = {name.lower() for name in canonical_frameworks(value)}
         if frameworks - _FRAMEWORKS.keys():
-            raise ValueError("Unsupported compliance framework.")
+            raise ValueError(f"Unsupported compliance framework. Use {', '.join(COVERED_FRAMEWORKS)}.")
         return sorted(frameworks)
 
     @field_validator("requirements")
@@ -182,7 +184,11 @@ class ChangeReview(BaseModel):
         price = f"{delta:+,.2f} {currency}/month" if delta is not None else "monthly change unknown"
         if self.cost.delta_basis == "priced-subtotal":
             price += " in priced subtotals"
-        return f"{len(self.changes)} changes. {price}. {self.introduced_blockers} introduced blocking findings."
+        changes = "1 change" if len(self.changes) == 1 else f"{len(self.changes)} changes"
+        blockers = (
+            f"{self.introduced_blockers} introduced blocking finding{'' if self.introduced_blockers == 1 else 's'}"
+        )
+        return f"{changes}. {price}. {blockers}."
 
 
 def plain_text(value: str | None) -> str:
@@ -500,12 +506,12 @@ def _decision(
 
 
 def _compliance_check(
-    options: ChangeReviewOptions, base: CritiqueReport | None, head: CritiqueReport
+    options: ChangeReviewOptions, uncovered: list[str], base: CritiqueReport | None, head: CritiqueReport
 ) -> tuple[ReviewCheck, frozenset[str]]:
     expected = {_FRAMEWORKS[name] for name in options.compliance or []}
     if options.well_architected:
         expected.add("Well-Architected")
-    if not expected:
+    if not expected and not uncovered:
         return ReviewCheck(
             name="compliance", status="skipped", reason="No compliance validators were selected."
         ), frozenset()
@@ -513,9 +519,14 @@ def _compliance_check(
     missing = expected - head.assessed_validators
     if base is not None:
         missing |= expected - base.assessed_validators
+    reasons = []
     if missing:
-        reason = f"Validator evidence missing from a reviewed revision: {', '.join(sorted(missing))}."
-        return ReviewCheck(name="compliance", status="unavailable", reason=reason), frozenset(missing)
+        reasons.append(f"Validator evidence missing from a reviewed revision: {', '.join(sorted(missing))}.")
+    if uncovered:
+        names = ", ".join(plain_text(name) for name in uncovered)
+        reasons.append(f"The design lists a framework that Cloudwright does not check: {names}.")
+    if reasons:
+        return ReviewCheck(name="compliance", status="unavailable", reason=" ".join(reasons)), frozenset(missing)
     check = ReviewCheck(
         name="compliance", status="passed", reason="Selected validators evaluated the supplied revisions."
     )
@@ -569,24 +580,13 @@ def review_change(
     from cloudwright.critique import critique
 
     options = options or ChangeReviewOptions()
-    if not options.saved and options.workload_profile is None:
-        workload = design_options(head).workload_profile
-        if workload is not None:
-            options = options.model_copy(update={"workload_profile": workload})
+    uncovered = []
     if not options.compliance or "no-introduced-blockers" in options.requirements:
+        listed = [name for part in (base, head) if part and part.constraints for name in part.constraints.compliance]
+        uncovered = uncovered_frameworks(listed)
+        covered = [name for name in canonical_frameworks(listed) if name not in uncovered]
         options = ChangeReviewOptions.model_validate(
-            {
-                **options.model_dump(),
-                "compliance": [
-                    *(options.compliance or []),
-                    *(
-                        framework
-                        for revision in (base, head)
-                        if revision and revision.constraints
-                        for framework in revision.constraints.compliance
-                    ),
-                ],
-            }
+            {**options.model_dump(), "compliance": [*(options.compliance or []), *covered]}
         )
     base_revision, head_revision = _revision(base, base_git_sha) if base else None, _revision(head, head_git_sha)
     catalog_digest, catalog_date = None, None
@@ -613,7 +613,7 @@ def review_change(
     }
     base_critique = critique(base_priced, **critique_options) if base_priced else None
     head_critique = critique(head_priced, **critique_options)
-    controls, missing_validators = _compliance_check(options, base_critique, head_critique)
+    controls, missing_validators = _compliance_check(options, uncovered, base_critique, head_critique)
     findings = compare_findings(
         base_critique.findings if base_critique else None, head_critique.findings, missing_validators=missing_validators
     )

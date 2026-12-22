@@ -16,18 +16,60 @@ def spec(name):
     return ArchSpec.from_file(FIXTURES / f"{name}.yaml")
 
 
-def test_both_revisions_use_the_heads_workload_when_no_override_is_supplied():
+def test_only_a_requested_workload_profile_changes_the_prices():
     from cloudwright.change_review import ChangeReviewOptions, review_change
     from cloudwright.cost import CostEngine
 
     base, head = spec("base"), spec("head-saved")
+    plain = review_change(base, head).cost
+    # The name alone does not change the counts that an export creates.
     base.metadata["workload_profile"] = "small"
     head.metadata["workload_profile"] = "large"
-    report = review_change(base, head)
-    assert report.cost.base.monthly_total == CostEngine().estimate(base, workload_profile="large").monthly_total
-    assert report.cost.head.monthly_total == CostEngine().estimate(head, workload_profile="large").monthly_total
-    overridden = review_change(base, head, ChangeReviewOptions(workload_profile="small"))
-    assert overridden.cost.head.monthly_total == CostEngine().estimate(head, workload_profile="small").monthly_total
+    saved = review_change(base, head).cost
+    assert (saved.base.priced_subtotal, saved.head.priced_subtotal) == (
+        plain.base.priced_subtotal,
+        plain.head.priced_subtotal,
+    )
+    requested = review_change(base, head, ChangeReviewOptions(workload_profile="small")).cost
+    assert requested.head.monthly_total == CostEngine().estimate(head, workload_profile="small").monthly_total
+
+
+@pytest.mark.parametrize(("require", "decision"), [([], "advisory"), (["no-introduced-blockers"], "missing-evidence")])
+def test_a_framework_without_checks_does_not_stop_the_review(require, decision):
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+
+    base, head = spec("with-controls"), spec("with-controls")
+    head.constraints = Constraints(compliance=["ISO 27001", "SOC-2", "<b>\nmine"])
+    report = review_change(base, head, ChangeReviewOptions(requirements=require))
+    check = next(check for check in report.checks if check.name == "compliance")
+    assert check.status == "unavailable"
+    assert check.reason == (
+        "The design lists a framework that Cloudwright does not check: ISO27001, \\u003cb\\u003e mine."
+    )
+    assert report.pricing_inputs.compliance == ["soc2"]
+    assert any(row.after and row.after.code.startswith("SOC 2:") for row in report.findings)
+    assert report.decision == decision
+
+
+def test_a_requested_framework_without_checks_is_refused():
+    from cloudwright.change_review import ChangeReviewOptions
+
+    with pytest.raises(ValueError, match="Use HIPAA, PCI-DSS, SOC2, FedRAMP, GDPR"):
+        ChangeReviewOptions(compliance=["iso27001"])
+    assert ChangeReviewOptions(compliance=["SOC 2 Type II", "PCI", "fedramp moderate"]).compliance == [
+        "fedramp",
+        "pci-dss",
+        "soc2",
+    ]
+
+
+def test_the_summary_counts_one_change_as_one():
+    from cloudwright.change_review import review_change
+
+    base, head = spec("base"), spec("head-fresh")
+    assert review_change(base, head).summary_line().startswith("1 change. ")
+    assert review_change(base, base).summary_line().startswith("0 changes. ")
+    assert review_change(base, base).summary_line().endswith("0 introduced blocking findings.")
 
 
 @pytest.mark.parametrize("selection", [[], ["hipaa"]])

@@ -24,6 +24,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Findings in JSON output now show the connection or the scorer rule. The transport check reports each plain
   connection.
 
+### A compliance result says what it did not check
+
+- **A report says `PARTIAL` if some checks failed.** Before, it said `PASS` if only less severe checks failed. The
+  chat command `/validate` does the same.
+- **A framework without checks is no longer silent.** Cloudwright checks HIPAA, PCI-DSS, SOC2, FedRAMP and GDPR. For
+  another name, such as `iso27001`, `cloudwright validate` now exits 1 and shows the name. The MCP tool
+  `validate_compliance` refuses it. The web API lists it in `not_covered`.
+- Every command accepts the same spellings, such as `SOC-2`, `PCI` and `FedRAMP Moderate`.
+
 ### Upgrade warning for exports over existing resources
 
 Read the plan before you apply a new export over old resources.

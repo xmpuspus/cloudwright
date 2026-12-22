@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 
+from cloudwright.compliance import normalize_framework
 from cloudwright.spec import ArchSpec, Connection, ValidationCheck, ValidationResult
 
 # Services that qualify for BAA / regulated workloads per provider
@@ -217,6 +218,27 @@ _FEDRAMP_REGIONS: dict[str, set[str]] = {
 }
 
 
+COVERED_FRAMEWORKS = ("HIPAA", "PCI-DSS", "SOC2", "FedRAMP", "GDPR")
+
+
+def canonical_frameworks(names: list[str]) -> list[str]:
+    """Each listed framework once, under the name that Cloudwright uses if it knows one."""
+    return list(dict.fromkeys(normalize_framework(name) or name.strip() for name in names if name.strip()))
+
+
+def uncovered_frameworks(names: list[str]) -> list[str]:
+    """The listed frameworks that ``Validator`` has no checks for. A caller must not show them as passed."""
+    return [name for name in canonical_frameworks(names) if name not in COVERED_FRAMEWORKS]
+
+
+def result_label(result: ValidationResult) -> str:
+    """The result as text. ``result.passed`` reads only the most severe checks, so "PASS" needs all of them."""
+    failed = sum(not check.passed for check in result.checks)
+    if not result.passed:
+        return "FAIL"
+    return f"PARTIAL, {failed} of {len(result.checks)} checks failed" if failed else "PASS"
+
+
 class Validator:
     def validate(
         self,
@@ -224,16 +246,17 @@ class Validator:
         compliance: list[str] | None = None,
         well_architected: bool = False,
     ) -> list[ValidationResult]:
+        """One result for each covered framework. ``uncovered_frameworks`` lists what this leaves out."""
         results = []
-        frameworks = [f.upper() for f in (compliance or [])]
+        frameworks = canonical_frameworks(compliance or [])
 
         if "HIPAA" in frameworks:
             results.append(_check_hipaa(spec))
-        if "PCI-DSS" in frameworks or "PCI_DSS" in frameworks:
+        if "PCI-DSS" in frameworks:
             results.append(_check_pci_dss(spec))
-        if "SOC2" in frameworks or "SOC 2" in frameworks:
+        if "SOC2" in frameworks:
             results.append(_check_soc2(spec))
-        if "FEDRAMP" in frameworks:
+        if "FedRAMP" in frameworks:
             results.append(_check_fedramp(spec))
         if "GDPR" in frameworks:
             results.append(_check_gdpr(spec))

@@ -55,8 +55,13 @@ def register(mcp: FastMCP) -> None:
         resources.
         """
         from cloudwright.spec import ArchSpec
-        from cloudwright.validator import Validator
+        from cloudwright.validator import COVERED_FRAMEWORKS, Validator, uncovered_frameworks
 
+        if not_covered := uncovered_frameworks(frameworks):
+            raise ValueError(
+                f"Cloudwright has no checks for {', '.join(not_covered)}, so nothing ran. "
+                f"Use one or more of these: {', '.join(COVERED_FRAMEWORKS)}."
+            )
         spec = ArchSpec.model_validate(spec_json)
         results = Validator().validate(spec, compliance=frameworks, well_architected=well_architected)
         return [r.model_dump(exclude_none=True) for r in results]

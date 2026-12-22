@@ -22,7 +22,7 @@ from cloudwright.errors import SpecValueError
 from cloudwright.prompts import DATABASE_SERVICES
 from cloudwright.providers.gcp import cloud_sql_availability
 from cloudwright.spec import ArchSpec, Component, Constraints
-from cloudwright.validator import Validator
+from cloudwright.validator import Validator, canonical_frameworks
 
 log = logging.getLogger(__name__)
 
@@ -312,10 +312,8 @@ def _policy(spec: ArchSpec, constraints: Constraints) -> RequirementResult:
     name = "policy"
     if not constraints.compliance:
         return RequirementResult(name=name, status="unknown", reason="No compliance framework was selected.")
-    aliases = {"soc 2": "soc2", "pci_dss": "pci-dss", "pci dss": "pci-dss"}
-    frameworks = [item.strip().lower() for item in constraints.compliance]
-    requested = {aliases.get(item, item) for item in frameworks}
-    results = Validator().validate(spec, compliance=sorted(requested))
+    requested = canonical_frameworks(constraints.compliance)
+    results = Validator().validate(spec, compliance=requested)
     if any(not result.passed or any(not check.passed for check in result.checks) for result in results):
         return RequirementResult(
             name=name, status="violated", reason="One or more selected design-control checks failed."

@@ -13,7 +13,7 @@ from cloudwright.spec import ArchSpec, Component
 from fastapi.testclient import TestClient
 
 DESCRIPTION = "Build the thing described here"
-QUANTITY_REASON = "Pricing quantities must be finite and non-negative."
+QUANTITY_REASON = "Pricing quantities must be finite and non-negative. Check count of web."
 
 
 @pytest.fixture

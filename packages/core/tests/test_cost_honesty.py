@@ -583,6 +583,8 @@ def test_an_empty_vm_size_is_the_default_size_in_the_price_and_the_export(bundle
     [
         ("gcp", "machine_type"),
         ("gcp", "instance_type"),
+        ("gcp", "vm_size"),
+        ("GCP", "vm_size"),
     ],
 )
 def test_gcp_compute_engine_prices_and_exports_legacy_vm_selectors(bundled_engine, provider, key):
@@ -705,6 +707,7 @@ def test_gke_quote_and_export_use_the_same_node_count(bundled_engine, config, pr
         ("aws", "waf", {"rules": "https-redirect"}, {"rules": 1}),
         ("aws", "s3", {"storage_gb": 100, "rules": ["expire-90d"]}, {"storage_gb": 100}),
         ("aws", "rds", {"instance_class": "db.t3.medium", "storage_gb": 5}, {"instance_class": "db.t3.medium"}),
+        ("aws", "rds", {}, {"instance_class": "db.t3.medium"}),
         (
             "aws",
             "rds",
@@ -760,7 +763,7 @@ def test_an_rds_disk_and_an_ecs_task_count_reach_each_export(bundled_engine):
     assert "allocatedStorage: 500," in typescript and "desiredCount: 4," in typescript
     assert "AllocatedStorage: '500'" in render_cloudformation(spec)
     notes = {line.component_id: line.notes for line in bundled_engine.estimate(spec).breakdown}
-    assert notes == {"db": "500GB storage", "app": "4x"}
+    assert notes == {"db": "db.t3.medium, 500GB storage", "app": "4x"}
 
 
 @pytest.mark.parametrize(
@@ -782,6 +785,16 @@ def test_an_ecs_price_covers_the_tasks_that_the_export_starts(bundled_engine, co
     spec = ArchSpec(name="Tasks", provider="aws", region="us-east-1", components=[part])
     assert f"desired_count={tasks}\n" in render(spec).replace(" ", "")
     assert bundled_engine.estimate(spec, require_known=True).monthly_total == pytest.approx(150 * tasks)
+
+
+@pytest.mark.parametrize(("config", "tasks"), [({}, 10), ({"desired_count": 2}, 2), ({"node_count": 4}, 10)])
+def test_an_ecs_comparison_with_a_profile_keeps_only_the_tasks_of_the_design(bundled_engine, config, tasks):
+    part = Component(id="app", service="ecs", provider="aws", label="App", config=config)
+    spec = ArchSpec(name="Tasks", provider="aws", region="us-east-1", components=[part])
+    assert bundled_engine.estimate(spec, workload_profile="large").monthly_total == pytest.approx(150 * tasks)
+    [gcp] = bundled_engine.compare_providers(spec, ["gcp"], "large")
+    assert gcp.spec.components[0].config.get("count") == (tasks if "desired_count" in config else None)
+    assert "node_count" not in gcp.spec.components[0].config
 
 
 def test_a_quoted_number_of_read_replicas_exports_the_database(bundled_engine):
@@ -818,7 +831,6 @@ def test_an_aws_size_that_no_export_can_write_is_refused(bundled_engine, service
 @pytest.mark.parametrize(
     ("provider", "service", "config"),
     [
-        ("aws", "rds", {}),
         ("aws", "rds", {"instance_class": "db.unlisted"}),
         ("aws", "aurora", {}),
         ("azure", "azure_sql", {"tier": "unlisted"}),
@@ -847,6 +859,8 @@ def test_a_cloud_sql_tier_without_a_price_still_has_its_disk_and_its_real_size_i
     assert line(tier="db-unlisted").monthly > line(tier="db-unlisted", storage_gb=0).monthly
     assert line(tier="db-f1-micro").notes == "db-f1-micro, 20GB storage"
     assert line(tier="db-f1-micro", storage_gb=5).notes == "db-f1-micro, 10GB storage"
+    # The exports and the price read the tier first.
+    assert line(tier="db-f1-micro", instance_class="db-custom-4-16384").notes == "db-f1-micro, 20GB storage"
 
 
 def test_a_gke_comparison_keeps_the_number_of_nodes_that_google_starts(bundled_engine):
@@ -870,6 +884,8 @@ def test_a_gke_comparison_keeps_the_number_of_nodes_that_google_starts(bundled_e
     [
         ({"node_count": 4}, 6, ["6 nodes in place of 4 for cluster"]),
         ({"count": 4}, 6, ["6 nodes in place of 4 for cluster"]),
+        ({"desired_count": 5}, 6, ["6 nodes in place of 5 for cluster"]),
+        ({"num_nodes": 4}, 6, ["6 nodes in place of 4 for cluster"]),
         ({"node_count": 3}, 3, []),
         ({}, 3, []),
         # Another cloud reads these as no count.
@@ -883,6 +899,38 @@ def test_a_comparison_with_gke_shows_the_nodes_that_google_adds(bundled_engine, 
     [gcp] = bundled_engine.compare_providers(spec, ["gcp"])
     assert gcp.spec.cost_estimate.breakdown[0].notes == f"{nodes} nodes"
     assert gcp.key_differences == [*difference, "gke instead of eks"]
+
+
+def test_a_comparison_shows_the_added_nodes_of_each_cluster(bundled_engine):
+    parts = [
+        Component(id=f"cluster{n}", service="eks", provider="aws", label="Cluster", config={"node_count": 4})
+        for n in range(7)
+    ]
+    spec = ArchSpec(name="Clusters", provider="aws", region="us-east-1", components=parts)
+    [gcp] = bundled_engine.compare_providers(spec, ["gcp"])
+    assert sum("6 nodes in place of 4" in line for line in gcp.key_differences) == 7
+
+
+def test_a_comparison_leaves_out_the_check_results_of_the_source_design(bundled_engine):
+    from cloudwright.design_constraints import DesignOptions, assess_design
+
+    spec = assess_design(_ec2_spec(instance_type="m5.large"), DesignOptions(provider="aws"))
+    spec.metadata["critique"] = {"score": 90}
+    [gcp] = bundled_engine.compare_providers(spec, ["gcp"])
+    assert not {"requirements", "design_pricing", "critique"} & gcp.spec.metadata.keys()
+    assert "requirements" in spec.metadata
+
+
+def test_a_comparison_does_not_export_the_terraform_module_of_the_source_cloud(bundled_engine):
+    from cloudwright.exporter.terraform import render
+
+    spec = _ec2_spec(instance_type="m5.large")
+    module = {"terraform": {"source": "./compute-module"}, "component_ids": ["web"], "expected_component_count": 1}
+    spec.metadata = {"modules": {"instances": {"compute": {**module, "approved": True}}}}
+    assert "./compute-module" in render(spec)
+    [gcp] = bundled_engine.compare_providers(spec, ["gcp"])
+    exported = render(gcp.spec)
+    assert "google_compute_instance" in exported and "./compute-module" not in exported
 
 
 def test_a_database_comparison_keeps_the_disk_that_the_design_exports(bundled_engine):
@@ -923,7 +971,10 @@ def test_a_focus_row_has_the_region_of_its_component(bundled_engine):
         Component(id="other", service="+cmd", provider="gcp", label="Other"),
     ]
     spec = ArchSpec(name="Regions", provider="gcp", region="us-central1", components=parts)
-    rows = list(csv.DictReader(StringIO(to_focus_csv(bundled_engine.estimate(spec)))))
+    estimate = bundled_engine.estimate(spec)
+    rows = list(csv.DictReader(StringIO(to_focus_csv(estimate))))
+    transfer = to_focus_csv(estimate.model_copy(update={"region": "=2+2", "data_transfer_monthly": 5}))
+    assert ",data-transfer,'=2+2," in transfer.splitlines()[-1]
     regions = {row["ResourceId"]: row["RegionId"] for row in rows}
     assert regions == {"near": "us-central1", "far": "europe-west1", "files": "'=1+1", "other": "us-central1"}
     assert rows[3]["ServiceName"] == "'+cmd"

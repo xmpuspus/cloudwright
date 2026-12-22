@@ -32,7 +32,8 @@ A replaced database or bucket can lose its data.
   Terraform provider then uses `GOOGLE_REGION`, and a Pulumi export uses `us-central1`.
 - A Pulumi export now sets the region of each Cloud SQL instance. Before, the stack configuration set it.
   If the two differ, Pulumi replaces the instance.
-- A Terraform export now puts a Cloud Storage bucket in its `location`. Before, it always used `US`.
+- A Terraform export now puts a Cloud Storage bucket in its `location`. Before, it always used `US`. To keep such a
+  bucket in its old place, set `location: US`.
 - A GKE export now reads `node_count` and `num_nodes`. A new node count can replace the cluster.
 - A CloudFormation export now creates one instance for each unit of an EC2 `count`. The first keeps its logical ID.
 - VM exports now read the size from older key names, and Cloud SQL exports read `instance_class` as the tier.
@@ -57,9 +58,10 @@ A replaced database or bucket can lose its data.
 
 ### Security
 
-- **The server log replaces a model key, the server key and a proxy password with `[removed]`.** Earlier versions could
-  write them to the log when a model request failed. Two examples are a key with a newline at its end, and a proxy
-  password with an unescaped `#`. If you share or store server logs, look for these values and replace each one there.
+- **The log replaces a model key, the server key and a proxy password with `[removed]`.** Earlier versions could write
+  a model key or a proxy password to the log when a model request failed. Two examples are a key with a newline at its
+  end, and a proxy password with an unescaped `#`. If you share or store server logs, look for these values. Change
+  each key and password that you find there.
 
 ### Counts, regions and prices
 
@@ -74,7 +76,7 @@ A replaced database or bucket can lose its data.
 - **An RDS disk and an ECS task count are the same in the price and the export.** An RDS disk has 20 GB at least, unless
   the design sets `allocated_storage`. An ECS price without a count now covers one task. Before, it covered three. A
   CloudFormation export creates only the ECS cluster, so it does not start a task.
-- **Pricing and exports say which value they refuse, and in which component.** VM, GKE node and ECS task counts must be
+- **Pricing and exports say what they refuse, and in which component.** VM, GKE node and ECS task counts must be
   whole numbers. The same applies to the disk size of Cloud SQL and RDS. `availability_type` must be `ZONAL` or
   `REGIONAL`. An export also refuses config text with a character such as `&` or `;`. The CLI and the MCP tools show
   the reason. The web API returns 422 with it. The MCP cost tools now refuse a negative or non-numeric quantity, as the
@@ -88,22 +90,56 @@ A replaced database or bucket can lose its data.
   the counts by itself. Use `--workload-profile` to see the price for another size.
 - **A comparison stays in the same part of the world.** A design in `europe-west4` compares with `eu-west-1`, not with
   `us-east-1`. South America and Canada compare with the United States. `compare` shows the region of each provider.
-  `cost --compare` does not show it.
+  The table of `cost --compare` does not show it.
+- **`cost --compare` works with `--json`.** Before, the JSON output left out the other providers. Both commands now
+  refuse a misspelled provider.
 - **A comparison with another cloud keeps the node count and the disk size of the design.** If GKE must start more
-  nodes, the list of differences shows both numbers. The MCP tool `compare_providers` no longer needs a model key.
+  nodes, the list of differences shows both numbers. The compared design does not carry the check results of the
+  first design. The MCP tool `compare_providers` no longer needs a model key.
 - A list or a mapping as a size or database class no longer stops an estimate. The estimate lists that
   component as unpriced.
 - **`cloudwright cost` calculates the price again by default.** Use `--saved` to see the price in the file.
 - **A total with an unknown price says so.** The `cost` and `compare` commands show `Unknown` or a subtotal.
-  The web API and the MCP tool `estimate_cost` keep a numeric total. With `require_known`, they leave out a part without
-  a real price and list it in `unpriced_components`. Without it, that part has a placeholder price with low confidence.
+  The web API and the MCP tool `estimate_cost` keep a numeric total. With `require_known`, they leave out a part with
+  an unknown service or size, and list it in `unpriced_components`. Without it, that part has a placeholder price with
+  low confidence. A typical price with low confidence stays in the total in both cases.
 - **A price for a Google Cloud or Azure region without catalog prices has low confidence.** The estimate shows
   the region. An AWS price for such a region has medium confidence at most.
 - **A typical price for a database or a cache has low confidence.** The estimate uses one if the design does not have a
   class, or if the catalog does not have the class. Before, it looked like a catalog price. Cloud SQL without a tier has
-  the price of `db-f1-micro`, because the export creates that tier.
+  the price of `db-f1-micro`, and RDS without a class has the price of `db.t3.medium`. The exports create these sizes.
 - **`cost --focus` writes the region of each component.** It warns about each part without a price, because the CSV
   does not have a row for it.
+
+### Design requirements
+
+- **A new design says if it misses your budget.** It carries four results: budget, region, availability and policy.
+  Each one is `met`, `violated` or `unknown`. See [Design requirements](docs/design-requirements.md).
+- **An automatic fix keeps the region, the services and the instance counts of the design.** If the checks find a
+  serious problem in a new design, Cloudwright asks the model once to fix it. Before, the fix could also change these.
+- A bundled template has its own instance counts and sizes. If your request names another number, change it with
+  `cloudwright modify` or in the file.
+- `cloudwright design` has `--availability`, `--pricing-tier` and `--workload-profile`. It prints the results and the
+  pricing confidence, and puts the results in `data.requirements`. A violated result does not change the exit status,
+  which stays 0. Read the results in a script.
+- `--provider` and `--region` have no default now, also in the MCP design tool and the web API. A provider is a
+  requirement only if you give it, or if the description mentions one. In other cases, the model chooses the cloud from
+  the services and the region of the request. If they do not show a cloud, it uses AWS. A region is a requirement only
+  if you give it.
+- The web cost API accepts `pricing_tier`, `workload_profile`, `require_known` and `assess_requirements`. An
+  assessment uses the rate and the workload of the design, unless the request sets them.
+- The price of a new design leaves out a part without a known price, and `unpriced_components` lists it. Before, that
+  part had a placeholder price.
+- The MCP `compare_providers` tool uses the local service mappings and needs no model key.
+- A request that a bundled template matches runs without a model key.
+- **The web streams no longer send the text of an unexpected error to the browser.** They send
+  `Internal server error`, and the server log has the cause.
+- The web design, modify and chat routes do not return a design with NaN or Infinity, because a browser cannot read
+  it. The modify routes refuse a bad quantity in your design. The plain routes answer 422 with the reason.
+- `POST /api/modify` answers 400 for a design that does not match the schema. Before, it answered 500.
+- The MCP design tool and `POST /api/design` accept `availability`, like the CLI.
+- A chosen provider without its key now says which variable is not set. Cloudwright removes spaces and newlines
+  around a model key.
 
 ### Added
 
@@ -162,6 +198,9 @@ A replaced database or bucket can lose its data.
   template held only the last one. It keeps its key, and the others get a number.
 - **The help for the PDF report shows the right package, `cloudwright-ai[pdf]`.** `cloudwright` on PyPI is a different
   project.
+- **An error in the terminal keeps text in square brackets.** An install command such as
+  `pip install 'cloudwright-ai[web]'` lost the part in brackets.
+- `cloudwright databricks-validate` without the Databricks package shows the install command. It stopped with a traceback.
 - D2 draws a design with an empty name.
 - A D2 label drops invisible text direction marks. In 1.10.1, each mark became a space.
 - The `cloudwright-ai-mcp` package has a start command of the same name, so `uvx cloudwright-ai-mcp` and the MCP

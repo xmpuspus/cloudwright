@@ -35,7 +35,8 @@ _RETRYABLE = (
 
 class OpenAILLM(BaseLLM):
     def __init__(self, api_key: str | None = None):
-        resolved_key = api_key or os.environ.get("OPENAI_API_KEY")
+        # The SDK puts a key with a newline into its error text, which reaches the server log.
+        resolved_key = (api_key or os.environ.get("OPENAI_API_KEY", "")).strip() or None
         self.client = openai.OpenAI(api_key=resolved_key, timeout=180.0)
         self._async_client: openai.AsyncOpenAI | None = None
         self._api_key = resolved_key

@@ -6,6 +6,7 @@ from typing import Annotated
 import typer
 from cloudwright import ArchSpec
 from cloudwright.cost import CostEngine
+from cloudwright.providers import PROVIDERS
 from cloudwright.spec import Alternative
 from rich.console import Console
 from rich.markup import escape
@@ -16,13 +17,20 @@ from cloudwright_cli.output import emit_success, err_console, is_json_mode
 console = Console()
 
 
+def read_providers(names: str, option: str) -> list[str]:
+    providers = [name.strip().lower() for name in names.split(",") if name.strip()]
+    if unknown := [name for name in providers if name not in PROVIDERS]:
+        raise typer.BadParameter(f"Unknown: {', '.join(unknown)}. Use {', '.join(PROVIDERS)}.", param_hint=option)
+    return providers
+
+
 def compare(
     ctx: typer.Context,
     spec_file: Annotated[Path, typer.Argument(help="Path to spec YAML file", exists=True)],
     providers: Annotated[str, typer.Option(help="Comma-separated target providers")],
 ) -> None:
     """Compare an architecture across multiple cloud providers."""
-    target_providers = [p.strip() for p in providers.split(",") if p.strip()]
+    target_providers = read_providers(providers, "--providers")
     if not target_providers:
         err_console.print("[red]Error:[/red] --providers requires at least one provider")
         raise typer.Exit(1)
@@ -89,10 +97,10 @@ def compare(
     totals_table.add_column("Monthly Total", justify="right")
     totals_table.add_column("Priced Subtotal", justify="right")
     totals_table.add_column("Confidence", justify="center")
-    totals_table.add_column("Key Differences", style="dim")
+    totals_table.add_column("Key Differences", style="dim", overflow="fold")
 
     for alt in comparisons:
-        diffs = "(baseline)" if alt is baseline else ", ".join(alt.key_differences[:3])
+        diffs = "(baseline)" if alt is baseline else ", ".join(alt.key_differences)
         totals_table.add_row(
             alt.provider.upper(),
             escape(regions[alt.provider]),

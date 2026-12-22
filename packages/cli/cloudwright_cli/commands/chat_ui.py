@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from cloudwright import ArchSpec
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 console = Console()
@@ -69,6 +70,6 @@ def print_cost_summary(spec: ArchSpec) -> None:
     table.add_column("Notes", style="dim")
 
     for item in spec.cost_estimate.breakdown:
-        table.add_row(item.component_id, f"${item.monthly:,.2f}", item.notes)
+        table.add_row(item.component_id, f"${item.monthly:,.2f}", escape(item.notes))
 
     console.print(table)

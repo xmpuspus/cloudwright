@@ -6,14 +6,16 @@ import asyncio
 import logging
 from typing import Literal
 
+from cloudwright.errors import SpecValueError
 from cloudwright.session import ConversationSession
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 import cloudwright_web.singletons as _singletons
 from cloudwright_web.middleware import check_api_key, check_rate_limit, error_response
-from cloudwright_web.streaming import sse_event
+from cloudwright_web.routers.design import check_model_design
+from cloudwright_web.streaming import sse_event, stream_error_event
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -74,9 +76,12 @@ async def chat(req: ChatRequest, request: Request):
             "usage": session.last_usage,
         }
         if spec:
+            check_model_design(spec)
             result["spec"] = spec.model_dump(exclude_none=True)
             result["yaml"] = spec.to_yaml()
         return result
+    except SpecValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
     except RuntimeError as e:
         if "No LLM provider" in str(e):
             return error_response("missing_api_key", str(e), "Set an LLM provider API key in your environment", 503)
@@ -94,8 +99,12 @@ async def chat_stream(req: ChatRequest, request: Request):
         return err
 
     async def event_generator():
-        architect = _singletons.get_architect()
-        session = ConversationSession(llm=architect.llm)
+        try:
+            architect = _singletons.get_architect()
+            session = ConversationSession(llm=architect.llm)
+        except Exception as e:
+            yield stream_error_event(e, "Architect setup failed")
+            return
 
         for msg in req.history:
             if msg.role != "user":
@@ -141,6 +150,7 @@ async def chat_stream(req: ChatRequest, request: Request):
             spec = session.current_spec
             done_kwargs: dict = {"usage": session.last_usage}
             if spec:
+                check_model_design(spec)
                 done_kwargs["data"] = spec.model_dump(exclude_none=True)
                 done_kwargs["yaml"] = spec.to_yaml()
             yield sse_event("done", **done_kwargs)
@@ -150,7 +160,6 @@ async def chat_stream(req: ChatRequest, request: Request):
             # listening, and yielding into a closed connection raises again.
             raise
         except Exception as e:
-            log.exception("Chat stream failed")
-            yield sse_event("error", message=str(e))
+            yield stream_error_event(e, "Chat stream failed")
 
     return StreamingResponse(event_generator(), media_type="text/event-stream", headers=_SSE_HEADERS)

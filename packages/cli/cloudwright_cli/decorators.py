@@ -4,11 +4,8 @@ import functools
 from typing import Any, Callable
 
 import typer
-from rich.console import Console
 
-from cloudwright_cli.output import emit_error
-
-err_console = Console(stderr=True)
+from cloudwright_cli.output import emit_error, print_error
 
 
 def cloudwright_command(json_output: bool = True, dry_run: bool = False) -> Callable:
@@ -45,7 +42,7 @@ def cloudwright_command(json_output: bool = True, dry_run: bool = False) -> Call
                     # Commands without a ctx param (e.g. mcp_serve) can't
                     # report JSON mode or verbosity — fall back to a plain
                     # stderr message.
-                    err_console.print(f"[red]Error:[/red] {e}")
+                    print_error(e)
                     raise typer.Exit(1) from None
                 emit_error(ctx, e)
 

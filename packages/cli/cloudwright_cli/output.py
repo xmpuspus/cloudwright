@@ -9,12 +9,18 @@ from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 # stdout for data, stderr for diagnostics/errors
 out_console = Console()
 err_console = Console(stderr=True)
 
 _BLOCKED_PREFIXES = ("/etc", "/usr", "/var", "/System", "/Library")
+
+
+def print_error(text: object) -> None:
+    """Print an error on stderr. Text in square brackets, such as "cloudwright-ai[web]", shows as written."""
+    err_console.print(f"[red]Error:[/red] {escape(str(text))}")
 
 
 def emit_success(ctx: typer.Context, data: Any) -> None:
@@ -52,7 +58,7 @@ def emit_error(
             envelope["error"]["action"] = action
         print(json.dumps(envelope, indent=2, default=str))
     else:
-        err_console.print(f"[red]Error:[/red] {msg}")
+        print_error(msg)
         if action:
             err_console.print(f"[dim]Fix: {action}[/dim]")
 
@@ -73,8 +79,17 @@ def emit_dry_run(ctx: typer.Context, info: dict) -> None:
         emit_success(ctx, {"dry_run": info})
     else:
         err_console.print("[yellow]DRY RUN[/yellow] -- no LLM API call will be made\n")
+        if info.get("template"):
+            err_console.print(f"  Template: {info['template']}")
         if info.get("model"):
             err_console.print(f"  Model: {info['model']}")
+        elif info.get("stages"):
+            err_console.print("  Model provider: unavailable")
+        for stage in info.get("stages", [])[1:]:
+            if stage["model"]:
+                err_console.print(
+                    f"  {stage['name'].capitalize()}: {stage['model']} ({stage['max_tokens']:,} output tokens)"
+                )
         if info.get("estimated_tokens"):
             err_console.print(f"  Estimated input tokens: ~{info['estimated_tokens']:,}")
         if info.get("max_tokens"):
@@ -162,7 +177,7 @@ def _classify_error(e: Exception) -> str:
         return "invalid_yaml"
     if "validation" in type(e).__name__.lower():
         return "validation_error"
-    if isinstance(e, ValueError):
+    if isinstance(e, (ValueError, typer.BadParameter)):
         return "value_error"
     if isinstance(e, PermissionError):
         return "permission_denied"

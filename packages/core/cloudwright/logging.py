@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -17,19 +18,35 @@ _BREAKS = re.compile(r"""[^!-~]|[#/?"'\\]""")
 
 def _secrets() -> list[str]:
     values = [os.environ.get(name, "") for name in _KEYS]
-    for name in (*_PROXIES, *map(str.lower, _PROXIES)):
-        user_and_password = os.environ.get(name, "").rpartition("@")[0].partition("://")[2]
-        values.append(user_and_password.partition(":")[2])
+    for name, value in os.environ.items():
+        # Python reads a proxy name in any mix of capitals, and an address without "http://".
+        if name.upper() in _PROXIES:
+            user_and_password = value.rpartition("@")[0].split("://", 1)[-1]
+            values.append(user_and_password.partition(":")[2])
     parts = {part for value in values for part in (value, *_BREAKS.split(value)) if len(part) > 3}
     return sorted(parts, key=len, reverse=True)
 
 
+def _without(secrets: list[str], value: object) -> object:
+    if isinstance(value, dict):
+        return {_without(secrets, key): _without(secrets, item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_without(secrets, item) for item in value]
+    if isinstance(value, str):
+        for secret in secrets:
+            value = value.replace(secret, "[removed]")
+    return value
+
+
 class _Formatter(structlog.stdlib.ProcessorFormatter):
     def format(self, record: logging.LogRecord) -> str:
-        text = super().format(record)
-        for secret in _secrets():
-            text = text.replace(secret, "[removed]")
-        return text
+        return _without(_secrets(), super().format(record))
+
+
+class _JsonFormatter(structlog.stdlib.ProcessorFormatter):
+    def format(self, record: logging.LogRecord) -> str:
+        # JSON writes some characters of a secret in another form, so the values change and not the line.
+        return json.dumps(_without(_secrets(), json.loads(super().format(record))))
 
 
 def configure_logging() -> None:
@@ -41,8 +58,10 @@ def configure_logging() -> None:
     log_format = os.environ.get("CLOUDWRIGHT_LOG_FORMAT", "console")
 
     if log_format == "json":
+        formatter_class = _JsonFormatter
         renderers = [structlog.processors.format_exc_info, structlog.processors.JSONRenderer()]
     else:
+        formatter_class = _Formatter
         # The default traceback also prints local variables, and one of them can hold a model key.
         renderers = [structlog.dev.ConsoleRenderer(exception_formatter=structlog.dev.plain_traceback)]
 
@@ -60,7 +79,7 @@ def configure_logging() -> None:
         cache_logger_on_first_use=True,
     )
 
-    formatter = _Formatter(
+    formatter = formatter_class(
         processors=[
             structlog.stdlib.ProcessorFormatter.remove_processors_meta,
             *renderers,

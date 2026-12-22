@@ -4,6 +4,7 @@ from cloudwright import ConversationSession
 from rich.console import Console
 from rich.live import Live
 from rich.markdown import Markdown
+from rich.markup import escape
 
 console = Console()
 
@@ -48,4 +49,4 @@ def format_error(exc: Exception) -> str:
         return "[yellow]Request timed out, try a simpler request.[/yellow]"
     if isinstance(exc, ValueError):
         return "[red]Failed to parse architecture, try rephrasing.[/red]"
-    return f"[red]Error:[/red] {exc}"
+    return f"[red]Error:[/red] {escape(msg)}"

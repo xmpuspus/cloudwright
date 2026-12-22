@@ -27,9 +27,15 @@ from cloudwright.providers import (
     supports_service,
     vm_count,
 )
-from cloudwright.providers.aws import ec2_instance_type, ecs_task_count, rds_storage_gb
+from cloudwright.providers.aws import ec2_instance_type, ecs_task_count, rds_instance_class, rds_storage_gb
 from cloudwright.providers.azure import virtual_machine_size
-from cloudwright.providers.gcp import GKE_NODE_COUNT_KEYS, cloud_sql_storage_gb, compute_machine_type, gke_node_count
+from cloudwright.providers.gcp import (
+    GKE_NODE_COUNT_KEYS,
+    cloud_sql_storage_gb,
+    cloud_sql_tier,
+    compute_machine_type,
+    gke_node_count,
+)
 from cloudwright.quantities import PRICING_QUANTITIES
 from cloudwright.registry import ServiceRegistry, get_registry
 from cloudwright.spec import Alternative, ArchSpec, Component, ComponentCost, Connection, CostEstimate
@@ -816,7 +822,9 @@ class CostEngine:
             moved = []
             if region != source_region and source_region not in REGION_MAP.get(spec_provider, {}):
                 moved = [f"Region {region} in place of {source_region}"]
-            metadata = {key: value for key, value in spec.metadata.items() if key != "gcp_region"}
+            # These entries describe the design on its own cloud: its place, Terraform modules and check results.
+            source_only = {"gcp_region", "modules", "requirements", "design_pricing", "critique"}
+            metadata = {key: value for key, value in spec.metadata.items() if key not in source_only}
             mapped_components: list[Component] = []
             differences: list[str] = []
             missing_sizes: list[str] = []
@@ -834,10 +842,11 @@ class CostEngine:
                     for key, value in _exported_config(comp, spec, defaults=not workload_profile).items()
                     if key not in _COMPONENT_LOCATION_KEYS
                 }
-                nodes = config.get("count")
+                nodes = config.get("count", config.get("desired_count"))
                 if service == "gke" and not any(key in config for key in GKE_NODE_COUNT_KEYS):
                     if type(nodes) in (int, float) and nodes >= 1 and not nodes % 1:
-                        config["node_count"] = config.pop("count")
+                        config = {key: value for key, value in config.items() if key not in ("count", "desired_count")}
+                        config["node_count"] = nodes
                 if equivalent:
                     vm = (
                         VM_SERVICES.get(source_provider) == comp.service and VM_SERVICES.get(target_provider) == service
@@ -875,10 +884,11 @@ class CostEngine:
                         config[field] = _GCP_COMPARISON_ZONES[region] if field == "zone" else region
                 mapped = comp.model_copy(update={"service": service, "provider": target_provider, "config": config})
                 mapped_components.append(mapped)
-                if target_provider == "gcp" and service == "gke" and "node_count" in config:
+                authored = next((config[key] for key in GKE_NODE_COUNT_KEYS if key in config), None)
+                if target_provider == "gcp" and service == "gke" and authored is not None:
                     nodes = gke_nodes(mapped, spec)[1]
-                    if nodes != config["node_count"]:
-                        moved.append(f"{nodes} nodes in place of {config['node_count']} for {comp.id}")
+                    if nodes != authored:
+                        moved.append(f"{nodes} nodes in place of {authored} for {comp.id}")
 
             alt_spec = spec.model_copy(
                 update={
@@ -908,7 +918,7 @@ class CostEngine:
                     spec=alt_spec.model_copy(update={"cost_estimate": alt_estimate}),
                     pricing_confidence=alt_estimate.pricing_confidence,
                     pricing_confidence_detail=alt_estimate.pricing_confidence_detail,
-                    key_differences=(moved + missing_sizes + differences)[:5],
+                    key_differences=moved + (missing_sizes + differences)[:5],
                 )
             )
 
@@ -1009,6 +1019,8 @@ class CostEngine:
                 config = {**config, "instance_type": sku}
         if (provider, comp.service) == ("aws", "ecs") and ecs_task_count(config) == 0:
             return 0.0, "high", False
+        if (provider, comp.service) == ("aws", "rds"):
+            config = {**config, "instance_class": rds_instance_class(config)}
         cloud_sql = provider == "gcp" and comp.service == "cloud_sql"
         by_class = comp.service in _RELATIONAL_DATABASES or comp.service in _CACHES
         base: float | None = None
@@ -1172,6 +1184,10 @@ class CostEngine:
                 parts.append(vm_size)
         elif comp.service == "gke" and "node_count" in config:
             parts.append(f"{config['node_count']} nodes")
+        elif provider == "aws" and comp.service == "rds":
+            parts.append(rds_instance_class(config))
+        elif provider == "gcp" and comp.service == "cloud_sql":
+            parts.append(cloud_sql_tier(config))
         elif "instance_type" in config:
             parts.append(config["instance_type"])
         elif "instance_class" in config:

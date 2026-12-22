@@ -17,7 +17,7 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
-from cloudwright_cli.output import emit_success, err_console, is_json_mode, validate_output_path
+from cloudwright_cli.output import emit_success, err_console, is_json_mode, print_error, validate_output_path
 from cloudwright_cli.utils import handle_error
 
 console = Console()
@@ -72,9 +72,7 @@ def import_live(
         try:
             from cloudwright.importer.live_aws import LiveImportError
         except ImportError as exc:
-            err_console.print(
-                "[red]Live import core is unavailable.[/red] Install with: pip install 'cloudwright-ai[live-import]'"
-            )
+            print_error("live import is not available. Install it with: pip install 'cloudwright-ai[live-import]'")
             raise typer.Exit(code=1) from exc
 
         json_mode = is_json_mode(ctx)
@@ -126,7 +124,7 @@ def import_live(
                 )
                 scope_label = subscription or "subscription"
         except LiveImportError as exc:
-            err_console.print(f"[red]error:[/red] {exc}")
+            print_error(exc)
             raise typer.Exit(code=1) from exc
 
         if name:

@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote
 from cloudwright.exporter.text import db_identifier
 from cloudwright.providers import vm_count
-from cloudwright.providers.aws import ec2_instance_type, ecs_task_count, rds_storage_gb
+from cloudwright.providers.aws import ec2_instance_type, ecs_task_count, rds_instance_class, rds_storage_gb
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -88,7 +88,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
 
     elif svc == "rds":
         engine = cfg.get("engine", "mysql")
-        instance_class = cfg.get("instance_class", "db.t3.medium")
+        instance_class = rds_instance_class(cfg)
         # Multi-AZ when this is a data/database tier with replicated topology
         # or the user explicitly requested it.
         wants_multi_az = bool(cfg.get("multi_az") or (c.tier >= 3 and (cfg.get("replicas") or 0) > 0))

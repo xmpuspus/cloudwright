@@ -7,10 +7,11 @@ import hashlib
 import json
 import logging
 import time
+from dataclasses import replace
 
 from cloudwright import ArchSpec
-from cloudwright.catalog import _PRICING_MULTIPLIERS
 from cloudwright.cost import MAX_COMPARISON_PROVIDERS, VALID_WORKLOAD_PROFILES, check_pricing_quantities
+from cloudwright.design_constraints import PRICING_TIERS, assess_design, saved_design_options
 from cloudwright.errors import SpecValueError
 from cloudwright.providers import PROVIDERS
 from fastapi import APIRouter, HTTPException, Request
@@ -92,6 +93,7 @@ class CostRequest(BaseModel):
     require_known: bool = False
     pricing_tier: str = "on_demand"
     workload_profile: str | None = None
+    assess_requirements: bool = False
 
     @field_validator("compare_providers")
     @classmethod
@@ -104,7 +106,7 @@ class CostRequest(BaseModel):
     @field_validator("pricing_tier")
     @classmethod
     def validate_pricing_tier(cls, value: str) -> str:
-        if value not in _PRICING_MULTIPLIERS:
+        if value not in PRICING_TIERS:
             raise ValueError("Unsupported pricing tier")
         return value
 
@@ -128,17 +130,31 @@ async def cost(req: CostRequest, request: Request):
             return err
         check_pricing_quantities(spec)
         pricing = {
-            "require_known": req.require_known,
+            "require_known": req.require_known or req.assess_requirements,
             "pricing_tier": req.pricing_tier,
             "workload_profile": req.workload_profile,
         }
-        cached = cache.get_cost(spec_dict, **pricing)
-        if cached is None:
-            estimate = await asyncio.to_thread(_singletons.get_cost_engine().estimate, spec, **pricing)
-            cached = estimate.model_dump()
-            cache.set_cost(spec_dict, cached, **pricing)
-        result = {"estimate": cached}
-        if req.compare_providers:
+        if req.assess_requirements:
+            # A requirement belongs to the rate and the workload of the design, unless the request sets others.
+            options = saved_design_options(spec)
+            if "pricing_tier" in req.model_fields_set:
+                options = replace(options, pricing_tier=req.pricing_tier)
+            if req.workload_profile:
+                options = replace(options, workload_profile=req.workload_profile)
+            pricing.update(pricing_tier=options.pricing_tier, workload_profile=options.workload_profile)
+            assessed = await asyncio.to_thread(assess_design, spec, options)
+            result = {
+                "estimate": assessed.cost_estimate,
+                "requirements": assessed.metadata["requirements"],
+            }
+        else:
+            cached = cache.get_cost(spec_dict, **pricing)
+            if cached is None:
+                estimate = await asyncio.to_thread(_singletons.get_cost_engine().estimate, spec, **pricing)
+                cached = estimate.model_dump()
+                cache.set_cost(spec_dict, cached, **pricing)
+            result = {"estimate": cached}
+        if req.compare_providers and result["estimate"] is not None:
             alternatives = await asyncio.to_thread(
                 _singletons.get_cost_engine().compare_providers, spec, req.compare_providers, **pricing
             )

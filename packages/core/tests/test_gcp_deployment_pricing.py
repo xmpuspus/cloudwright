@@ -6,8 +6,10 @@ import pytest
 from cloudwright.catalog import Catalog
 from cloudwright.cost import CostEngine
 from cloudwright.deployment_regions import gcp_resource_location
+from cloudwright.design_constraints import DesignOptions, assess_design
 from cloudwright.exporter.pulumi import render_pulumi_python, render_pulumi_ts
 from cloudwright.exporter.terraform import render
+from cloudwright.parsing import _parse_arch_spec
 from cloudwright.spec import ArchSpec, Component, Constraints
 from cloudwright.validator import Validator
 
@@ -276,6 +278,33 @@ def test_regional_quote_follows_provider_override_and_explicit_compute_zone(regi
     assert override_quote.unpriced_components == []
 
 
+@pytest.mark.parametrize("legacy_alias", [None, "e2-medium"])
+def test_generated_compute_price_uses_the_exported_machine_type(regional_catalog, legacy_alias):
+    machine = {"machine_type": "n2-standard-8", "zone": "europe-west2-a"}
+    if legacy_alias:
+        machine["instance_type"] = legacy_alias
+    spec = _parse_arch_spec(
+        {
+            "name": "Explicit compute size",
+            "provider": "gcp",
+            "region": "europe-west2",
+            "components": [
+                {"id": "web", "label": "Web", "service": "compute_engine", "provider": "gcp", "config": machine}
+            ],
+        },
+        None,
+        workload_profile="sandbox",
+    )
+    assert spec.components[0].config.get("instance_type") == legacy_alias
+    assert 'machine_type="n2-standard-8"' in render(spec).replace(" ", "")
+    assert 'machine_type="n2-standard-8"' in render_pulumi_python(spec)
+    assert 'machineType: "n2-standard-8"' in render_pulumi_ts(spec)
+    quote = CostEngine(catalog=regional_catalog).estimate(spec, require_known=True)
+    assert quote.unpriced_components == []
+    assert quote.monthly_total == 1460.0
+    assert quote.breakdown[0].notes == "n2-standard-8"
+
+
 def test_legacy_compute_instance_alias_remains_exportable_and_priceable(regional_catalog):
     spec = ArchSpec(
         name="Legacy GCP compute",
@@ -315,6 +344,22 @@ def test_cloud_sql_exports_and_prices_a_nondefault_legacy_instance_class(regiona
     assert 'tier="db-custom-4-16384"' in render_pulumi_python(spec)
     assert 'tier: "db-custom-4-16384"' in render_pulumi_ts(spec)
     assert CostEngine(catalog=regional_catalog).estimate(spec, require_known=True).monthly_total == 2920.0
+
+
+def test_cloud_sql_regional_cost_can_exceed_the_design_budget(regional_catalog, monkeypatch):
+    engine = CostEngine(catalog=regional_catalog)
+    monkeypatch.setattr("cloudwright.design_constraints.CostEngine", lambda: engine)
+    options = DesignOptions(provider="gcp")
+    config = {"tier": "db-f1-micro", "storage_gb": 0}
+    zonal = _cloud_sql_spec({**config, "availability_type": "ZONAL"})
+    zonal.constraints = Constraints(budget_monthly=1000)
+    regional = _cloud_sql_spec({**config, "availability_type": "REGIONAL"})
+    regional.constraints = zonal.constraints
+    for spec, status, overrun in ((zonal, "met", 0.0), (regional, "violated", 460.0)):
+        priced = assess_design(spec, options)
+        budget = next(result for result in priced.metadata["requirements"] if result["name"] == "budget")
+        assert budget["status"] == status
+        assert budget["overrun"] == overrun
 
 
 @pytest.mark.parametrize(

@@ -11,7 +11,7 @@ import yaml
 from cloudwright.errors import SpecValueError
 from cloudwright.exporter.text import db_identifier
 from cloudwright.providers import vm_count
-from cloudwright.providers.aws import ec2_instance_type, rds_storage_gb
+from cloudwright.providers.aws import ec2_instance_type, rds_instance_class, rds_storage_gb
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -82,7 +82,7 @@ def _build_properties(c: "Component", components: list["Component"]) -> dict[str
     if svc == "rds":
         return {
             "DBInstanceIdentifier": db_identifier(c, components, lower=False),
-            "DBInstanceClass": cfg.get("instance_class", "db.t3.medium"),
+            "DBInstanceClass": rds_instance_class(cfg),
             "Engine": cfg.get("engine", "mysql"),
             "AllocatedStorage": str(rds_storage_gb(cfg)),
             "MasterUsername": {"Ref": "DBUsername"},

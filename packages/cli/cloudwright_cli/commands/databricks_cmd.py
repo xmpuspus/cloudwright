@@ -6,6 +6,8 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from cloudwright_cli.output import print_error
+
 console = Console()
 
 
@@ -34,10 +36,7 @@ def databricks_validate(
 
         adapter = DatabricksWorkspaceAdapter(host=host, token=token)
     except ImportError:
-        console.print(
-            "[red]Error:[/red] databricks-sdk not installed. Run: pip install cloudwright-ai[databricks]",
-            err=True,
-        )
+        print_error("databricks-sdk is not installed. Run: pip install 'cloudwright-ai[databricks]'")
         raise typer.Exit(1)
 
     with console.status(f"Validating {len(dbx_components)} Databricks component(s)..."):

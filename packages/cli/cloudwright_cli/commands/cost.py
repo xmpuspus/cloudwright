@@ -11,6 +11,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from cloudwright_cli.commands.compare import read_providers
 from cloudwright_cli.output import emit_success, err_console, is_json_mode
 
 console = Console()
@@ -57,6 +58,7 @@ def cost(
             )
             raise typer.Exit(1)
 
+    providers = read_providers(compare, "--compare") if compare else []
     spec = ArchSpec.from_file(spec_file)
     tier = pricing_tier or "on_demand"
 
@@ -96,6 +98,13 @@ def cost(
         if spec.cost_estimate.unpriced_components:
             estimate["monthly_total"] = None
         payload: dict = {"estimate": estimate, "source": "saved" if saved else "current"}
+        if providers:
+            alternatives = CostEngine().compare_providers(
+                spec, providers, pricing_tier=tier, workload_profile=workload_profile, require_known=True
+            )
+            payload["alternatives"] = [
+                {**alt.model_dump(exclude={"spec"}), "region": alt.spec.cost_estimate.region} for alt in alternatives
+            ]
         if carbon:
             from cloudwright.carbon import estimate_carbon
 
@@ -103,8 +112,7 @@ def cost(
         emit_success(ctx, payload)
         return
 
-    if compare:
-        providers = [p.strip().lower() for p in compare.split(",") if p.strip()]
+    if providers:
         _print_multi_cloud_table(spec, providers, tier, workload_profile)
     else:
         _print_single_cost_table(spec)
@@ -125,9 +133,9 @@ def _print_single_cost_table(spec: ArchSpec) -> None:
     if est.region_multiplier != 1.0:
         region_note = f" (region multiplier: {est.region_multiplier:.2f}x vs us-east-1)"
 
-    title = f"Cost Breakdown — {spec.name}{region_note}"
+    title = f"Cost Breakdown — {escape(spec.name)}{region_note}"
     if est.unpriced_components:
-        console.print(f"Total unknown. No price for {', '.join(est.unpriced_components)}.")
+        console.print(f"Total unknown. No price for {escape(', '.join(est.unpriced_components))}.")
     if est.omitted_transfer_connections:
         console.print(f"Transfer volumes were unavailable for {len(est.omitted_transfer_connections)} connections.")
     if est.unpriced_components or est.omitted_transfer_connections:
@@ -146,17 +154,17 @@ def _print_single_cost_table(spec: ArchSpec) -> None:
         svc_label = comp.service if comp else item.service
         conf_style = conf_styles.get(item.confidence, "red")
         table.add_row(
-            item.component_id,
-            svc_label,
+            escape(item.component_id),
+            escape(svc_label),
             f"${item.monthly:,.2f}",
-            f"[{conf_style}]{item.confidence}[/{conf_style}]",
-            item.notes,
+            f"[{conf_style}]{escape(item.confidence)}[/{conf_style}]",
+            escape(item.notes),
         )
 
     console.print(table)
 
     prices_as_of = est.prices_as_of or est.as_of
-    console.print(f"[dim]Prices as of {prices_as_of}. {est.pricing_confidence_detail}.[/dim]")
+    console.print(f"[dim]Prices as of {escape(prices_as_of)}. {escape(est.pricing_confidence_detail)}.[/dim]")
 
     if est.pricing_confidence != "high":
         console.print(
@@ -180,7 +188,7 @@ def _print_multi_cloud_table(
             if alt.spec:
                 alternatives_map[alt.provider] = alt.spec
 
-    table = Table(title=f"Multi-Cloud Comparison — {spec.name}")
+    table = Table(title=f"Multi-Cloud Comparison — {escape(spec.name)}")
     table.add_column("Component", style="cyan")
 
     for p in all_providers:
@@ -227,7 +235,7 @@ def _print_multi_cloud_table(
 
 
 def _print_carbon_table(spec: ArchSpec, carbon: dict) -> None:
-    table = Table(title=f"Carbon Estimate — {spec.name} ({carbon['region']})")
+    table = Table(title=f"Carbon Estimate — {escape(spec.name)} ({escape(carbon['region'])})")
     table.add_column("Component", style="cyan")
     table.add_column("Service")
     table.add_column("Watts", justify="right")
@@ -237,7 +245,7 @@ def _print_carbon_table(spec: ArchSpec, carbon: dict) -> None:
     for item in carbon["breakdown"]:
         table.add_row(
             item["component_id"],
-            item["service"],
+            escape(item["service"]),
             f"{item['watts']:.1f}",
             f"{item['kwh_per_month']:.2f}",
             f"{item['kg_co2e_per_month']:.3f}",

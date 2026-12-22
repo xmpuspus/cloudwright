@@ -13,11 +13,13 @@ from cloudwright.session_store import SessionStore
 from rich.console import Console
 from rich.live import Live
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Prompt
 from rich.rule import Rule
 from rich.syntax import Syntax
 
+from ..output import print_error
 from .chat_session import default_session_id, maybe_save_on_quit
 from .chat_streaming import format_error, is_rate_limit, is_timeout
 from .chat_ui import _HELP, print_cost_summary, print_diff, run_validate
@@ -49,9 +51,7 @@ def _launch_web(port: int = DEFAULT_WEB_PORT) -> None:
         import cloudwright_web  # type: ignore
         import uvicorn
     except ImportError:
-        console.print(
-            "[red]Error:[/red] cloudwright-web is not installed.\nInstall it with: pip install 'cloudwright-ai[web]'"
-        )
+        print_error("cloudwright-web is not installed.\nInstall it with: pip install 'cloudwright-ai[web]'")
         raise typer.Exit(1)
 
     import socket
@@ -104,7 +104,7 @@ def _run_terminal_chat(resume: str | None = None, debug: bool = False) -> None:
             session = store.load(resume)
             console.print(f"[cyan]Resumed session: {resume}[/cyan]")
             if session.current_spec:
-                console.print(f"[dim]Current architecture: {session.current_spec.name}[/dim]")
+                console.print(f"[dim]Current architecture: {escape(session.current_spec.name)}[/dim]")
         except FileNotFoundError:
             console.print(f"[yellow]Session {resume!r} not found. Starting fresh.[/yellow]")
 
@@ -162,8 +162,7 @@ def _run_terminal_chat(resume: str | None = None, debug: bool = False) -> None:
                 session = store.load(name)
                 console.print(f"[cyan]Loaded session: {name}[/cyan]")
                 if session.current_spec:
-                    console.print(Rule(f"[bold cyan]{session.current_spec.name}[/bold cyan]"))
-                    console.print(render_ascii(session.current_spec))
+                    _print_diagram(session.current_spec)
             except FileNotFoundError:
                 console.print(f"[yellow]Session {name!r} not found.[/yellow]")
             continue
@@ -174,7 +173,7 @@ def _run_terminal_chat(resume: str | None = None, debug: bool = False) -> None:
                 console.print("[dim]No saved sessions.[/dim]")
             else:
                 for s in sessions:
-                    spec_note = f"  [{s['spec_name']}]" if s.get("spec_name") else ""
+                    spec_note = escape(f"  [{s['spec_name']}]") if s.get("spec_name") else ""
                     console.print(f"  [cyan]{s['session_id']}[/cyan]  {s['turn_count']} turns{spec_note}")
             continue
 
@@ -182,15 +181,14 @@ def _run_terminal_chat(resume: str | None = None, debug: bool = False) -> None:
             if not session.current_spec:
                 console.print("[yellow]No architecture yet.[/yellow]")
             else:
-                console.print(Rule(f"[bold cyan]{session.current_spec.name}[/bold cyan]"))
-                console.print(render_ascii(session.current_spec))
+                _print_diagram(session.current_spec)
             continue
 
         if text == "/yaml":
             if not session.current_spec:
                 console.print("[yellow]No architecture yet.[/yellow]")
             else:
-                console.print(Rule(f"[bold cyan]{session.current_spec.name}[/bold cyan]"))
+                console.print(Rule(f"[bold cyan]{escape(session.current_spec.name)}[/bold cyan]"))
                 console.print(Syntax(session.current_spec.to_yaml(), "yaml", theme="monokai", word_wrap=True))
             continue
 
@@ -220,7 +218,7 @@ def _run_terminal_chat(resume: str | None = None, debug: bool = False) -> None:
                     content = session.current_spec.export("terraform")
                     console.print(Syntax(content, "hcl", theme="monokai", word_wrap=True))
                 except ValueError as e:
-                    console.print(f"[red]Error:[/red] {e}")
+                    print_error(e)
             continue
 
         if text.startswith("/export "):
@@ -235,7 +233,7 @@ def _run_terminal_chat(resume: str | None = None, debug: bool = False) -> None:
                     )
                     console.print(Syntax(content, lang, theme="monokai", word_wrap=True))
                 except ValueError as e:
-                    console.print(f"[red]Error:[/red] {e}")
+                    print_error(e)
             continue
 
         had_spec = session.current_spec is not None
@@ -287,8 +285,7 @@ def _run_terminal_chat(resume: str | None = None, debug: bool = False) -> None:
             except Exception:
                 pass
 
-        console.print(Rule(f"[bold cyan]{spec.name}[/bold cyan]"))
-        console.print(render_ascii(spec))
+        _print_diagram(spec)
 
         if spec.cost_estimate:
             print_cost_summary(spec)
@@ -299,7 +296,13 @@ def _run_terminal_chat(resume: str | None = None, debug: bool = False) -> None:
 
         suggestions = spec.metadata.get("suggestions", [])
         if suggestions:
-            console.print(f"[dim]Try: {' | '.join(repr(s) for s in suggestions[:3])}[/dim]")
+            console.print(f"[dim]Try: {escape(' | '.join(repr(s) for s in suggestions[:3]))}[/dim]")
+
+
+def _print_diagram(spec: ArchSpec) -> None:
+    """Show the name and the diagram. A label can hold square brackets, which are not markup."""
+    console.print(Rule(f"[bold cyan]{escape(spec.name)}[/bold cyan]"))
+    console.print(render_ascii(spec), markup=False)
 
 
 def _default_session_id() -> str:

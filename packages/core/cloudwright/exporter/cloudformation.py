@@ -43,7 +43,7 @@ def _resource_keys(components: list["Component"]) -> list[str]:
 
     Older exports held only the last one, so an existing stack has that component under the name.
     """
-    names = [_to_pascal(c.id) for c in components]
+    names = [_to_pascal(c.id) or "Component" for c in components]
     taken, used, keys = set(names), set(), []
     for name in reversed(names):
         key, number = name, 2

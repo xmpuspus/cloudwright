@@ -641,7 +641,7 @@ def _check_well_architected(spec: ArchSpec) -> ValidationResult:
     oversized = [
         c.id
         for c in spec.components
-        if any(tier in c.config.get("instance_type", "") for tier in ["32xlarge", "24xlarge", "16xlarge"])
+        if any(tier in str(c.config.get("instance_type")) for tier in ["32xlarge", "24xlarge", "16xlarge"])
     ]
     checks.append(
         ValidationCheck(

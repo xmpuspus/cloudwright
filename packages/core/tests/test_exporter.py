@@ -573,7 +573,8 @@ def test_cloudformation_keeps_the_capitals_of_a_database_identifier():
         (["hipaa", "soc2"], ["HIPAA", "SOC 2"]),
         ([], ["Well-Architected"]),
         (["iso27001"], ["Well-Architected"]),
-        (["pci", "PCI-DSS", "FedRAMP Moderate"], ["PCI-DSS", "FedRAMP Moderate"]),
+        (["PCI DSS", "PCI-DSS", "FedRAMP Moderate", " "], ["PCI-DSS", "FedRAMP Moderate"]),
+        (["SOC2 Type II", "SOC 2 Type II", "SOC-2"], ["SOC 2"]),
     ],
 )
 def test_compliance_export_reports_each_framework(tmp_path, frameworks, reported):
@@ -583,6 +584,7 @@ def test_compliance_export_reports_each_framework(tmp_path, frameworks, reported
     spec.constraints = Constraints(compliance=frameworks)
     report = export_spec(spec, "compliance", output=str(tmp_path / "report.md"))
     assert re.findall(r"\*\*Framework:\*\* (.+)", report) == reported
+    assert report.startswith("Not covered") is (frameworks == ["iso27001"])
     assert (tmp_path / "report.md").read_text() == report
 
 
@@ -773,7 +775,7 @@ def test_a_replica_count_that_is_text_or_empty_does_not_stop_the_review(replicas
     from cloudwright.validator import Validator
 
     spec = _sample_spec()
-    spec.components[3].config = {"replicas": replicas}
+    spec.components[3].config = {"replicas": replicas, "instance_type": replicas}
     checks = Validator().validate(spec, well_architected=True)[0].checks
 
     assert next(c for c in checks if c.name == "no_single_point_of_failure").passed is passes

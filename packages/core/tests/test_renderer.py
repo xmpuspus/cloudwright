@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from cloudwright.exporter.renderer import D2Error, DiagramRenderer
@@ -210,14 +211,18 @@ def test_render_svg_raises_when_a_run_times_out(monkeypatch, first, second):
         DiagramRenderer().render_svg(_sample_spec())
 
 
-def test_a_d2_program_that_does_not_start_is_a_d2_error(monkeypatch):
-    def refuse(command, **kwargs):
-        raise PermissionError("d2 cannot run")
-
+@pytest.mark.parametrize(
+    ("outcome", "message"),
+    [
+        ({"side_effect": PermissionError("d2 cannot run")}, "d2 cannot run"),
+        ({"return_value": subprocess.CompletedProcess([], 0, "", "")}, "failed: No such file or directory$"),
+    ],
+)
+def test_d2_without_a_start_or_an_output_file_is_a_d2_error(monkeypatch, outcome, message):
     monkeypatch.setattr("shutil.which", lambda tool: f"/fake/{tool}")
-    monkeypatch.setattr("subprocess.run", refuse)
+    monkeypatch.setattr("subprocess.run", Mock(**outcome))
 
-    with pytest.raises(D2Error, match="d2 cannot run"):
+    with pytest.raises(D2Error, match=message):
         DiagramRenderer().render_png(_sample_spec())
 
 

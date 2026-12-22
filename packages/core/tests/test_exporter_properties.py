@@ -836,6 +836,7 @@ def test_user_text_adds_no_markup_to_the_compliance_export(frameworks):
 def test_cloudformation_keeps_each_component(seed):
     rng = random.Random(seed)
     ids = ["orders_db", "orders-db", "Orders_DB", "ORDERS-db", "orders__db", "OrdersDb", "ordersdb", "orders_db2"]
+    ids += ["_", "__"]
     rng.shuffle(ids)
     types = cloudformation._CFN_TYPES
     parts = [Component(id=i, service=rng.choice(sorted(types)), provider="aws", label=i) for i in ids]

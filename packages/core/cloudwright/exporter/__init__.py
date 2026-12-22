@@ -226,7 +226,7 @@ def export_spec(
         listed = spec.constraints.compliance if spec.constraints else []
         validator = Validator()
         results, uncovered = [], []
-        for framework in dict.fromkeys(normalize_framework(name) or name for name in listed):
+        for framework in dict.fromkeys(normalize_framework(name) or name for name in listed if name.strip()):
             # The validator skips a framework that it does not know.
             found = validator.validate(spec, [framework])
             results += found

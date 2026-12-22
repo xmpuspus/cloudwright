@@ -50,16 +50,15 @@ def _run_d2(source: str, kind: str, theme: str, layout: str, timeout: int) -> by
         command = ["d2", f"--theme={_THEME_MAP.get(theme, '200')}", f"--layout={layout}", str(src), str(out)]
         try:
             result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+            if result.returncode == 0:
+                return out.read_bytes()
+            cause, detail = None, result.stderr.strip()
         except subprocess.TimeoutExpired as exc:
-            detail = f"timed out after {timeout} seconds"
-            raise D2Error(f"D2 render failed: {detail}", detail) from exc
+            cause, detail = exc, f"timed out after {timeout} seconds"
         except OSError as exc:
-            raise D2Error(f"D2 render failed: {exc}", str(exc)) from exc
-        if result.returncode != 0:
-            detail = result.stderr.strip()
-            raise D2Error(f"D2 render failed: {detail}", detail)
-
-        return out.read_bytes()
+            # D2 did not start, or it did not write a file.
+            cause, detail = exc, exc.strerror or str(exc)
+        raise D2Error(f"D2 render failed: {detail}", detail) from cause
 
 
 class DiagramRenderer:

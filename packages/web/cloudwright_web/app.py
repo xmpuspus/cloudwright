@@ -6,8 +6,10 @@ import multiprocessing
 import os
 from pathlib import Path
 
-from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -50,6 +52,15 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         )
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         return response
+
+
+async def _refuse_request(request: Request, error: RequestValidationError) -> JSONResponse:
+    """Answer 422 also for a value such as 1e400, which Python reads as infinity and JSON cannot hold."""
+    try:
+        return await request_validation_exception_handler(request, error)
+    except ValueError:
+        details = [{key: item[key] for key in ("type", "loc", "msg")} for item in error.errors()]
+        return JSONResponse({"detail": details}, status_code=422)
 
 
 def _docs_enabled() -> bool:
@@ -106,6 +117,7 @@ def create_app() -> FastAPI:
         redoc_url="/redoc" if docs_on else None,
         openapi_url="/openapi.json" if docs_on else None,
     )
+    application.add_exception_handler(RequestValidationError, _refuse_request)
 
     # RequestIdMiddleware MUST be added LAST so Starlette dispatches it FIRST
     # (Starlette runs middleware in reverse-add order). This way every later

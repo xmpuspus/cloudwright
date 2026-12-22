@@ -140,6 +140,28 @@ A replaced database or bucket can lose its data.
 - The MCP design tool and `POST /api/design` accept `availability`, like the CLI.
 - A chosen provider without its key now says which variable is not set. Cloudwright removes spaces and newlines
   around a model key.
+- A bundled template does not match a request with a region of another cloud, such as `uksouth` or `us-west-2`.
+- **The GDPR and FedRAMP region checks read the region of the design.** Before, a design in `us-east-1` passed the GDPR
+  region check if you asked for `eu-west-1`.
+
+### Design edits
+
+- **An edit keeps the settings that you do not change.** Before, `cloudwright modify`, the canvas, `/api/modify` and the
+  MCP tool lost each setting that they did not send to the model. Two examples are `allocated_storage` and `multi_az`.
+  If you edited a design with an earlier version, compare it with your copy from before the edit.
+- **An edit no longer adds safe defaults to an old component.** Before, a rename could add `count: 2` to a VM, or change
+  `auto_scaling: false` to `true`. A new component still gets the defaults.
+- An edit cannot turn encryption off. If the design lists a framework such as HIPAA, an edit also turns it on.
+- If the model leaves out a setting, a connection, a boundary or the region, the old one stays. The model must set a
+  setting to `null` to remove it. A left-out connection does not come back if only a new connection gives its two
+  components a route, such as through a new queue. It also does not come back if you ask to remove a connection.
+- If the model uses another name for a setting, such as `storage_gb` for `allocated_storage`, both names get the new
+  value.
+- An edit also keeps `gcp_project` and `gcp_region` in the metadata. If it changes the region of the design, it drops
+  `gcp_region`, and each `region`, `zone` and `location` of a component in the old region.
+- **A model does not get the text of a setting that Cloudwright does not know, such as a password.** It gets numbers,
+  switches, sizes, counts and places. It also does not get the metadata of the design. The same applies to
+  `cloudwright adr`, which sent the whole design before. For `adr`, the model still gets the reasons (`rationale`).
 
 ### Added
 

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from datetime import date
+from types import SimpleNamespace
+
 from cloudwright.spec import ArchSpec, Component, Connection
-from cloudwright_cli.commands.adr import _deterministic_adr
+from cloudwright_cli.commands.adr import _deterministic_adr, _llm_adr
 
 
 def _make_spec(name: str = "My Architecture", **kwargs) -> ArchSpec:
@@ -40,6 +43,24 @@ def test_adr_contains_components():
     result = _deterministic_adr(spec)
     assert "web" in result
     assert "db" in result
+
+
+def test_the_model_does_not_get_the_password_of_a_component(monkeypatch):
+    sent = []
+
+    class Writer:
+        def generate(self, messages, system, max_tokens):
+            sent.append(system + messages[0]["content"])
+            return "# ADR", {}
+
+    spec = _make_spec()
+    spec.components[0].config = {"count": 3, "password": "hidden", "users": [{"password": "hidden"}]}
+    spec.metadata = {"note": "hidden", "rationale": [{"decision": "Use RDS", "date": date(2026, 1, 31)}]}
+    monkeypatch.setattr("cloudwright.architect.Architect", lambda: SimpleNamespace(llm=Writer()))
+    assert _llm_adr(spec, title=None, decision=None) == "# ADR"
+    assert '"count": 3' in sent[0] and "hidden" not in sent[0]
+    assert "Use RDS" in sent[0] and "2026-01-31" in sent[0]  # YAML gives a date for this text.
+    assert spec.components[0].config["password"] == "hidden"
 
 
 def test_adr_deterministic():

@@ -40,7 +40,7 @@ Cloudwright keeps the design from before in these cases:
 
 - The repair adds a high or critical problem, or raises one to critical.
 - The repair removes a component or replaces its service.
-- The repair cuts the connection between two components, or has a lower known transfer volume.
+- The repair cuts the connection between two components, or lowers the known transfer volume between them.
 - The repair gives a component a size that the catalog cannot price.
 - A requirement result gets worse. `met` is best, then `unknown`, then `violated`.
 

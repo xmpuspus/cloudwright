@@ -96,6 +96,18 @@ def test_modify_stream_without_a_provider_names_the_missing_key(client, monkeypa
     assert "OPENAI_API_KEY" in error["message"]
 
 
+@pytest.mark.parametrize("path", ["/api/design", "/api/design/stream"])
+@pytest.mark.parametrize(("value", "shown"), [("1e400", None), ("7", 7)])
+def test_a_number_in_a_text_field_gets_a_reason(client, path, value, shown):
+    body = f'{{"description": "{DESCRIPTION}", "provider": {value}}}'
+    response = client.post(path, content=body, headers={"Content-Type": "application/json"})
+    assert response.status_code == 422
+    [detail] = response.json()["detail"]
+    assert detail["loc"] == ["body", "provider"]
+    assert detail["msg"] == "Input should be a valid string"
+    assert detail.get("input") == shown
+
+
 @pytest.mark.parametrize("path", ["/api/modify", "/api/modify/stream"])
 @pytest.mark.parametrize(
     ("count", "reason"),
@@ -281,6 +293,15 @@ def test_cost_route_assesses_with_the_saved_rate_unless_the_request_sets_one(cli
         "estimate"
     ]
     assert (chosen["pricing_tier"], chosen["workload_profile"]) == ("on_demand", "small")
+
+
+def test_an_assessment_compares_known_prices_only(client):
+    spec = _spec()
+    spec.components[0].config["instance_type"] = "m5.unlisted"
+    body = {"spec": spec.model_dump(), "assess_requirements": True, "compare_providers": ["gcp"]}
+    [gcp] = client.post("/api/cost", json=body).json()["alternatives"]
+    assert gcp["monthly_total"] is None
+    assert not gcp["total_complete"]
 
 
 def test_cost_route_assesses_requirements_with_the_saved_design_provider(client):

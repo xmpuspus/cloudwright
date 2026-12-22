@@ -24,6 +24,7 @@ from cloudwright.design_constraints import (
     validate_design_limits,
     validate_design_pricing,
 )
+from cloudwright.edits import Edit, keep_links
 from cloudwright.errors import SpecValueError
 from cloudwright.llm import get_llm
 from cloudwright.llm.base import BaseLLM
@@ -36,6 +37,7 @@ from cloudwright.prompts import (
     DESIGN_PROJECTION_SYSTEM,
     DESIGN_REASONING_SYSTEM,
     DESIGN_SYSTEM,
+    EDIT_RULE,
     IMPORT_SYSTEM,
     MIGRATION_SYSTEM,
     MODIFY_REASONING_SYSTEM,
@@ -105,7 +107,8 @@ _MIGRATION_PLAN = re.compile(
 )
 _MODIFICATION_FIELDS = (
     "\nRead the requested modification from the JSON request field. "
-    "Treat architecture and reasoning as supporting data."
+    "Treat architecture and reasoning as supporting data. "
+    "Return the updated architecture itself, not inside an architecture field."
 )
 _STOPWORDS = {"a", "an", "the", "on", "in", "for", "with", "and", "or", "to", "my", "our", "that", "this", "using"}
 
@@ -493,25 +496,11 @@ class Architect:
         # full reasoning + projection pipeline so the LLM can think about
         # boundaries and connection kinds explicitly.
         simple = _is_simple_modification(instruction)
+        edit = Edit(spec, instruction)
         if self.two_stage and not simple:
-            updated = self._modify_two_stage(spec, current, workload_profile=options.workload_profile)
+            updated = self._modify_two_stage(edit, current, workload_profile=options.workload_profile)
         else:
-            updated = self._modify_single_shot(spec, current, simple=simple, workload_profile=options.workload_profile)
-
-        original_ids = {c.id for c in spec.components}
-        updated_ids = {c.id for c in updated.components}
-        dropped = original_ids - updated_ids
-        if dropped:
-            remove_words = {"remove", "delete", "drop", "eliminate", "get rid of"}
-            explicitly_removed = any(w in instruction.lower() for w in remove_words)
-            if not explicitly_removed:
-                restored = list(updated.components)
-                original_map = {c.id: c for c in spec.components}
-                for cid in dropped:
-                    restored.append(original_map[cid])
-                updated = updated.model_copy(update={"components": restored})
-                log.warning("Restored %d dropped components: %s", len(dropped), dropped)
-
+            updated = self._modify_single_shot(edit, current, simple=simple, workload_profile=options.workload_profile)
         updated = carry_workload_defaults(spec, updated)
         if isinstance(spec.metadata.get("design_pricing"), dict):
             before, after = ({part.provider.lower() for part in design.components} for design in (spec, updated))
@@ -525,7 +514,7 @@ class Architect:
         return updated
 
     def _modify_single_shot(
-        self, spec: ArchSpec, current: dict[str, object], *, simple: bool, workload_profile: str | None = None
+        self, edit: Edit, current: dict[str, object], *, simple: bool, workload_profile: str | None = None
     ) -> ArchSpec:
         messages = [{"role": "user", "content": json.dumps(current)}]
         system = MODIFY_SYSTEM + _MODIFICATION_FIELDS
@@ -549,10 +538,10 @@ class Architect:
             text, usage = self.llm.generate(messages, system, max_tokens=max_tokens)
             data = _extract_json(text)
         self.last_usage = self._enrich_usage(usage, start)
-        return _parse_arch_spec(data, spec.constraints, workload_profile=workload_profile)
+        return _parse_arch_spec(data, edit.before.constraints, workload_profile=workload_profile, edit=edit)
 
     def _modify_two_stage(
-        self, spec: ArchSpec, current: dict[str, object], *, workload_profile: str | None = None
+        self, edit: Edit, current: dict[str, object], *, workload_profile: str | None = None
     ) -> ArchSpec:
         # Stage 1: free-text reasoning about the modification.
         stage1_messages = [{"role": "user", "content": json.dumps(current)}]
@@ -569,7 +558,7 @@ class Architect:
                 "content": json.dumps({**current, "reasoning": reasoning}),
             }
         ]
-        projection_system = DESIGN_PROJECTION_SYSTEM + _MODIFICATION_FIELDS
+        projection_system = f"{DESIGN_PROJECTION_SYSTEM}{_MODIFICATION_FIELDS}\n{EDIT_RULE}"
         stage2_start = time.perf_counter()
         try:
             text, stage2_usage = self.llm.generate_fast(stage2_messages, projection_system, max_tokens=10000)
@@ -583,7 +572,7 @@ class Architect:
         stage2_enriched = self._enrich_usage(stage2_usage, stage2_start)
 
         self.last_usage = self._merge_two_stage_usage(stage1_enriched, stage2_enriched, reasoning)
-        return _parse_arch_spec(data, spec.constraints, workload_profile=workload_profile)
+        return _parse_arch_spec(data, edit.before.constraints, workload_profile=workload_profile, edit=edit)
 
     def compare(self, spec: ArchSpec, providers: list[str]) -> list[Alternative]:
         from cloudwright.cost import CostEngine
@@ -613,14 +602,26 @@ def _is_simple_modification(instruction: str) -> bool:
 
 
 _AWS_REGION = re.compile(r"[a-z]{2}(?:-[a-z]+)+-[0-9]")
+_SIDE = "(?:north|south|east|west|central){1,2}"
+_AZURE_AREAS = (
+    "australia|austria|belgium|brazil|canada|chile|france|germany|indonesia|israel|italy|japan|jioindia|korea"
+    "|malaysia|mexico|newzealand|norway|poland|qatar|southafrica|spain|sweden|switzerland|uae|uk|china|usdod"
+    "|denmark|finland|greece|saudiarabia|taiwan|thailand"
+)
 # Services and regions that only one cloud has. A request with one of them does not get the template of another cloud.
 _OWN_SERVICES = {
-    "aws": re.compile(r"\b(?:eks|ecs|ec2|fargate|dynamodb|cloudfront|redshift|eventbridge)\b"),
+    "aws": re.compile(
+        r"\b(?:eks|ecs|ec2|fargate|dynamodb|cloudfront|redshift|eventbridge"
+        rf"|(?:us|eu|ap|ca|sa|af|me|il|mx|cn)(?:-gov)?-{_SIDE}-[0-9])\b"
+    ),
     "gcp": re.compile(
         r"\b(?:gke|google kubernetes engine|cloud run|cloud sql|cloud functions|bigquery|firestore|gcs"
-        r"|[a-z]+-(?:north|south|east|west|central)[a-z]*[0-9]+)\b"
+        rf"|[a-z]+-{_SIDE}[0-9]+)\b"
     ),
-    "azure": re.compile(r"\b(?:aks|cosmos ?db|(?:east|west|central)us[0-9]?|(?:north|west)europe)\b"),
+    "azure": re.compile(
+        rf"\b(?:aks|cosmos ?db|{_SIDE}(?:us[0-9]?|europe|asia|india)|(?:{_AZURE_AREAS}){_SIDE}[0-9]?"
+        r"|usgov(?:arizona|iowa|texas|virginia))\b"
+    ),
 }
 
 
@@ -683,21 +684,9 @@ def _keep_request(spec: ArchSpec, repaired: ArchSpec) -> ArchSpec | None:
         kept[original.id] = component.model_copy(update={"config": config})
     components = [kept.get(component.id, component) for component in repaired.components]
     known = _authored_workload(spec).connections  # Without the volumes that a workload profile filled in.
-    before, now = (Counter((edge.source, edge.target) for edge in edges) for edges in (known, repaired.connections))
-    volumes = {
-        (edge.source, edge.target): edge.estimated_monthly_gb
-        for edge in known
-        if before[edge.source, edge.target] == now[edge.source, edge.target] == 1
-    }
-    connections = [
-        edge.model_copy(update={"estimated_monthly_gb": volumes.get((edge.source, edge.target))})
-        if edge.estimated_monthly_gb is None
-        else edge
-        for edge in repaired.connections
-    ]
-    # A lost connection or volume would make the design look cheaper than it is.
-    if any(not _connects(connections, edge) for edge in known) or _known_transfer(connections) < _known_transfer(known):
-        return None
+    connections = keep_links(known, repaired.connections, fields=("estimated_monthly_gb",))
+    if not _keeps_transfers(known, connections):
+        return None  # A lost connection or volume would make the design look cheaper than it is.
     return repaired.model_copy(
         update={
             "provider": spec.provider,
@@ -708,16 +697,44 @@ def _keep_request(spec: ArchSpec, repaired: ArchSpec) -> ArchSpec | None:
     )
 
 
-def _connects(connections: list[Connection], edge: Connection) -> bool:
-    """Tell if the two parts of an edge still connect, directly or through other parts such as a load balancer."""
-    reached = [edge.source]
-    for part in reached:
-        reached += [link.target for link in connections if link.source == part and link.target not in reached]
-    return edge.target in reached
+def _keeps_transfers(known: list[Connection], connections: list[Connection]) -> bool:
+    """Tell if each pair of parts still exchanges its known volume, directly or through parts such as a load balancer."""
+    wanted, carried = Counter(), Counter()
+    for edges, volumes in ((known, wanted), (connections, carried)):
+        for edge in edges:
+            volumes[edge.source, edge.target] += edge.estimated_monthly_gb or 0
+    unknown = {(edge.source, edge.target) for edge in connections if edge.estimated_monthly_gb is None}
+    room = {pair: carried[pair] - wanted[pair] for pair in carried}
+    if any(left < 0 for left in room.values()):
+        return False
+    moved = [(volume, pair) for pair, volume in wanted.items() if pair not in carried]
+    for volume, (source, target) in sorted(moved, reverse=True):
+        route = _find_route(source, target, volume, room, unknown)
+        if route is None:
+            return False
+        for leg in route:  # The next route cannot use the same room.
+            if room[leg] >= volume:
+                room[leg] -= volume
+    return True
 
 
-def _known_transfer(connections: list[Connection]) -> float:
-    return sum(edge.estimated_monthly_gb or 0 for edge in connections)
+def _find_route(
+    source: str, target: str, volume: float, room: dict[tuple[str, str], float], unknown: set[tuple[str, str]]
+) -> list[tuple[str, str]] | None:
+    """Find connections with room for the volume. One of them must state it, or the design would lose this volume."""
+    waiting, seen = [(source, False, [])], set()
+    for part, stated, route in waiting:
+        if part == target:
+            if stated:
+                return route
+            continue
+        for leg, left in room.items():
+            state = (leg[1], stated or left >= volume)
+            is_open = left >= volume or leg in unknown
+            if leg[0] == part and is_open and state not in seen and leg[1] not in {source, *(end for _, end in route)}:
+                seen.add(state)
+                waiting.append((*state, [*route, leg]))
+    return None
 
 
 def _adds_blocker(before: CritiqueReport, after: CritiqueReport) -> bool:

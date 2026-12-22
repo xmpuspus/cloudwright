@@ -698,10 +698,9 @@ def _check_well_architected(spec: ArchSpec) -> ValidationResult:
 
 
 def _get_regions(spec: ArchSpec) -> list[str]:
-    """Get the regions from constraints or fall back to spec.region."""
-    if spec.constraints and spec.constraints.regions:
-        return spec.constraints.regions
-    return [spec.region]
+    """Return the region of the design and each region that the user asked for."""
+    requested = spec.constraints.regions if spec.constraints else []
+    return list(dict.fromkeys([spec.region, *requested]))
 
 
 def _check_fedramp(spec: ArchSpec) -> ValidationResult:

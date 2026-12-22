@@ -6,6 +6,7 @@ import json
 import time
 from collections.abc import AsyncIterator, Iterator
 
+from cloudwright.edits import Edit, model_view
 from cloudwright.llm import get_llm
 from cloudwright.llm.base import BaseLLM
 from cloudwright.logging import get_logger
@@ -192,22 +193,10 @@ class ConversationSession:
             self.history.append({"role": "assistant", "content": text})
             data = _extract_json(text)
 
-        updated = _parse_arch_spec(data, self.constraints)
-
-        original_ids = {c.id for c in self.current_spec.components}
-        updated_ids = {c.id for c in updated.components}
-        dropped = original_ids - updated_ids
-        if dropped:
-            remove_words = {"remove", "delete", "drop", "eliminate", "get rid of"}
-            explicitly_removed = any(w in instruction.lower() for w in remove_words)
-            if not explicitly_removed:
-                restored = list(updated.components)
-                original_map = {c.id: c for c in self.current_spec.components}
-                for cid in dropped:
-                    restored.append(original_map[cid])
-                updated = updated.model_copy(update={"components": restored})
-                log.warning("Restored %d dropped components: %s", len(dropped), dropped)
-                self._add_error_hint("Do not remove existing components unless explicitly asked")
+        edit = Edit(old_spec, instruction)
+        updated = _parse_arch_spec(data, self.constraints or old_spec.constraints, edit=edit)
+        if edit.restored:
+            self._add_error_hint("Do not remove existing components unless explicitly asked")
 
         updated = carry_workload_defaults(old_spec, updated)
         if self.current_spec.cost_estimate and not updated.cost_estimate:
@@ -414,36 +403,9 @@ class ConversationSession:
 
 
 def _slim_for_modify(spec: ArchSpec) -> str:
-    data = spec.model_dump(exclude_none=True)
-    data.pop("cost_estimate", None)
-    data.pop("metadata", None)
-    for comp in data.get("components", []):
-        comp.pop("description", None)
-        cfg = comp.get("config", {})
-        keep_keys = {
-            "instance_type",
-            "machine_type",
-            "instance_class",
-            "node_type",
-            "storage_gb",
-            "count",
-            "engine",
-            "model",
-            "cpu",
-            "memory",
-            "min_instances",
-            "max_instances",
-        }
-        provider = (comp.get("provider") or spec.provider).lower()
-        if provider == "gcp":
-            keep_keys.update({"zone", "location", "region"})
-            if comp.get("service") == "cloud_sql":
-                keep_keys.update({"tier", "availability_type", "database_version", "multi_az"})
-            if comp.get("service") == "compute_engine":
-                keep_keys.add("vm_size")
-        if provider == "azure" and comp.get("service") == "virtual_machines":
-            keep_keys.update({"size", "vm_size"})
-        if provider == "aws" and comp.get("service") == "ec2":
-            keep_keys.add("vm_size")
-        comp["config"] = {k: v for k, v in cfg.items() if k in keep_keys}
+    data = model_view(spec)
+    for name in ("cost_estimate", "alternatives"):
+        data.pop(name, None)
+    for comp in data["components"]:
+        del comp["description"]
     return json.dumps(data, indent=2)

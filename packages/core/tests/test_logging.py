@@ -1,6 +1,7 @@
 """The log of an error shows where it happened and never shows a local variable."""
 
 import logging
+import re
 
 import cloudwright.logging as cw_logging
 import pytest
@@ -27,3 +28,14 @@ def test_a_logged_error_has_its_stack_and_no_local_variables(monkeypatch, capsys
     assert "Setup failed" in log and "ValueError: Invalid port" in log
     assert "in set_up_the_client" in log
     assert "made-up-key" not in log
+
+    # The model library repeats a key or a password in its own error text.
+    monkeypatch.setenv("OPENAI_API_KEY", "made-up-model-key\nsecond-half\r\n")
+    proxy = 'http://user:made#up-password"with-é-and\\slash@127.0.0.1:9'
+    monkeypatch.setenv("https_proxy", proxy)
+    error = OSError(f"Cannot reach {proxy} or {proxy!r}")
+    error.__cause__ = ValueError("Illegal header b'made-up-model-key\\nsecond-half', invalid port 'made'")
+    logging.getLogger("cloudwright.test").error("Request failed: %s", error, exc_info=error)
+    log = capsys.readouterr().err
+    assert "invalid port '[removed]'" in log and "@127.0.0.1:9" in log
+    assert not re.search("made|second-half|up-password|with-|-and|slash", log)

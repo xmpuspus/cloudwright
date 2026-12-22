@@ -25,9 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **The server log does not show local variables when it logs an error.** If the setup of the model client failed,
-  earlier versions could write the start of the model key and a proxy password to the log. An example is a proxy
-  password with an unescaped `#`. If you share or store server logs, look for your key, and replace it if it is there.
+- **The server log replaces a model key, the server key and a proxy password with `[removed]`.** Earlier versions could
+  write them to the log when a model request failed. Two examples are a key with a newline at its end, and a proxy
+  password with an unescaped `#`. If you share or store server logs, look for these values and replace each one there.
 
 ### Added
 

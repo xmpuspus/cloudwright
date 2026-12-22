@@ -47,6 +47,17 @@ def test_estimate_cost_can_leave_a_part_without_a_price_out_of_the_total(registe
     assert known["unpriced_components"] == ["part"]
 
 
+def test_a_comparison_can_leave_an_incomplete_total_unknown(register_tools):
+    import cloudwright_mcp.tools.cost as mod
+
+    compare = register_tools(mod)["compare_provider_costs"]
+    spec = _spec("made_up", {}).model_dump(exclude_none=True)
+    [permissive] = compare(spec_json=spec, providers=["aws"])
+    [known] = compare(spec_json=spec, providers=["aws"], require_known=True)
+    assert permissive["monthly_total"] > 0
+    assert known["monthly_total"] is None and not known["total_complete"]
+
+
 @pytest.mark.parametrize(("module", "tool"), [("cost", "compare_provider_costs"), ("design", "compare_providers")])
 @pytest.mark.parametrize("providers", [["gcp"] * 17, ["other"]])
 def test_a_comparison_refuses_a_long_list_and_an_unknown_provider(module, tool, providers):
@@ -59,5 +70,6 @@ def test_a_comparison_refuses_a_long_list_and_an_unknown_provider(module, tool, 
     server = FastMCP("test")
     importlib.import_module(f"cloudwright_mcp.tools.{module}").register(server)
     arguments = {"spec_json": _spec("cloud_storage", {}).model_dump(exclude_none=True), "providers": providers}
-    with pytest.raises(ToolError, match="providers"):
+    # The name of the tool is in each error, so look for the refused argument.
+    with pytest.raises(ToolError, match=r"validation error[\s\S]*\nproviders"):
         asyncio.run(server.call_tool(tool, arguments))

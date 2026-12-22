@@ -684,7 +684,9 @@ class CostEngine:
                 component_region = gcp_deployment_region(effective, spec) or region
                 if comp.service == "gke":
                     # The export can start more nodes than the design asks for, because each zone gets the same number.
-                    sizes = {key: value for key, value in effective.config.items() if key not in GKE_NODE_COUNT_KEYS}
+                    # It ignores "count".
+                    unused = {"count", *GKE_NODE_COUNT_KEYS}
+                    sizes = {key: value for key, value in effective.config.items() if key not in unused}
                     sizes["node_count"] = gke_nodes(effective, spec)[1]
                     effective = effective.model_copy(update={"config": sizes})
             elif provider == "azure":

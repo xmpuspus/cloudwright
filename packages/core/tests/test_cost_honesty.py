@@ -638,7 +638,11 @@ def test_provider_comparison_materializes_profile_sizing_in_the_exportable_desig
     assert "web_replica < 6;" in render_pulumi_ts(projected)
 
     reloaded = ArchSpec.model_validate_json(projected.model_dump_json())
-    assert bundled_engine.estimate(reloaded, require_known=True).monthly_total == alternative.monthly_total
+    again = bundled_engine.estimate(reloaded, require_known=True)
+    assert again.monthly_total == alternative.monthly_total
+    # The design keeps the volume that the profile chose, and the estimate still says that nobody measured it.
+    assert again.defaulted_transfer_connections == [0]
+    assert [line.notes for line in again.breakdown] == ["n2-standard-2, 6x", "e2-medium, 0 replicas"]
 
 
 @pytest.mark.parametrize(
@@ -650,7 +654,7 @@ def test_provider_comparison_materializes_profile_sizing_in_the_exportable_desig
         ({"initial_node_count": 4, "node_count": 8}, "large", 4, 12),
         ({"node_count": 3}, "large", 1, 3),
         ({"num_nodes": 4}, "large", 2, 6),
-        ({"node_count": "3"}, None, 1, 3),
+        ({"node_count": "3", "count": 5}, None, 1, 3),
         ({"node_count": None}, "large", 5, 15),
         ({"node_count": 4, "location": "us-central1-a"}, None, 4, 4),
         ({"node_count": 0}, None, 0, 0),

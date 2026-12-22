@@ -98,7 +98,7 @@ def cost(
         return
 
     if compare:
-        providers = [p.strip() for p in compare.split(",") if p.strip()]
+        providers = [p.strip().lower() for p in compare.split(",") if p.strip()]
         _print_multi_cloud_table(spec, providers, tier, workload_profile)
     else:
         _print_single_cost_table(spec)

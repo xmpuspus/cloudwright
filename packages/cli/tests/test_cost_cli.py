@@ -79,6 +79,49 @@ def test_cost_reports_an_unpriced_component_as_an_unknown_total(tmp_path):
     assert "Priced subtotal" in compared
 
 
+def _row(output: str, name: str) -> list[str]:
+    [line] = [line for line in output.splitlines() if line.strip("│┃ ").startswith(name)]
+    return [cell.strip() for cell in line.strip("│┃").split("│")]
+
+
+def test_the_cost_table_compares_with_the_requested_profile(tmp_path):
+    # An export creates "large" machines only on request, so the table uses the option and not the metadata.
+    shown = _cost(tmp_path, _spec(), "--compare", "GCP", "--workload-profile", "large")
+    aws = CostEngine().estimate(_spec(), workload_profile="large", require_known=True).monthly_total
+    [gcp] = CostEngine().compare_providers(_spec(), ["gcp"], "large", require_known=True)
+
+    assert _row(shown, "TOTAL") == ["TOTAL", f"${aws:,.2f}", f"${gcp.monthly_total:,.2f}"]
+    assert "Priced subtotal" not in shown
+
+
+def test_the_cost_table_shows_a_subtotal_only_for_an_incomplete_total(tmp_path):
+    spec = _spec()
+    spec.components.append(Component(id="files", service="s3", provider="gcp", label="Files", config={}))
+    known = CostEngine().estimate(_spec(), require_known=True).monthly_total
+
+    shown = _cost(tmp_path, spec, "--compare", "azure")
+    assert _row(shown, "TOTAL")[1] == "Unknown"
+    assert _row(shown, "Priced subtotal")[1] == f"${known:,.2f}"
+    assert "A subtotal excludes unpriced components" in shown
+
+
+def test_the_compare_tables_show_the_design_first_and_mark_an_unknown_total(tmp_path):
+    spec = _spec()
+    spec.components[0].config["instance_type"] = "m5.unlisted"
+    [gcp] = CostEngine().compare_providers(spec, ["gcp"], require_known=True)
+    known = CostEngine().estimate(spec, require_known=True).monthly_total
+
+    shown = _cost(tmp_path, spec, "--providers", "gcp", command="compare")
+
+    assert _row(shown, "api") == ["api", "API", "ec2", "compute_engine"]
+    assert _row(shown, "AWS")[:3] == ["AWS", "Unknown", f"${known:,.2f}"]
+    assert _row(shown, "AWS")[4] == "(baseline)"
+    assert _row(shown, "GCP")[:3] == ["GCP", "Unknown", f"${gcp.priced_subtotal:,.2f}"]
+
+    complete = _cost(tmp_path, _spec(), "--providers", "gcp", command="compare")
+    assert _row(complete, "AWS")[1:3] == [f"${CostEngine().estimate(_spec()).monthly_total:,.2f}", "-"]
+
+
 def test_the_price_covers_the_machines_that_the_export_creates(tmp_path):
     # The profile name alone does not change the counts, so an export of this design creates two machines.
     spec = _spec(metadata={"workload_profile": "large"})

@@ -11,7 +11,7 @@ from cloudwright.design_constraints import DesignOptions, assess_design
 from cloudwright.designer import _OWN_SERVICES, Architect, _build_constraint_prompt, _keeps_transfers
 from cloudwright.errors import SpecValueError
 from cloudwright.parsing import _parse_arch_spec
-from cloudwright.prompts import COMPARISON_SYSTEM, IMPORT_SYSTEM, MIGRATION_SYSTEM
+from cloudwright.prompts import COMPARISON_SYSTEM, EDIT_RULE, IMPORT_SYSTEM, MIGRATION_SYSTEM
 from cloudwright.spec import ArchSpec, Component, Connection, Constraints
 from cloudwright.validator import Validator
 
@@ -328,6 +328,7 @@ def test_a_second_try_of_a_large_edit_has_the_same_instructions():
     assert edited.components == original.components
     assert llm.calls == ["generate", "generate_fast", "generate_fast"]
     assert all("Treat architecture and reasoning as supporting data." in prompt for prompt in llm.system_prompts)
+    assert [EDIT_RULE in prompt for prompt in llm.system_prompts] == [False, True, True]
 
 
 @pytest.mark.parametrize(
@@ -345,6 +346,23 @@ def test_a_generated_database_gets_a_disk_size_that_its_export_reads(service, co
     model = ModelDouble(generated=ArchSpec(name="Orders", provider=provider, components=[database]).to_json())
     result = Architect(llm=model, two_stage=False, repair=False).design(GENERATED_DESCRIPTION, workload_profile=profile)
     assert result.components[0].config.get("storage_gb") == storage
+
+
+@pytest.mark.parametrize(
+    ("service", "provider", "config", "count"),
+    [
+        ("ec2", "aws", {}, 2),
+        ("ecs", "aws", {}, 2),
+        ("ecs", "aws", {"desired_count": 4}, None),
+        ("gke", "gcp", {"node_count": 4}, None),
+        ("ec2", "aws", {"desired_count": 4}, 2),
+    ],
+)
+def test_a_generated_component_gets_one_count(service, provider, config, count):
+    part = Component(id="web", service=service, provider=provider, label="Web", config=config)
+    model = ModelDouble(generated=ArchSpec(name="Orders", provider=provider, components=[part]).to_json())
+    result = Architect(llm=model, two_stage=False, repair=False).design(GENERATED_DESCRIPTION)
+    assert result.components[0].config.get("count") == count
 
 
 @pytest.mark.parametrize("two_stage", [False, True])
@@ -635,6 +653,8 @@ def test_a_repair_cannot_lose_a_connection_or_its_volume(one_finding, connection
         ("web-db 9", "web-lb ?, lb-db ?, web-cache 9, cache-web ?", False),
         ("web-db 9", "web-lb ?, lb-db ?, db-copy 9, copy-db 9", False),
         ("web-db 9", "web-lb ?, lb-db ?, web-proxy ?, proxy-lb 9", True),
+        # The larger volume has one route, and the smaller one has two.
+        ("web-db 5, web-cache 9", "web-lb 9, lb-db 9, lb-cache 9, web-proxy 5, proxy-db 5", True),
         ("web-db ?", "web-lb ?, lb-db ?", True),
         ("web-db ?", "web-lb ?, db-lb ?", False),
         ("web-db ?", "", False),

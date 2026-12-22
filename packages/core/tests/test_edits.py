@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from itertools import combinations
 
 import pytest
@@ -16,6 +17,23 @@ from cloudwright.prompts import EDIT_RULE
 from cloudwright.spec import Alternative, ArchSpec, Boundary, Component, Connection, Constraints
 
 ENTRY_POINTS = pytest.mark.parametrize("entry_point", ["architect", "architect-two-stage", "session"])
+QUEUES = dict.fromkeys(("sqs", "sns", "kinesis", "eventbridge"), "aws") | {
+    "pub_sub": "gcp",
+    "service_bus": "azure",
+    "event_hubs": "azure",
+}
+LINK_REMOVALS = [
+    "Disconnect web from the database",
+    "Remove the connection to the database",
+    "Delete the link between web and the database",
+    "Drop the edge from web to the database",
+    "Stop the traffic from web to the database",
+    "Eliminate the access from web to the database",
+    "Get rid of the calls to the database",
+    "Web must no longer talk to the database",
+    "Web can no longer use the database directly",
+    "Cut the connections of the database",
+]
 
 
 class EditModel:
@@ -97,6 +115,7 @@ def test_a_model_gets_numbers_switches_and_known_texts():
     shown = {
         "multi_az": False,
         "deletion_protection": True,
+        "token_rotation": True,
         "memory_size_gb": 16,
         "node_type_id": "i3.xlarge",
         "sku_name": "S0",
@@ -114,6 +133,7 @@ def test_a_model_gets_numbers_switches_and_known_texts():
         "accessCode": 1234,
         "api_key": 12345678,
         "auth_token": 12345678,
+        "authorization": 12345678,
         "aws_cred": 12345678,
         "note": "hidden",
         "backup": {"password": "hidden"},
@@ -175,6 +195,22 @@ def test_an_answer_in_the_shape_of_the_request_still_changes_the_design(entry_po
 
     edited = _edit(_design(_part("rds", storage_gb=100, note="keep")), wrap, "Grow the disk", entry_point=entry_point)
     assert edited.components[0].config == {"storage_gb": 500, "note": "keep"}
+
+
+@pytest.mark.parametrize("answer", [{}, {"components": []}, {"components": None}])
+def test_an_answer_without_components_does_not_remove_each_of_them(answer):
+    spec = _shop()
+    edited = _edit(spec, lambda design: {"name": "Renamed", **answer}, "Remove the replicas of the database")
+    assert edited.components == spec.components and edited.connections == spec.connections
+
+
+def test_a_change_of_a_link_stays_if_the_answer_leaves_out_one_of_its_components():
+    def secure(design):
+        design["components"] = [part for part in design["components"] if part["id"] != "db"]
+        design["connections"][0]["protocol"] = "TLS"
+
+    link = _edit(_shop(), secure, "Use TLS between web and the database").connections[0]
+    assert (link.target, link.protocol, link.estimated_monthly_gb) == ("db", "TLS", 1000)
 
 
 @ENTRY_POINTS
@@ -247,9 +283,15 @@ def test_a_partial_answer_to_another_request_keeps_each_setting(instruction):
         ),
         ({"count": 2, "multi_az": True}, {"count": 3}, {"count": 3, "multi_az": True}),
         ({"tier": "db-custom-4-15360"}, {"node_type": "large"}, {"tier": "db-custom-4-15360", "node_type": "large"}),
-        # The answer repeats or changes one name, and the other name had another value.
+        # An older version could save two values for one setting. A new value wins over both.
         ({"count": 2, "node_count": 6}, {"count": 2}, {"count": 2, "node_count": 6}),
-        ({"count": 2, "node_count": 6}, {"count": 3}, {"count": 3, "node_count": 6}),
+        ({"count": 2, "desired_count": 6}, {"count": 8, "desired_count": 6}, {"count": 8, "desired_count": 8}),
+        (
+            {"storage_gb": 100, "allocated_storage": 300},
+            {"storage_gb": 500},
+            {"storage_gb": 500, "allocated_storage": 500},
+        ),
+        ({"count": 2, "node_count": 6}, {"count": 3, "node_count": 7}, {"count": 3, "node_count": 7}),
         ({"billing_mode": "PROVISIONED", "read_capacity": 5}, {"billing_mode": "PROVISIONED"}, None),
         # The capacity belongs to the billing mode.
         (
@@ -258,9 +300,14 @@ def test_a_partial_answer_to_another_request_keeps_each_setting(instruction):
             {"billing_mode": "PAY_PER_REQUEST"},
         ),
         (
+            {"billing_mode": "PROVISIONED", "read_capacity": 500},
+            {"billing_mode": "PAY_PER_REQUEST", "read_capacity": 500},
             {"billing_mode": "PAY_PER_REQUEST"},
-            {"billing_mode": "PROVISIONED", "read_capacity": 5},
-            {"billing_mode": "PROVISIONED", "read_capacity": 5},
+        ),
+        (
+            {"read_capacity": 500, "write_capacity": 200},
+            {"billing_mode": "PROVISIONED", "read_capacity": 500},
+            {"billing_mode": "PROVISIONED", "read_capacity": 500, "write_capacity": 200},
         ),
         # The model can set a value that it did not get.
         ({"note": "old"}, {"note": "new"}, {"note": "new"}),
@@ -268,7 +315,8 @@ def test_a_partial_answer_to_another_request_keeps_each_setting(instruction):
     ],
 )
 def test_a_new_value_wins_and_every_other_setting_stays(old, new, result):
-    assert _edit(_design(_part("sqs", **old)), _configure(**new)).components[0].config == (result or old)
+    config = _edit(_design(_part("sqs", **old)), _configure(**new)).components[0].config
+    assert json.dumps(config, sort_keys=True) == json.dumps(result or old, sort_keys=True)  # 32 is not 32.0 here.
 
 
 def test_a_null_removes_a_setting():
@@ -310,7 +358,7 @@ def test_a_switch_that_the_edit_turns_off_stays_off():
 
 
 @pytest.mark.parametrize("profile", ["large", "sandbox"])
-@pytest.mark.parametrize("name", ["encryption", "encryption_at_rest"])
+@pytest.mark.parametrize("name", ["encryption", "encryption_at_rest", "storage_encrypted"])
 @pytest.mark.parametrize("value", ["left out", False, None])
 def test_an_edit_does_not_turn_encryption_off(name, value, profile):
     spec = _design(_part("rds", **{name: True}), metadata={"workload_profile": profile})
@@ -321,7 +369,23 @@ def test_an_edit_does_not_turn_encryption_off(name, value, profile):
     assert _edit(spec, instruction="Turn off encryption", model=model).components[0].config[name] is True
 
 
-@pytest.mark.parametrize(("frameworks", "encrypted"), [([], False), (["hipaa"], True)])
+def test_an_edit_can_change_the_type_of_encryption():
+    spec = _design(_part("s3", encryption="AES256"))
+    assert _edit(spec, _configure(encryption="aws:kms")).components[0].config == {"encryption": "aws:kms"}
+
+
+def test_many_settings_do_not_slow_an_edit_down():
+    config = {f"setting_{number}": number for number in range(20_000)}
+    changed = {name: value + 1 for name, value in list(config.items())[:2_000]}
+    start = time.perf_counter()
+    assert _edit(_design(_part(**config)), _configure(**changed)).components[0].config == config | changed
+    assert time.perf_counter() - start < 5
+
+
+@pytest.mark.parametrize(
+    ("frameworks", "encrypted"),
+    [([], False), (["custom"], False), *((name, True) for name in (["hipaa"], ["SOC 2"], ["PCI_DSS"], ["ISO 27001"]))],
+)
 def test_a_framework_turns_encryption_on_in_an_edit(frameworks, encrypted):
     parts = [_part("rds", encryption=False), _part("sqs", part="queue", note="keep")]
     spec = _design(*parts, constraints=Constraints(compliance=frameworks))
@@ -365,13 +429,20 @@ def test_only_a_new_component_gets_the_safe_defaults():
         ("eastus", {"zone": "1", "location": "eastus2"}, "westeurope", {"zone": "1", "location": "eastus2"}),
     ],
 )
-@pytest.mark.parametrize("repeats", [True, False])
-def test_a_move_to_another_region_drops_the_old_places(before, places, after, kept, repeats):
+@pytest.mark.parametrize("answer", ["repeats the places", "leaves out the places", "leaves out the component"])
+def test_a_move_to_another_region_drops_the_old_places(before, places, after, kept, answer):
     provider = "gcp" if "us-central1-a" in places.values() else "aws"
     spec = _design(_part("compute_engine" if provider == "gcp" else "ec2", provider, **places), region=before)
-    config = places if repeats else {}
-    model = EditModel(lambda design: design["components"][0].update(config=config) or design | {"region": after})
-    assert _edit(spec, instruction="Move it", model=model).components[0].config == kept
+
+    def move(design):
+        if answer == "leaves out the places":
+            design["components"][0]["config"] = {}
+        return {
+            "region": after,
+            **({} if answer == "leaves out the component" else {"components": design["components"]}),
+        }
+
+    assert _edit(spec, move, "Move it").components[0].config == kept
 
 
 @pytest.mark.parametrize("service", ["postgres", "aws_rds"])
@@ -430,12 +501,42 @@ def test_parallel_links_keep_their_own_volumes_if_their_labels_differ(labels, vo
     assert _edit(spec, lambda design: design.update(connections=[])).connections == links
 
 
+def test_only_a_new_link_gets_a_default_port():
+    def add_link(design):
+        design["connections"].append({"source": "db", "target": "copy"})
+
+    parts = [_part(part="web"), _part("rds", part="db"), _part("rds", part="copy")]
+    spec = _design(*parts, connections=[Connection(source="web", target="db")])
+    assert [link.port for link in _edit(spec, add_link, "Copy the database").connections] == [None, 5432]
+
+
 def test_a_second_link_does_not_get_the_volume_of_the_first():
     def add_link(design):
         design["connections"].append({"source": "web", "target": "db", "label": "Reports"})
 
     links = [link for link in _edit(_shop(), add_link, "Add reports").connections if link.target == "db"]
     assert [(link.label, link.estimated_monthly_gb) for link in links] == [("Orders", 1000), ("Reports", None)]
+
+
+@pytest.mark.parametrize(
+    ("labels", "result"),
+    [
+        (["Purchases"], {"Purchases": 1000}),  # A new name for the old link.
+        (["Orders", "Reports", "Billing"], {"Orders": 1000, "Reports": 5, "Billing": None}),
+        (["Billing"], {"Orders": 1000, "Reports": 5, "Billing": None}),
+    ],
+)
+def test_a_new_label_does_not_remove_two_links(labels, result):
+    spec = _shop()
+    if len(result) > 1:
+        spec.connections.append(Connection(source="web", target="db", label="Reports", estimated_monthly_gb=5))
+
+    def answer(design):
+        others = [link for link in design["connections"] if link["target"] != "db"]
+        design["connections"] = others + [{"source": "web", "target": "db", "label": label} for label in labels]
+
+    links = [link for link in _edit(spec, answer, "Change the links").connections if link.target == "db"]
+    assert {link.label: link.estimated_monthly_gb for link in links} == result and len(links) == len(result)
 
 
 def test_a_rename_keeps_each_link_that_the_answer_leaves_out():
@@ -450,22 +551,36 @@ def test_a_rename_keeps_each_link_that_the_answer_leaves_out():
             assert sorted(edited.connections, key=str) == sorted(links, key=str), left
 
 
+@pytest.mark.parametrize("new_links", [["web-new", "new-web"], ["worker-new", "new-worker"], ["web-new", "new-db"]])
+def test_a_link_stays_if_its_parts_already_had_another_route(new_links):
+    ends = [("web", "worker"), ("worker", "db"), ("web", "db")]
+    parts = [_part(part="web"), _part(part="worker"), _part("rds", part="db")]
+    spec = _design(*parts, connections=[Connection(source=a, target=b, estimated_monthly_gb=9) for a, b in ends])
+
+    def add_part(design):
+        design["components"].append({"id": "new", "service": "sqs", "provider": "aws"})
+        design["connections"].pop()
+        design["connections"] += [dict(zip(("source", "target"), link.split("-"))) for link in new_links]
+
+    assert set(ends) <= _pairs(_edit(spec, add_part, "Add a queue"))
+
+
 @pytest.mark.parametrize(
     ("instruction", "service", "links", "kept"),
     [
         ("Add a cache", "elasticache", ["web-new"], True),
         ("Add a cache", "elasticache", ["web-new", "new-db"], False),
-        ("Put a queue between them", "sqs", ["web-new", "db-new"], False),
+        *(("Put a queue between them", queue, ["web-new", "db-new"], False) for queue in QUEUES),
+        ("Send the web traffic also to a cache", "elasticache", ["web-new"], True),
+        *((request, "elasticache", ["web-new"], False) for request in LINK_REMOVALS),
         ("Add monitoring", "cloudwatch", ["web-new", "db-new"], True),
         ("Turn off auto scaling", "elasticache", [], True),
         ("Remove the file store", "elasticache", ["web-new"], True),
-        ("Disconnect web from the database", "elasticache", ["web-new"], False),
-        ("Remove the connection to the database", "elasticache", ["web-new"], False),
     ],
 )
 def test_a_link_that_the_answer_leaves_out_stays_unless_the_edit_replaces_it(instruction, service, links, kept):
     def answer(design):
-        design["components"].append({"id": "new", "service": service, "provider": "aws"})
+        design["components"].append({"id": "new", "service": service, "provider": QUEUES.get(service, "aws")})
         design["connections"] = [dict(zip(("source", "target"), link.split("-"))) for link in links]
         if instruction == "Remove the file store":
             design["components"] = [part for part in design["components"] if part["id"] != "files"]
@@ -508,7 +623,7 @@ def test_an_edit_can_change_a_boundary():
     [
         ("Remove the web subnet", ["vpc"], {"vpc": ["web", "db"]}),
         ("Turn off auto scaling", [], {"vpc": ["web", "db"], "web": ["web"]}),
-        # A subnet goes with its last component. The network stays, because the subnet of the database is in it.
+        # A subnet goes with its last component.
         ("Remove the web server", [], {"vpc": ["db"]}),
         ("Remove both servers", [], {}),
         ("Put web in a private subnet", ["private"], {"private": ["web"], "vpc": ["web", "db"]}),
@@ -525,6 +640,25 @@ def test_a_boundary_that_the_answer_leaves_out_stays_unless_the_edit_replaces_it
 
     edited = _edit(_shop(), answer, instruction)
     assert {group.id: group.component_ids for group in edited.boundaries} == result
+
+
+def test_an_empty_boundary_stays_for_itself_and_for_the_boundaries_in_it():
+    spec = _design(_part(part="web"), _part("rds", part="db"))
+    spec.boundaries = [
+        Boundary(id="spare", kind="vpc"),
+        Boundary(id="main", kind="vpc", component_ids=["db"]),
+        Boundary(id="front", kind="subnet", parent="main", component_ids=["web"]),
+    ]
+
+    def drop(design):
+        return {"components": design["components"][:1], "boundaries": []}
+
+    edited = _edit(spec, drop, "Remove the database")
+    assert [(group.id, group.component_ids) for group in edited.boundaries] == [
+        ("spare", []),
+        ("main", []),
+        ("front", ["web"]),
+    ]
 
 
 def test_an_edit_does_not_change_the_export():

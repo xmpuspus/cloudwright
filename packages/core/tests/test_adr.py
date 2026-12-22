@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 from types import SimpleNamespace
 
 from cloudwright.spec import ArchSpec, Component, Connection
@@ -54,9 +55,11 @@ def test_the_model_does_not_get_the_password_of_a_component(monkeypatch):
 
     spec = _make_spec()
     spec.components[0].config = {"count": 3, "password": "hidden", "users": [{"password": "hidden"}]}
+    spec.metadata = {"note": "hidden", "rationale": [{"decision": "Use RDS", "date": date(2026, 1, 31)}]}
     monkeypatch.setattr("cloudwright.architect.Architect", lambda: SimpleNamespace(llm=Writer()))
     assert _llm_adr(spec, title=None, decision=None) == "# ADR"
     assert '"count": 3' in sent[0] and "hidden" not in sent[0]
+    assert "Use RDS" in sent[0] and "2026-01-31" in sent[0]  # YAML gives a date for this text.
     assert spec.components[0].config["password"] == "hidden"
 
 

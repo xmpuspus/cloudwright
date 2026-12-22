@@ -110,7 +110,7 @@ def _llm_adr(spec, *, title: str | None, decision: str | None) -> str:
 
     arch = Architect()
     reasons = {"rationale": spec.metadata["rationale"]} if spec.metadata.get("rationale") else {}
-    spec_summary = json.dumps({**model_view(spec), **reasons}, indent=2)
+    spec_summary = json.dumps({**model_view(spec), **reasons}, indent=2, default=str)  # YAML can give a date.
 
     decision_hint = f"\nDocument this specific decision: {decision}" if decision else ""
     title_hint = f"\nUse this ADR title: {title}" if title else ""

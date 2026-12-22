@@ -132,7 +132,7 @@ def _enforce_connections(spec: ArchSpec, before: ArchSpec | None = None) -> Arch
 
 # Compliance frameworks that require encryption-at-rest and HA on data stores.
 _HA_REQUIRING_FRAMEWORKS = {"hipaa", "pci-dss", "pci", "soc2", "gdpr", "fedramp", "hitrust", "iso27001"}
-_ENCRYPTION_REQUIRING_FRAMEWORKS = {"hipaa", "pci-dss", "pci", "soc2", "gdpr", "fedramp", "hitrust", "iso27001"}
+_ENCRYPTION_REQUIRING_FRAMEWORKS = ("hipaa", "pci", "soc2", "gdpr", "fedramp", "hitrust", "iso27001")
 
 # Workload profiles that imply production-grade HA defaults. v1.4 makes these
 # conditional rather than blanket-applied — sandbox/dev workloads don't get
@@ -171,7 +171,9 @@ def _profile_requires_ha(spec: ArchSpec, constraints: Constraints | None) -> boo
 
 
 def _framework_requires_encryption(constraints: Constraints | None) -> bool:
-    return bool(constraints and any(f.lower() in _ENCRYPTION_REQUIRING_FRAMEWORKS for f in constraints.compliance))
+    # The checks also accept forms such as "SOC 2" and "PCI_DSS".
+    names = [re.sub(r"[\W_]", "", name).lower() for name in constraints.compliance] if constraints else []
+    return any(name.startswith(_ENCRYPTION_REQUIRING_FRAMEWORKS) for name in names)
 
 
 def _profile_requires_encryption(spec: ArchSpec, constraints: Constraints | None) -> bool:

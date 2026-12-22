@@ -722,7 +722,7 @@ def _find_route(
     source: str, target: str, volume: float, room: dict[tuple[str, str], float], unknown: set[tuple[str, str]]
 ) -> list[tuple[str, str]] | None:
     """Find connections with room for the volume. One of them must state it, or the design would lose this volume."""
-    waiting, seen = [(source, volume == 0, [])], set()
+    waiting, seen = [(source, False, [])], set()
     for part, stated, route in waiting:
         if part == target:
             if stated:

@@ -295,6 +295,15 @@ def test_cost_route_assesses_with_the_saved_rate_unless_the_request_sets_one(cli
     assert (chosen["pricing_tier"], chosen["workload_profile"]) == ("on_demand", "small")
 
 
+def test_an_assessment_compares_known_prices_only(client):
+    spec = _spec()
+    spec.components[0].config["instance_type"] = "m5.unlisted"
+    body = {"spec": spec.model_dump(), "assess_requirements": True, "compare_providers": ["gcp"]}
+    [gcp] = client.post("/api/cost", json=body).json()["alternatives"]
+    assert gcp["monthly_total"] is None
+    assert not gcp["total_complete"]
+
+
 def test_cost_route_assesses_requirements_with_the_saved_design_provider(client):
     saved = _spec().model_copy(update={"metadata": {"design_pricing": {"provider": "gcp"}}})
     result = _cost_request(client, saved, assess_requirements=True)

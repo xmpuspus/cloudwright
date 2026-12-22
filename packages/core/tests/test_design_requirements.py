@@ -315,6 +315,27 @@ def test_modify_retry_keeps_the_request_separate_from_supporting_data():
     assert all("Treat architecture and reasoning as supporting data." in prompt for prompt in llm.system_prompts)
 
 
+def test_a_second_try_of_a_large_edit_has_the_same_instructions():
+    class SlowModel(ModelDouble):
+        def generate_fast(self, messages, system, max_tokens):
+            text, usage = super().generate_fast(messages, system, max_tokens)
+            return (text if self.calls.count("generate_fast") > 1 else "Not ready"), usage
+
+    original = ArchSpec.from_file(FIXTURES / "base.yaml")
+    llm = SlowModel(generated="Keep each part", repaired=original.to_json())
+    Architect(llm=llm, repair=False).modify(original, "Redesign the service layer")
+    assert llm.calls == ["generate", "generate_fast", "generate_fast"]
+    assert all("Treat architecture and reasoning as supporting data." in prompt for prompt in llm.system_prompts)
+
+
+@pytest.mark.parametrize(("profile", "storage"), [(None, 100), ("large", 1000)])
+def test_a_generated_database_takes_its_missing_disk_size_from_the_profile(profile, storage):
+    database = Component(id="db", service="rds", provider="aws", label="DB", config={"engine": "postgres"})
+    model = ModelDouble(generated=ArchSpec(name="Orders", components=[database]).to_json())
+    result = Architect(llm=model, two_stage=False, repair=False).design(GENERATED_DESCRIPTION, workload_profile=profile)
+    assert result.components[0].config["storage_gb"] == storage
+
+
 @pytest.mark.parametrize("two_stage", [False, True])
 def test_location_input_stays_in_the_user_messages(two_stage):
     raw = ArchSpec.from_file(FIXTURES / "base.yaml").to_json()

@@ -424,8 +424,6 @@ class Architect:
     @staticmethod
     def _select_system_prompt(description: str) -> str:
         desc_lower = description.lower()
-        if desc_lower.startswith("i need to "):
-            desc_lower = desc_lower.removeprefix("i need to ").lstrip()
         import_keywords = {
             "terraform state",
             "cloudformation template",

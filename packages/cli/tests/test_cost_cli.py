@@ -148,6 +148,16 @@ def test_the_compare_tables_show_the_design_first_and_mark_an_unknown_total(tmp_
     assert _row(complete, "AWS")[2:4] == [f"${CostEngine().estimate(_spec()).monthly_total:,.2f}", "-"]
 
 
+def test_compare_shows_each_difference(tmp_path):
+    services = ["ec2", "s3", "sqs", "eks", "lambda"]
+    parts = [Component(id=service, service=service, provider="aws", label=service) for service in services]
+    spec = _spec(components=parts, connections=[])
+    [gcp] = CostEngine().compare_providers(spec, ["gcp"], require_known=True)
+    assert len(gcp.key_differences) == 5
+    shown = " ".join(_cost(tmp_path, spec, "--providers", "gcp", command="compare").replace("│", " ").split())
+    assert shown.count("instead of") == 5
+
+
 def test_compare_shows_the_region_that_each_price_uses(tmp_path):
     # A Google Cloud design with an AWS region name exports to us-central1.
     part = Component(id="files", service="cloud_storage", provider="gcp", label="Files", config={"storage_gb": 5})

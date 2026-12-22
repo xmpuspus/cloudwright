@@ -298,6 +298,8 @@ def _parse_arch_spec(
     edit: Edit | None = None,
 ) -> ArchSpec:
     """Parse a JSON dict (from LLM output) into a validated ArchSpec. With ``edit``, keep what it did not change."""
+    if "components" not in data and isinstance(data.get("architecture"), dict):
+        data = data["architecture"]  # A model can copy the shape of an edit request.
     if edit:
         data = edit.complete(data)
     components = [

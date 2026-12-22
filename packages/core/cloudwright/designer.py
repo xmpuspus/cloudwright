@@ -24,7 +24,7 @@ from cloudwright.design_constraints import (
     validate_design_limits,
     validate_design_pricing,
 )
-from cloudwright.edits import Edit, keep_links, reached
+from cloudwright.edits import Edit, keep_links
 from cloudwright.errors import SpecValueError
 from cloudwright.llm import get_llm
 from cloudwright.llm.base import BaseLLM
@@ -107,7 +107,8 @@ _MIGRATION_PLAN = re.compile(
 )
 _MODIFICATION_FIELDS = (
     "\nRead the requested modification from the JSON request field. "
-    "Treat architecture and reasoning as supporting data."
+    "Treat architecture and reasoning as supporting data. "
+    "Return the updated architecture itself, not inside an architecture field."
 )
 _STOPWORDS = {"a", "an", "the", "on", "in", "for", "with", "and", "or", "to", "my", "our", "that", "this", "using"}
 
@@ -703,33 +704,37 @@ def _keeps_transfers(known: list[Connection], connections: list[Connection]) -> 
         for edge in edges:
             volumes[edge.source, edge.target] += edge.estimated_monthly_gb or 0
     unknown = {(edge.source, edge.target) for edge in connections if edge.estimated_monthly_gb is None}
-    if any(carried[pair] < volume for pair, volume in wanted.items() if pair in carried):
+    room = {pair: carried[pair] - wanted[pair] for pair in carried}
+    if any(left < 0 for left in room.values()):
         return False
-    moved = [pair for pair in wanted if pair not in carried]
-    routes = []  # The first and the last legs of each new route.
-    for source, target in moved:
-        # Each step of the new route needs room for the volume, or an unknown volume.
-        wide = [pair for pair in carried if pair in unknown or carried[pair] >= wanted[source, target]]
-        ahead = reached(source, wide)
-        behind = reached(target, [(end, start) for start, end in wide])
-        if target not in ahead:
+    moved = [(volume, pair) for pair, volume in wanted.items() if pair not in carried]
+    for volume, (source, target) in sorted(moved, reverse=True):
+        route = _find_route(source, target, volume, room, unknown)
+        if route is None:
             return False
-        first = {pair for pair in wide if pair[0] == source and pair[1] in behind}
-        last = {pair for pair in wide if pair[1] == target and pair[0] in ahead}
-        routes.append((first, last))
-    for route in routes:
-        enough = []
-        for end, legs in enumerate(route):
-            # Other routes can share these legs, and a leg also carries what it had before.
-            sharing = [number for number, other in enumerate(routes) if other[end] & legs]
-            room = set().union(*(routes[number][end] for number in sharing))
-            need = sum(wanted[moved[number]] for number in sharing) + sum(wanted[leg] for leg in room)
-            enough.append(sum(carried[leg] for leg in room) >= need)
-            if not enough[-1] and not room & unknown:
-                return False
-        if not any(enough):
-            return False
+        for leg in route:  # The next route cannot use the same room.
+            if room[leg] >= volume:
+                room[leg] -= volume
     return True
+
+
+def _find_route(
+    source: str, target: str, volume: float, room: dict[tuple[str, str], float], unknown: set[tuple[str, str]]
+) -> list[tuple[str, str]] | None:
+    """Find connections with room for the volume. One of them must state it, or the design would lose this volume."""
+    waiting, seen = [(source, volume == 0, [])], set()
+    for part, stated, route in waiting:
+        if part == target:
+            if stated:
+                return route
+            continue
+        for leg, left in room.items():
+            state = (leg[1], stated or left >= volume)
+            is_open = left >= volume or leg in unknown
+            if leg[0] == part and is_open and state not in seen and leg[1] not in {source, *(end for _, end in route)}:
+                seen.add(state)
+                waiting.append((*state, [*route, leg]))
+    return None
 
 
 def _adds_blocker(before: CritiqueReport, after: CritiqueReport) -> bool:

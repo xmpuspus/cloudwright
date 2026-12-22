@@ -194,7 +194,7 @@ class ConversationSession:
             data = _extract_json(text)
 
         edit = Edit(old_spec, instruction)
-        updated = _parse_arch_spec(data, self.constraints, edit=edit)
+        updated = _parse_arch_spec(data, self.constraints or old_spec.constraints, edit=edit)
         if edit.restored:
             self._add_error_hint("Do not remove existing components unless explicitly asked")
 

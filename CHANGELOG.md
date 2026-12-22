@@ -152,13 +152,16 @@ A replaced database or bucket can lose its data.
 - **An edit no longer adds safe defaults to an old component.** Before, a rename could add `count: 2` to a VM, or change
   `auto_scaling: false` to `true`. A new component still gets the defaults.
 - An edit cannot turn encryption off. If the design lists a framework such as HIPAA, an edit also turns it on.
-- If the model leaves out a setting, a connection or the region, the old value stays. To remove a setting, say its name.
-  Two examples are "remove the replicas" and "turn off multi-AZ".
+- If the model leaves out a setting, a connection, a boundary or the region, the old one stays. The model must set a
+  setting to `null` to remove it. A left-out connection does not come back if a new connection gives its two components
+  another route, such as through a new queue. It also does not come back if you ask to remove a connection.
+- If the model uses another name for a setting, such as `storage_gb` for `allocated_storage`, both names get the new
+  value.
 - An edit also keeps `gcp_project` and `gcp_region` in the metadata. If it changes the region of the design, it drops
-  `gcp_region` and the old zone of each component.
+  `gcp_region`, and each `region`, `zone` and `location` of a component in the old region.
 - **A model does not get the text of a setting that Cloudwright does not know, such as a password.** It gets numbers,
   switches, sizes, counts and places. It also does not get the metadata of the design. The same applies to
-  `cloudwright adr`, which sent the whole design before.
+  `cloudwright adr`, which sent the whole design before. For `adr`, the model still gets the reasons (`rationale`).
 
 ### Added
 

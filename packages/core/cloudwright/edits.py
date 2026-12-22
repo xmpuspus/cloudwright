@@ -11,6 +11,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from cloudwright.deployment_regions import gcp_provider_region
+from cloudwright.errors import SpecValueError
 from cloudwright.logging import get_logger
 from cloudwright.prompts import DATA_STORE_SERVICES, SERVICE_NORMALIZATION
 from cloudwright.quantities import INSTANCE_COUNTS, PRICING_QUANTITIES
@@ -19,42 +21,44 @@ from cloudwright.spec import ArchSpec, Boundary, Component, Connection
 log = get_logger(__name__)
 
 
-def _groups(*lines: str) -> tuple[set[str], ...]:
-    return tuple(set(line.split()) for line in lines)
-
-
-# Names for the same value. An export reads only one of them, so an edit under a new name sets the old name too.
-_SAME_VALUE = _groups(
-    "count desired_count instance_count node_count num_cache_nodes num_nodes num_workers",
-    "instance_type machine_type instance_class node_type node_type_id node_instance_type size vm_size",
-    "tier sku sku_name instance_class",
-    "storage_gb allocated_storage size_gb",
-    "memory_gb memory_size_gb",
-    "cluster_size workload_size size",
+_COUNTS = set("count desired_count instance_count node_count num_cache_nodes num_nodes num_workers".split())
+# Names for the same value. An export reads only one of them, so a new value under one name goes to the others too.
+_SAME_VALUE = (
+    _COUNTS,
+    set("instance_type machine_type instance_class node_type node_type_id node_instance_type size vm_size".split()),
+    {"tier", "instance_class"},
+    {"sku", "sku_name"},
+    {"storage_gb", "allocated_storage", "size_gb"},
+    {"cluster_size", "workload_size", "size"},
 )
-# Names with another unit or form. If an edit uses a new name, the old one goes.
-_SAME_MEANING = _groups(
-    "initial_node_count count desired_count instance_count node_count num_nodes",
-    "memory memory_gb memory_mb memory_size_gb",
-    "multi_az availability_type",
+_MEMORY_MB = {"memory_mb": 1, "memory_gb": 1024, "memory_size_gb": 1024}
+# Settings with another meaning or form, and the names whose new value replaces them.
+_REPLACED_BY = (
+    ({"initial_node_count"}, _COUNTS),
+    (_COUNTS, {"initial_node_count"}),
+    ({"memory"}, _MEMORY_MB.keys()),
+    (_MEMORY_MB.keys(), {"memory"}),
+    ({"multi_az"}, {"availability_type"}),
+    ({"availability_type"}, {"multi_az"}),
+    ({"read_capacity", "write_capacity"}, {"billing_mode"}),
 )
 _PLACES = {"region", "zone", "location"}
-_CAPACITY = {"read_capacity", "write_capacity"}
+_ENCRYPTION = ("encryption", "encryption_at_rest")
+_QUEUES = {"sqs", "sns", "kinesis", "eventbridge", "pub_sub", "service_bus", "event_hubs"}
 _SHOWN_TEXT = set().union(
     *_SAME_VALUE,
-    *_SAME_MEANING,
+    _MEMORY_MB,
     _PLACES,
     INSTANCE_COUNTS,
     PRICING_QUANTITIES,
-    "access_tier billing_mode cidr cidr_block compute_type cpu database_version engine engine_version".split(),
-    "launch_type model runtime storage_class version volume_type".split(),
+    "access_tier availability_type billing_mode cidr cidr_block compute_type cpu database_version engine".split(),
+    "engine_version launch_type memory model runtime storage_class version volume_type".split(),
 )
 _SECRET_NAME = re.compile(r"pass|pwd|secret|token|cred|key|pin|otp|code", re.IGNORECASE)
 _REMOVE_WORDS = ("remove", "delete", "drop", "eliminate", "get rid of")
-_TAKES_AWAY = re.compile(
-    r"\b(?:remove|delete|drop|eliminate|get rid of|turn off|switch off|disable|disconnect|stop|unset|clear|no longer)\b",
-    re.IGNORECASE,
-)
+_CUT = re.compile(r"\b(?:remove|delete|drop|eliminate|get rid of|cut|stop|no longer)\b", re.IGNORECASE)
+_LINK = re.compile(r"\b(?:connections?|links?|edges?|traffic|access|calls?|talk|talking|directly)\b", re.IGNORECASE)
+_GROUP = re.compile(r"\b(?:boundary|boundaries|vpcs?|subnets?|networks?|zones?|groups?)\b", re.IGNORECASE)
 
 
 def shown_settings(config: dict[str, Any]) -> dict[str, Any]:
@@ -131,6 +135,8 @@ class Edit:
     def complete(self, data: dict[str, Any]) -> dict[str, Any]:
         """Fill what the answer leaves out, except for settings. ``keep`` puts those back after the checks."""
         names = {"name", "provider", "region", "connections", "boundaries"}
+        if not data.keys() & {*names, "components"}:
+            raise SpecValueError("The model did not return a design. Try the edit again.")
         whole = self.before.model_dump(include=names, exclude_none=True)
         data = {**whole, **{name: value for name, value in data.items() if value is not None}}
         for group, olds in (("components", self.before.components), ("boundaries", self.before.boundaries)):
@@ -157,8 +163,8 @@ class Edit:
         for part, safe in zip(parsed.components, checked.components, strict=True):
             if old := old_parts.get(part.id):
                 config = self._keep_settings(old, part, self._nulls["components", part.id], moved=moved)
-                if old.config.get("encryption"):
-                    config["encryption"] = old.config["encryption"]  # An edit cannot turn encryption off.
+                # An edit cannot turn encryption off. The checks accept both names.
+                config |= {name: old.config[name] for name in _ENCRYPTION if old.config.get(name)}
                 safe = part.model_copy(update={"config": config})
             components.append(safe)
         lost = self._lost_parts(components)
@@ -174,11 +180,12 @@ class Edit:
         # The exports read these two. A new region in the edit replaces the saved Google region.
         names = {"gcp_project"} if moved else {"gcp_project", "gcp_region"}
         places = {name: self.before.metadata[name] for name in names if name in self.before.metadata}
+        present = {part.id for part in components}
         return checked.model_copy(
             update={
                 "components": components,
-                "connections": self._keep_connections(checked.connections, {part.id for part in components}),
-                "boundaries": self._keep_boundaries(checked.boundaries, {part.id for part in lost}),
+                "connections": self._keep_connections(checked.connections, components),
+                "boundaries": self._keep_boundaries(checked.boundaries, present, {part.id for part in lost}),
                 "metadata": {**places, **checked.metadata},
             }
         )
@@ -191,22 +198,35 @@ class Edit:
         log.warning("Restored %d dropped components: %s", len(lost), [part.id for part in lost])
         return lost
 
-    def _keep_connections(self, links: list[Connection], present: set[str]) -> list[Connection]:
-        """Put back each link that the answer left out, unless the two parts now connect in another way."""
-        removes_part = any(part.id not in present for part in self.before.components)
-        if _TAKES_AWAY.search(self.instruction) and not removes_part:
-            return links  # The user can mean this link.
-        now = {_pair(link) for link in links}
-        # Two parts can also meet at a new part, as when a caller and a worker now share a queue.
-        added = now - {_pair(link) for link in self.before.connections}
-        added |= {(target, source) for source, target in added}
-        missing = [link for link in self.before.connections if _pair(link) not in now and {*_pair(link)} <= present]
-        return links + [
-            link for link in missing if link.target not in reached(link.source, now) | reached(link.source, added)
-        ]
+    def _keep_connections(self, links: list[Connection], components: list[Component]) -> list[Connection]:
+        """Put back each link that the answer left out, unless a new link gives its two parts another route."""
+        text, old = self.instruction, self.before.connections
+        if re.search(r"\bdisconnect", text, re.IGNORECASE) or (_CUT.search(text) and _LINK.search(text)):
+            return links  # The user asked to remove a link.
+        present = {part.id for part in components}
+        queues = {part.id for part in components if part.service in _QUEUES}
 
-    def _keep_boundaries(self, groups: list[Boundary], lost: set[str]) -> list[Boundary]:
+        def steps(links: list[Connection]) -> set[tuple[str, str]]:
+            # A link from a worker to its queue can also mean that the worker reads from the queue.
+            pairs = {_pair(link) for link in links}
+            return pairs | {(target, source) for source, target in pairs if target in queues}
+
+        now, added = steps(links), steps(links) - steps(old)
+        backward = [(target, source) for source, target in now]
+        labels = {_labelled(link) for link in links}
+        renamed = {_pair(link) for link in links if _labelled(link) not in {_labelled(known) for known in old}}
+
+        def has_new_route(link: Connection) -> bool:
+            ahead, behind = reached(link.source, now), reached(link.target, backward)
+            return any(start in ahead and end in behind for start, end in added)
+
+        missing = [link for link in old if _labelled(link) not in labels and _pair(link) not in renamed]
+        return links + [link for link in missing if {*_pair(link)} <= present and not has_new_route(link)]
+
+    def _keep_boundaries(self, groups: list[Boundary], present: set[str], lost: set[str]) -> list[Boundary]:
+        """Put back each boundary that the answer left out, unless its parts are gone or in a new one of its kind."""
         old = {group.id: group for group in self.before.boundaries}
+        placed = {(group.kind, part) for group in groups if group.id not in old for part in group.component_ids}
         kept = []
         for group in groups:
             if match := old.pop(group.id, None):
@@ -214,37 +234,59 @@ class Edit:
                 config = self._keep_settings(match, group, self._nulls.get(("boundaries", group.id), set()))
                 group = group.model_copy(update={"config": config, "component_ids": [*group.component_ids, *inside]})
             kept.append(group)
-        return kept if _TAKES_AWAY.search(self.instruction) else [*kept, *old.values()]
+        if _CUT.search(self.instruction) and _GROUP.search(self.instruction):
+            return kept  # The user asked to remove a boundary.
+        inside = {
+            group.id: [part for part in group.component_ids if part in present and (group.kind, part) not in placed]
+            for group in old.values()
+        }
+        used = [group.id for group in old.values() if inside[group.id] or not group.component_ids]
+        # A boundary also stays for the boundaries in it.
+        parents = [(group.id, group.parent) for group in [*kept, *old.values()] if group.parent]
+        used = set().union(*(reached(name, parents) for name in [*used, *(group.id for group in kept)]))
+        return kept + [
+            group.model_copy(update={"component_ids": inside[group.id]}) for group in old.values() if group.id in used
+        ]
 
     def _keep_settings(
         self, old: Component | Boundary, new: Component | Boundary, nulls: set[str], *, moved: bool = False
     ) -> dict[str, Any]:
-        given = new.config
-        result = {
-            name: value
-            for name, value in old.config.items()
-            if name in given or not (name in nulls or self._takes_away(name) or (moved and name in _PLACES))
-        }
-        for name, value in given.items():
-            result[name] = value
-            if name in old.config:
-                continue
-            same = set().union(*(group for group in _SAME_VALUE if name in group))
-            near = set().union(*(group for group in _SAME_MEANING if name in group))
-            for other in (same | near) & result.keys() - given.keys():
-                if other in same:
-                    result[other] = value
-                else:
-                    del result[other]
-        if result.get("billing_mode") != old.config.get("billing_mode"):
-            result = {name: value for name, value in result.items() if name in given or name not in _CAPACITY}
+        """Keep each old setting. It goes only for a null, for a new value of the same setting, or in a move."""
+        given = {name: value for name, value in new.config.items() if value is not None}
+        changed = {name: value for name, value in given.items() if name not in old.config or old.config[name] != value}
+        # A design keeps the AWS default region until someone sets one, so a Google part has its own region.
+        left = "|".join(re.escape(str(place)) for place in (self.before.region, gcp_provider_region(self.before)))
+        result = {}
+        for name, value in old.config.items():
+            follows, new_value = _follow(name, old.config, changed)
+            if name in changed:
+                result[name] = changed[name]
+            elif follows:
+                if new_value is not None:
+                    result[name] = new_value
+            elif moved and name in _PLACES and re.fullmatch(rf"(?:{left})(?:-?[a-z])?", str(value)):
+                continue  # The old region, or a zone in it.
+            elif name in given or name not in nulls:
+                result[name] = value
+        result |= changed
+        counts = [name for name in changed if name in _COUNTS]
+        if counts and "initial_node_count" in old.config and "initial_node_count" not in result:
+            result.setdefault("node_count", changed[counts[0]])  # The GKE export does not read "count".
         return result
 
-    def _takes_away(self, name: str) -> bool:
-        """Tell if the request removes this setting by its name, as in "turn off multi-AZ"."""
-        words = r"[\s_-]*".join(re.escape(word) for word in name.removesuffix("s").split("_"))
-        mentioned = re.search(rf"\b{words}s?\b", self.instruction, re.IGNORECASE)
-        return bool(mentioned and _TAKES_AWAY.search(self.instruction))
+
+def _follow(name: str, old: dict[str, Any], changed: dict[str, Any]) -> tuple[bool, Any]:
+    """Tell if a change under another name also changes this setting, and to which value. None removes it."""
+    for other, value in changed.items():
+        # Two old values that differ belong to two settings.
+        if any({name, other} <= group for group in _SAME_VALUE) and (other not in old or old[other] == old[name]):
+            return True, value
+        if {name, other} <= _MEMORY_MB.keys() and isinstance(value, int | float):
+            amount = value * _MEMORY_MB[other] / _MEMORY_MB[name]
+            return True, int(amount) if amount == int(amount) else amount
+        if any(name in olds and other in news for olds, news in _REPLACED_BY):
+            return True, None
+    return False, None
 
 
 def _is_same(old: dict[str, Any], part: dict[str, Any]) -> bool:

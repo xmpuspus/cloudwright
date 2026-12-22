@@ -622,7 +622,9 @@ Response:
 
 # The parser of an edit follows this rule, so change both together.
 EDIT_RULE = (
-    "To remove a setting from a config, set it to null. A setting that you leave out keeps its old value. "
+    "Copy each label, description and setting that the request does not change from the current architecture. "
+    "A setting that you leave out of a config keeps its old value, so an omission does not remove it. "
+    'If the request removes a setting, include the setting with the value null, for example {"replicas": null}. '
     "Use the setting names of the current architecture."
 )
 

@@ -1,0 +1,65 @@
+name: Publish the MCP Registry record
+
+# Run this after PyPI has the version. The registry accepts a GitHub Actions identity, but not a gh login token.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Released version without the v, for example 1.10.1
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudwright-mcp-registry
+
+jobs:
+  publish:
+    if: github.repository == 'xmpuspus/cloudwright' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.41
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Check the version format
+        run: '[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/tags/v${{ inputs.version }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Check that the tag is on main and that PyPI has the version
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          python scripts/check_version_sync.py "$VERSION"
+          curl --fail --silent --show-error --retry 5 --output /dev/null "https://pypi.org/pypi/cloudwright-ai-mcp/$VERSION/json"
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Download the pinned MCP publisher and check its signature
+        run: |
+          cd "$RUNNER_TEMP"
+          archive=mcp-publisher_linux_amd64.tar.gz
+          upstream="https://github.com/modelcontextprotocol/registry/releases/download/$MCP_PUBLISHER_VERSION"
+          curl --fail --location --silent --show-error --retry 3 --remote-name-all "$upstream/$archive" "$upstream/$archive.sigstore.json"
+          cosign verify-blob --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/$MCP_PUBLISHER_VERSION" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$archive"
+          tar xzf "$archive" mcp-publisher
+      - name: Publish the record if it is missing, and read it back
+        run: |
+          publisher="$RUNNER_TEMP/mcp-publisher"
+          "$publisher" validate server.json
+          python scripts/release_wheels.py registry "$VERSION" server.json --check-existing "$RUNNER_TEMP/registry-state"
+          if grep -qx missing "$RUNNER_TEMP/registry-state"; then
+            "$publisher" login github-oidc
+            "$publisher" publish server.json
+          fi
+          python scripts/release_wheels.py registry "$VERSION" server.json >> "$GITHUB_STEP_SUMMARY"

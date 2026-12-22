@@ -216,6 +216,9 @@ d2 --version
 
 The `mermaid`, `terraform`, `cloudformation`, `sbom`, and `aibom` formats do not need D2.
 
+D2 gets each SVG icon from `icons.terrastruct.com`. If that run fails, Cloudwright draws the SVG again without icons.
+The web API (`POST /api/diagram`) replies with status 502 when D2 is missing or fails.
+
 ---
 
 ## PDF compliance report fails

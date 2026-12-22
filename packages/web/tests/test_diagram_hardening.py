@@ -11,7 +11,10 @@ Audit findings fixed here:
 
 from __future__ import annotations
 
+import asyncio
 import inspect
+import subprocess
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -97,3 +100,72 @@ class TestDiagramBadBodyIsNotA500:
         data = resp.json()
         assert "message" in data
         assert "suggestion" in data
+
+
+def _fake_d2(returncode):
+    def run(command, **kwargs):
+        if returncode == 0:
+            Path(command[-1]).write_text("<svg>drawn</svg>")
+        return subprocess.CompletedProcess(command, returncode, "", "d2 broke")
+
+    return run
+
+
+class TestDiagramReportsAD2Failure:
+    def _post(self, client, fmt="svg"):
+        return client.post("/api/diagram", json={"spec": _spec(), "format": fmt})
+
+    def test_missing_d2_is_a_502(self, client):
+        with patch("shutil.which", return_value=None):
+            resp = self._post(client)
+        assert resp.status_code == 502
+        assert resp.json()["code"] == "render_failed"
+        assert "D2 binary not installed" in resp.json()["message"]
+
+    @pytest.mark.parametrize("fmt", ["svg", "png"])
+    def test_failed_d2_is_a_502(self, client, fmt):
+        with patch("shutil.which", return_value="/fake/d2"), patch("subprocess.run", _fake_d2(1)):
+            resp = self._post(client, fmt)
+        assert resp.status_code == 502
+        assert resp.headers.get("content-type") == "application/json"
+        assert "d2 broke" in resp.json()["message"]
+
+    @pytest.mark.parametrize("route", ["/api/export", "/api/download"])
+    def test_failed_d2_export_is_a_502(self, client, route):
+        with patch("shutil.which", return_value="/fake/d2"), patch("subprocess.run", _fake_d2(1)):
+            resp = client.post(route, json={"spec": _spec(), "format": "svg"})
+        assert resp.status_code == 502
+        assert resp.json()["code"] == "render_failed"
+        assert "d2 broke" in resp.json()["message"]
+
+    def test_a_downloaded_compliance_report_is_a_markdown_file(self, client):
+        resp = client.post("/api/download", json={"spec": _spec(), "format": "compliance"})
+        assert resp.headers["content-disposition"].endswith(".md")
+
+    def test_good_d2_returns_the_diagram(self, client):
+        with patch("shutil.which", return_value="/fake/d2"), patch("subprocess.run", _fake_d2(0)):
+            resp = self._post(client)
+        assert resp.status_code == 200
+        assert resp.text == "<svg>drawn</svg>"
+
+
+class TestDownload:
+    @pytest.mark.parametrize(("name", "filename"), [("東京", "architecture"), ("Shop 東京", "shop---")])
+    def test_a_name_in_any_script_downloads(self, client, name, filename):
+        resp = client.post("/api/download", json={"spec": {**_spec(), "name": name}, "format": "terraform"})
+
+        assert resp.status_code == 200
+        assert resp.headers["content-disposition"] == f"attachment; filename={filename}.tf"
+
+    def test_the_export_runs_off_the_event_loop(self, client):
+        def export(spec, fmt, **kwargs):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                return "in a thread"
+            return "on the event loop"
+
+        with patch("cloudwright_web.routers.export.export_spec", export):
+            resp = client.post("/api/download", json={"spec": _spec(), "format": "svg"})
+
+        assert resp.text == "in a thread"

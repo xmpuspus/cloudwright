@@ -93,8 +93,13 @@ def validate_export_config(config: dict, path: str = "") -> None:
                     raise ValueError(f"Config field {field_path}[{i}] has unsupported type: {type(item).__name__}.")
 
 
-def export_spec(spec: ArchSpec, fmt: str, output: str | None = None, output_dir: str | None = None) -> str:
-    """Export an ArchSpec to the given format. Returns the rendered string."""
+def export_spec(
+    spec: ArchSpec, fmt: str, output: str | None = None, output_dir: str | None = None, *, strict: bool = False
+) -> str:
+    """Export an ArchSpec to the given format. Returns the rendered string.
+
+    With ``strict``, an SVG export raises ``D2Error`` instead of returning an error comment.
+    """
     fmt = fmt.lower().strip()
 
     # Validate all component configs before exporting (prevents injection in any format)
@@ -191,7 +196,7 @@ def export_spec(spec: ArchSpec, fmt: str, output: str | None = None, output_dir:
     if fmt == "svg":
         from cloudwright.exporter.renderer import DiagramRenderer
 
-        content = DiagramRenderer().render_svg(spec)
+        content = DiagramRenderer().render_svg(spec, strict=strict)
         if output:
             Path(output).write_text(content)
         return content
@@ -213,9 +218,27 @@ def export_spec(spec: ArchSpec, fmt: str, output: str | None = None, output_dir:
         return content
 
     if fmt == "compliance":
-        raise ValueError(
-            "compliance format requires a ValidationResult — use compliance_report.render(spec, validation) directly"
-        )
+        from cloudwright.compliance import normalize_framework
+        from cloudwright.exporter.compliance_report import render
+        from cloudwright.exporter.text import markdown_text
+        from cloudwright.validator import Validator
+
+        listed = spec.constraints.compliance if spec.constraints else []
+        validator = Validator()
+        results, uncovered = [], []
+        for framework in dict.fromkeys(normalize_framework(name) or name for name in listed if name.strip()):
+            # The validator skips a framework that it does not know.
+            found = validator.validate(spec, [framework])
+            results += found
+            if not found:
+                uncovered.append(framework)
+        results = results or validator.validate(spec, well_architected=True)
+        content = "\n\n---\n\n".join(render(spec, result) for result in results)
+        if uncovered:
+            content = f"Not covered by this report: {markdown_text(', '.join(uncovered))}.\n\n{content}"
+        if output:
+            Path(output).write_text(content)
+        return content
 
     raise ValueError(f"Unknown export format: {fmt!r}. Supported: {', '.join(FORMATS)}")
 

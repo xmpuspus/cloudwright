@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -147,6 +148,14 @@ REGION_MAP = {
         "europe-west1": ("eu_west", "EU (Belgium)"),
     },
 }
+
+
+_GCP_REGION = re.compile(r"[a-z]+-[a-z]+[0-9]+")
+
+
+def is_gcp_region(value: str) -> bool:
+    """True if ``value`` has the form of a GCP region, such as ``europe-west4``. AWS and Azure names do not."""
+    return _GCP_REGION.fullmatch(value) is not None
 
 
 class Catalog:

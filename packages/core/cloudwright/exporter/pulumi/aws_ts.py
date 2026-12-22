@@ -24,6 +24,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cloudwright.exporter.pulumi.common import _dns_name, _ts_string, _var_name
+from cloudwright.exporter.text import db_identifier
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -97,7 +98,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         wants_multi_az = bool(cfg.get("multi_az") or (c.tier >= 3 and (cfg.get("replicas") or 0) > 0))
         lines += [
             f"const {var} = new aws.rds.Instance({_ts_string(c.id)}, {{",
-            f"  identifier: {_ts_string(c.id)},",
+            f"  identifier: {_ts_string(db_identifier(c, spec.components, lower=True))},",
             f"  engine: {_ts_string(engine)},",
             f"  instanceClass: {_ts_string(instance_class)},",
             f"  allocatedStorage: {int(cfg.get('allocated_storage', 20))},",

@@ -31,7 +31,11 @@ _FRAMEWORK_ALIASES = {
     "hipaa": "HIPAA",
     "soc2": "SOC2",
     "soc 2": "SOC2",
+    "soc-2": "SOC2",
+    "soc2 type ii": "SOC2",
+    "soc 2 type ii": "SOC2",
     "pci": "PCI-DSS",
+    "pci dss": "PCI-DSS",
     "pci-dss": "PCI-DSS",
     "pci_dss": "PCI-DSS",
     "pcidss": "PCI-DSS",
@@ -393,12 +397,14 @@ def render_markdown(spec: ArchSpec, report: ComplianceReport) -> str:
     """Audit-ready markdown report with control-ID mapping per finding."""
     import datetime
 
+    from cloudwright.exporter.text import markdown_text
+
     lines: list[str] = []
-    lines.append(f"# Compliance Control Report: {spec.name}")
+    lines.append(f"# Compliance Control Report: {markdown_text(spec.name)}")
     lines.append("")
     lines.append(f"**Date:** {datetime.date.today().isoformat()}")
-    lines.append(f"**Provider:** {spec.provider}")
-    lines.append(f"**Scanner:** {report.scanner}")
+    lines.append(f"**Provider:** {markdown_text(spec.provider)}")
+    lines.append(f"**Scanner:** {markdown_text(report.scanner)}")
     lines.append(f"**Result:** {'PASS' if report.passed else 'FAIL'}")
     lines.append("")
     lines.append("## Framework Posture")
@@ -417,11 +423,11 @@ def render_markdown(spec: ArchSpec, report: ComplianceReport) -> str:
         return "\n".join(lines)
     for f in report.findings:
         scope = f.component_id or "architecture"
-        lines.append(f"### [{f.severity.upper()}] {f.message}")
+        lines.append(f"### [{markdown_text(f.severity.upper())}] {markdown_text(f.message)}")
         lines.append("")
         lines.append(f"- **Scope:** `{scope}`")
-        lines.append(f"- **Source:** {f.source}")
-        lines.append(f"- **Remediation:** {f.remediation}")
+        lines.append(f"- **Source:** {markdown_text(f.source)}")
+        lines.append(f"- **Remediation:** {markdown_text(f.remediation)}")
         if f.controls:
             ctrl = ", ".join(f"{c.framework} {c.control_id}" for c in f.controls)
             lines.append(f"- **Violated controls:** {ctrl}")

@@ -20,6 +20,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote
+from cloudwright.exporter.text import db_identifier
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -89,7 +90,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         wants_multi_az = bool(cfg.get("multi_az") or (c.tier >= 3 and (cfg.get("replicas") or 0) > 0))
         lines += [
             f'resource "aws_db_instance" "{c.id}" {{',
-            f"  identifier              = {_hcl_quote(c.id)}",
+            f"  identifier              = {_hcl_quote(db_identifier(c, spec.components, lower=True))}",
             f"  engine                  = {_hcl_quote(engine)}",
             f"  instance_class          = {_hcl_quote(instance_class)}",
             f"  allocated_storage       = {_hcl_num(cfg.get('allocated_storage', 20), 20)}",

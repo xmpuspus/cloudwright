@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
-from cloudwright.exporter.renderer import DiagramRenderer
+from cloudwright.exporter.renderer import D2Error, DiagramRenderer
 from cloudwright.spec import ArchSpec, Component, Connection
 
 
@@ -133,3 +135,107 @@ def test_export_spec_c4_dispatches():
     # C4 L2 container diagram output
     assert "Test" in content
     assert "Container" in content or "c4" in content.lower() or "->" in content
+
+
+class _StubD2:
+    """Stands in for ``subprocess.run``. A run fails or times out as told, else it writes the output file."""
+
+    def __init__(self, *outcomes):
+        self.outcomes, self.sources = list(outcomes), []
+
+    def __call__(self, command, **kwargs):
+        self.sources.append(Path(command[-2]).read_text())
+        outcome = self.outcomes.pop(0)
+        if outcome == "timeout":
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        if outcome != "ok":
+            return subprocess.CompletedProcess(command, 1, "", outcome)
+        Path(command[-1]).write_text("<svg>drawn</svg>")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+
+def _stub_d2(monkeypatch, *outcomes):
+    stub = _StubD2(*outcomes)
+    monkeypatch.setattr("shutil.which", lambda tool: f"/fake/{tool}")
+    monkeypatch.setattr("subprocess.run", stub)
+    return stub
+
+
+@pytest.mark.parametrize("first", ["icon site answered 403", "timeout"])
+def test_render_svg_tries_again_without_icons(monkeypatch, first):
+    stub = _stub_d2(monkeypatch, first, "ok")
+
+    assert DiagramRenderer().render_svg(_sample_spec()) == "<svg>drawn</svg>"
+    assert ["icon:" in source for source in stub.sources] == [True, False]
+
+
+def test_render_svg_reports_the_second_error(monkeypatch):
+    stub = _stub_d2(monkeypatch, "icon site answered 403", "still broken")
+
+    comment, source = DiagramRenderer().render_svg(_sample_spec()).split("\n", 1)
+    assert comment.startswith("<!-- D2 render error: ") and "still broken" in comment
+    assert "403" not in comment
+    assert source == stub.sources[0]
+
+
+def test_render_svg_strict_raises_when_d2_fails(monkeypatch):
+    _stub_d2(monkeypatch, "first", "second")
+
+    with pytest.raises(D2Error, match="D2 render failed: second"):
+        DiagramRenderer().render_svg(_sample_spec(), strict=True)
+
+
+def test_render_svg_strict_raises_without_d2(monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda x: None)
+
+    with pytest.raises(D2Error, match="D2 binary not installed"):
+        DiagramRenderer().render_svg(_sample_spec(), strict=True)
+
+
+@pytest.mark.parametrize("outcome", ["bad source", "timeout"])
+def test_render_png_raises_a_d2_error(monkeypatch, outcome):
+    _stub_d2(monkeypatch, outcome)
+
+    with pytest.raises(D2Error, match="D2 render failed: "):
+        DiagramRenderer().render_png(_sample_spec())
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("timeout", "timeout"), ("timeout", "still broken"), ("icon site answered 403", "timeout")],
+)
+def test_render_svg_raises_when_a_run_times_out(monkeypatch, first, second):
+    _stub_d2(monkeypatch, first, second)
+
+    with pytest.raises(D2Error, match="timed out after 30"):
+        DiagramRenderer().render_svg(_sample_spec())
+
+
+@pytest.mark.parametrize(
+    ("outcome", "message"),
+    [
+        ({"side_effect": PermissionError("d2 cannot run")}, "d2 cannot run"),
+        ({"return_value": subprocess.CompletedProcess([], 0, "", "")}, "failed: No such file or directory$"),
+    ],
+)
+def test_d2_without_a_start_or_an_output_file_is_a_d2_error(monkeypatch, outcome, message):
+    monkeypatch.setattr("shutil.which", lambda tool: f"/fake/{tool}")
+    monkeypatch.setattr("subprocess.run", Mock(**outcome))
+
+    with pytest.raises(D2Error, match=message):
+        DiagramRenderer().render_png(_sample_spec())
+
+
+def test_render_png_draws_without_icons(monkeypatch):
+    sources = []
+    monkeypatch.setattr("shutil.which", lambda tool: f"/fake/{tool}")
+    monkeypatch.setattr(
+        "cloudwright.exporter.renderer._run_d2", lambda source, *args, **kwargs: sources.append(source) or b"png"
+    )
+
+    assert DiagramRenderer().render_png(_sample_spec()) == b"png"
+    assert "icon:" not in sources[0]
+
+    monkeypatch.setattr("shutil.which", lambda tool: None)
+    with pytest.raises(D2Error, match="D2 binary not installed"):
+        DiagramRenderer().render_png(_sample_spec())

@@ -259,12 +259,24 @@ def _has_encryption_in_transit(spec: ArchSpec) -> bool:
     return True
 
 
+def _count(value: object) -> int:
+    """``value`` as a whole number. Text such as "many" and an empty value count as 0."""
+    try:
+        return int(value)
+    except (OverflowError, TypeError, ValueError):
+        return 0
+
+
+def _is_encrypted(config: dict) -> bool:
+    return bool(config.get("encryption") or config.get("encryption_at_rest"))
+
+
 def _stores_encrypted(spec: ArchSpec) -> list[str]:
     """Return component IDs of data stores that lack encryption=true."""
     unencrypted = []
     for c in spec.components:
         if c.service in (_DATA_STORE_SERVICES | _STORAGE_SERVICES):
-            if not (c.config.get("encryption") or c.config.get("encryption_at_rest")):
+            if not _is_encrypted(c.config):
                 unencrypted.append(c.id)
     return unencrypted
 
@@ -605,7 +617,7 @@ def _check_well_architected(spec: ArchSpec) -> ValidationResult:
     # No single point of failure: LB in front of compute + replicated DB
     has_lb = bool(svcs & _LB_SERVICES)
     has_replicated_db = any(
-        c.config.get("multi_az") or c.config.get("replicas", 0) > 1
+        c.config.get("multi_az") or _count(c.config.get("replicas")) > 1
         for c in spec.components
         if c.service in _DATA_STORE_SERVICES
     )
@@ -629,7 +641,7 @@ def _check_well_architected(spec: ArchSpec) -> ValidationResult:
     oversized = [
         c.id
         for c in spec.components
-        if any(tier in c.config.get("instance_type", "") for tier in ["32xlarge", "24xlarge", "16xlarge"])
+        if any(tier in str(c.config.get("instance_type")) for tier in ["32xlarge", "24xlarge", "16xlarge"])
     ]
     checks.append(
         ValidationCheck(

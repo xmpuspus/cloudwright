@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from cloudwright.exporter.text import db_identifier
+
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
 
@@ -36,7 +38,25 @@ def _to_pascal(s: str) -> str:
     return re.sub(r"[^a-zA-Z0-9]", " ", s).title().replace(" ", "")
 
 
-def _build_properties(c: "Component") -> dict[str, Any]:
+def _resource_keys(components: list["Component"]) -> list[str]:
+    """One logical id for each component. If ids share a name, the last one keeps it and the others get a number.
+
+    Older exports held only the last one, so an existing stack has that component under the name.
+    """
+    names = [_to_pascal(c.id) or "Component" for c in components]
+    taken, used, keys = set(names), set(), []
+    for name in reversed(names):
+        key, number = name, 2
+        if name in used:
+            while (key := f"{name}{number}") in taken:
+                number += 1
+        used.add(name)
+        taken.add(key)
+        keys.append(key)
+    return keys[::-1]
+
+
+def _build_properties(c: "Component", components: list["Component"]) -> dict[str, Any]:
     svc = c.service
     cfg = c.config
     tags = [{"Key": "Name", "Value": c.label}]
@@ -50,7 +70,7 @@ def _build_properties(c: "Component") -> dict[str, Any]:
 
     if svc == "rds":
         return {
-            "DBInstanceIdentifier": c.id,
+            "DBInstanceIdentifier": db_identifier(c, components, lower=False),
             "DBInstanceClass": cfg.get("instance_class", "db.t3.medium"),
             "Engine": cfg.get("engine", "mysql"),
             "AllocatedStorage": str(cfg.get("allocated_storage", 20)),
@@ -183,14 +203,11 @@ def render(spec: "ArchSpec") -> str:
     aws_components = [c for c in spec.components if c.provider.lower() == "aws"]
 
     resources: dict[str, Any] = {}
-    for c in aws_components:
-        cfn_type = _CFN_TYPES.get(c.service)
-        if not cfn_type:
-            continue
-        resource_id = _to_pascal(c.id)
+    supported = [c for c in aws_components if c.service in _CFN_TYPES]
+    for resource_id, c in zip(_resource_keys(supported), supported):
         resources[resource_id] = {
-            "Type": cfn_type,
-            "Properties": _build_properties(c),
+            "Type": _CFN_TYPES[c.service],
+            "Properties": _build_properties(c, spec.components),
         }
 
     template: dict[str, Any] = {

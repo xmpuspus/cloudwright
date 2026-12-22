@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from cloudwright.exporter.mermaid import _DIRECTION, _quoted, _safe_id, _unique_ids
 from cloudwright.exporter.text import comment_text, d2_id, d2_quoted
 
 if TYPE_CHECKING:
@@ -38,8 +39,20 @@ _C4_EXTERNAL = "#999999"
 _C4_DB = "#23648c"
 
 
-def _safe_id(raw: str) -> str:
-    return re.sub(r"[^a-zA-Z0-9_]", "_", raw)
+# What Mermaid C4 does not show as written: a quote ends the label, "#" starts an entity, "%%" starts a
+# comment, "<" and "&" are markup in a title, ";" ends a title, and "direction TB" is read as a command.
+# C4 has no Markdown or math.
+_C4_MARKUP = re.compile(r'["#%&;<>]|' + _DIRECTION)
+
+
+def _c4_quoted(value: object) -> str:
+    text = str(value)
+    return _quoted(text, _C4_MARKUP) if text else '""'
+
+
+def _c4_title(name: str, kind: str) -> str:
+    # A title has no quotes around it, and it is one line.
+    return f"  title {_c4_quoted(comment_text(f'{name} - {kind}'))[1:-1]}"
 
 
 def _edge_label(conn) -> str:
@@ -237,29 +250,26 @@ def _mermaid_l1(spec: ArchSpec) -> str:
     """L1 System Context in Mermaid C4Context."""
     lines: list[str] = [
         "C4Context",
-        f"  title {spec.name} - System Context",
+        _c4_title(spec.name, "System Context"),
         "",
     ]
 
-    external = [c for c in spec.components if c.tier == 0]
-    internal_ids = {c.id for c in spec.components if c.tier != 0}
-    sys_id = _safe_id(spec.name)
+    # The last id is for the system. Components come first, so that it gets the suffix when both want one id.
+    *node_ids, sys_id = _unique_ids([c.id for c in spec.components] + [spec.name or "system"])
+    external_ids: dict[str, str] = {}
 
-    for c in external:
-        node_id = _safe_id(c.id)
-        tech = _tech_label(c)
-        lines.append(f'  System_Ext({node_id}, "{c.label}", "{tech}")')
+    for c, node_id in zip(spec.components, node_ids):
+        if c.tier == 0:
+            external_ids[c.id] = node_id
+            lines.append(f"  System_Ext({node_id}, {_c4_quoted(c.label)}, {_c4_quoted(_tech_label(c))})")
 
-    lines.append(f'  System({sys_id}, "{spec.name}", "Cloud architecture system")')
+    lines.append(f'  System({sys_id}, {_c4_quoted(spec.name)}, "Cloud architecture system")')
     lines.append("")
 
     seen_pairs: set[tuple[str, str]] = set()
     for conn in spec.connections:
-        src_external = conn.source not in internal_ids
-        tgt_external = conn.target not in internal_ids
-
-        src_id = _safe_id(conn.source) if src_external else sys_id
-        tgt_id = _safe_id(conn.target) if tgt_external else sys_id
+        src_id = external_ids.get(conn.source, sys_id)
+        tgt_id = external_ids.get(conn.target, sys_id)
 
         if src_id == tgt_id:
             continue
@@ -268,38 +278,36 @@ def _mermaid_l1(spec: ArchSpec) -> str:
             continue
         seen_pairs.add(pair)
 
-        label = _edge_label(conn)
-        lines.append(f'  Rel({src_id}, {tgt_id}, "{label}")')
+        lines.append(f"  Rel({src_id}, {tgt_id}, {_c4_quoted(_edge_label(conn))})")
 
     return "\n".join(lines)
+
+
+def _mermaid_element(c: Component, node_id: str) -> str:
+    shape = "ContainerDb" if c.service in _DB_SERVICES else "Container"
+    texts = ", ".join(map(_c4_quoted, (c.label, _tech_label(c), _description(c))))
+    return f"    {shape}({node_id}, {texts})"
+
+
+def _mermaid_relations(spec: ArchSpec, ends: dict[str, str]) -> list[str]:
+    return [f"  Rel({ends[c.source]}, {ends[c.target]}, {_c4_quoted(_edge_label(c))})" for c in spec.connections]
 
 
 def _mermaid_l2(spec: ArchSpec) -> str:
     """L2 Container Diagram in Mermaid C4Container."""
     lines: list[str] = [
         "C4Container",
-        f"  title {spec.name} - Container Diagram",
+        _c4_title(spec.name, "Container Diagram"),
         "",
-        f'  Container_Boundary(system, "{spec.name}") {{',
+        f"  Container_Boundary(system, {_c4_quoted(spec.name)}) {{",
     ]
 
-    for c in spec.components:
-        node_id = _safe_id(c.id)
-        tech = _tech_label(c)
-        desc = _description(c)
-        if c.service in _DB_SERVICES:
-            lines.append(f'    ContainerDb({node_id}, "{c.label}", "{tech}", "{desc}")')
-        else:
-            lines.append(f'    Container({node_id}, "{c.label}", "{tech}", "{desc}")')
-
+    # "system" is the boundary.
+    node_ids = _unique_ids(["system"] + [c.id for c in spec.components])[1:]
+    lines += [_mermaid_element(c, node_id) for c, node_id in zip(spec.components, node_ids)]
     lines.append("  }")
     lines.append("")
-
-    for conn in spec.connections:
-        src = _safe_id(conn.source)
-        tgt = _safe_id(conn.target)
-        label = _edge_label(conn)
-        lines.append(f'  Rel({src}, {tgt}, "{label}")')
+    lines += _mermaid_relations(spec, {c.id: node_id for c, node_id in zip(spec.components, node_ids)})
 
     return "\n".join(lines)
 
@@ -310,42 +318,43 @@ def _mermaid_l3(spec: ArchSpec) -> str:
     Expands ECS/Lambda/etc. into sub-components from config.
     Falls back to L2 layout if nothing to expand.
     """
-    expandable = [c for c in spec.components if c.service in _EXPANDABLE_SERVICES and _l3_subcomponents(c)]
+    parts = [_l3_subcomponents(c) if c.service in _EXPANDABLE_SERVICES else [] for c in spec.components]
 
-    if not expandable:
+    if not any(parts):
         return _mermaid_l2(spec)
 
-    expandable_ids = {c.id for c in expandable}
     lines: list[str] = [
         "C4Component",
-        f"  title {spec.name} - Component Diagram",
+        _c4_title(spec.name, "Component Diagram"),
         "",
-        f'  Container_Boundary(system, "{spec.name}") {{',
+        f"  Container_Boundary(system, {_c4_quoted(spec.name)}) {{",
     ]
 
-    for c in spec.components:
-        node_id = _safe_id(c.id)
-        tech = _tech_label(c)
-        desc = _description(c)
-        if c.id in expandable_ids:
-            lines.append(f'    Container_Boundary({node_id}_b, "{c.label}") {{')
-            for sub_id, sub_label in _l3_subcomponents(c):
-                safe_sub = _safe_id(sub_id)
-                lines.append(f'      Component({safe_sub}, "{sub_label}", "{tech}", "")')
-            lines.append("    }")
-        elif c.service in _DB_SERVICES:
-            lines.append(f'    ContainerDb({node_id}, "{c.label}", "{tech}", "{desc}")')
-        else:
-            lines.append(f'    Container({node_id}, "{c.label}", "{tech}", "{desc}")')
+    # An expanded component is a boundary, so its id gets "_b".
+    wanted = ["system"] + [f"{c.id}_b" if subs else c.id for c, subs in zip(spec.components, parts)]
+    wanted += [sub_id for subs in parts for sub_id, _ in subs]
+    ids = _unique_ids(wanted)
+    node_ids, sub_ids = ids[1 : len(spec.components) + 1], iter(ids[len(spec.components) + 1 :])
+    ends: dict[str, str] = {}
+
+    for c, node_id, subs in zip(spec.components, node_ids, parts):
+        ends[c.id] = node_id
+        if not subs:
+            lines.append(_mermaid_element(c, node_id))
+            continue
+        lines.append(f"    Container_Boundary({node_id}, {_c4_quoted(c.label)}) {{")
+        for number, (_, sub_label) in enumerate(subs):
+            sub_id = next(sub_ids)
+            # Mermaid cannot draw a connection to a boundary, so it goes to the first part.
+            if not number:
+                ends[c.id] = sub_id
+            texts = f"{_c4_quoted(sub_label)}, {_c4_quoted(_tech_label(c))}"
+            lines.append(f'      Component({sub_id}, {texts}, "")')
+        lines.append("    }")
 
     lines.append("  }")
     lines.append("")
-
-    for conn in spec.connections:
-        src = _safe_id(conn.source)
-        tgt = _safe_id(conn.target)
-        label = _edge_label(conn)
-        lines.append(f'  Rel({src}, {tgt}, "{label}")')
+    lines += _mermaid_relations(spec, ends)
 
     return "\n".join(lines)
 

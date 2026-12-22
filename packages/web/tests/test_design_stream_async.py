@@ -147,6 +147,23 @@ def test_stream_without_provider_sends_the_setup_error(client, no_provider, path
     assert "No LLM provider configured" in errors[0]
 
 
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/api/design/stream", {"description": "simple lambda app"}),
+        ("/api/modify/stream", {"spec": _sample_spec().model_dump(exclude_none=True), "instruction": "add a queue"}),
+    ],
+)
+def test_stream_setup_error_does_not_show_its_text(client, caplog, path, body):
+    with patch("cloudwright_web.singletons.get_architect", side_effect=ValueError("secret")):
+        resp = client.post(path, json=body)
+
+    events = [json.loads(ln[5:].strip()) for ln in resp.text.splitlines() if ln.startswith("data:")]
+    assert "secret" not in resp.text
+    assert [e["message"] for e in events if e.get("stage") == "error"] == ["Internal server error"]
+    assert "Architect setup failed" in caplog.text
+
+
 def test_plain_design_without_provider_answers_503(client, no_provider):
     resp = client.post("/api/design", json={"description": "simple lambda app"})
 

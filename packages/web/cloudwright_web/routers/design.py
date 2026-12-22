@@ -37,6 +37,15 @@ class ModifyRequest(BaseModel):
     instruction: str = Field(..., min_length=3, max_length=2000)
 
 
+def _setup_error_event(error: Exception) -> str:
+    """The stream event for an Architect that did not start."""
+    if isinstance(error, RuntimeError) and "No LLM provider" in str(error):
+        return sse_event("error", message=str(error))
+    # Any other text can hold a secret, such as part of a proxy password.
+    log.error("Architect setup failed", exc_info=error)
+    return sse_event("error", message="Internal server error")
+
+
 @router.post("/design")
 async def design(req: DesignRequest, request: Request):
     check_api_key(request)
@@ -84,8 +93,12 @@ async def design_stream(req: DesignRequest, request: Request):
         yield sse_event("generating", message="Generating architecture...")
 
         try:
-            # A missing provider key raises here. The stream has started, so only an event can say so.
             architect = _singletons.get_architect()
+        except Exception as e:
+            yield _setup_error_event(e)
+            return
+
+        try:
             # ``asyncio.wait_for`` cancels the awaitable on timeout, which
             # propagates ``CancelledError`` into the ``to_thread`` shim. The
             # underlying ``architect.design`` is still a sync SDK call, so it
@@ -180,6 +193,11 @@ async def modify_stream(req: ModifyRequest, request: Request):
 
         try:
             architect = _singletons.get_architect()
+        except Exception as e:
+            yield _setup_error_event(e)
+            return
+
+        try:
             updated = await asyncio.wait_for(
                 asyncio.to_thread(architect.modify, spec, req.instruction),
                 timeout=_LLM_DESIGN_TIMEOUT_S,

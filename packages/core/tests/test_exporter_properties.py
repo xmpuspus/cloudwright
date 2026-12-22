@@ -1,0 +1,270 @@
+"""Properties that hold for every ArchSpec the infrastructure exporters accept.
+
+1. User text never changes program structure.
+2. A Pulumi program binds each top-level name once, and no resource takes a reserved name.
+3. A Pulumi program compiles.
+"""
+
+from __future__ import annotations
+
+import ast
+import builtins
+import io
+import keyword
+import random
+import re
+import shutil
+import subprocess
+import tokenize
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from cloudwright.exporter.pulumi import aws_python, azure_python, gcp_python, render_pulumi_python, render_pulumi_ts
+from cloudwright.exporter.terraform import aws, azure, databricks, gcp, render
+from cloudwright.exporter.terraform.common import provider_block
+from cloudwright.registry import ServiceRegistry
+from cloudwright.spec import ArchSpec, Component
+
+SEEDS = range(6)
+PROVIDERS = ("aws", "azure", "gcp", "databricks")
+
+_REGISTRY = ServiceRegistry()
+_SUPPORTED = {"aws": aws_python.SUPPORTED, "azure": azure_python.SUPPORTED, "gcp": gcp_python.SUPPORTED}
+_TERRAFORM = {"aws": aws, "azure": azure, "gcp": gcp, "databricks": databricks}
+# The AWS Terraform renderer handles these, but they are not in its RESOURCES table.
+_EXTRA = {"aws": {"kms", "cloudtrail", "guardduty", "kinesis", "ecr", "cloudwatch", "ebs", "codepipeline", "vpc"}}
+SERVICES = {
+    provider: sorted(
+        {definition.service_key for definition in _REGISTRY.list_services(provider)}
+        | _SUPPORTED.get(provider, set())
+        | set(_TERRAFORM[provider].RESOURCES)
+        | _EXTRA.get(provider, set())
+        | {"legacy_storage"}
+    )
+    for provider in PROVIDERS
+}
+
+PYTHON_RESERVED = {
+    *keyword.kwlist,
+    "__debug__",
+    "__builtins__",
+    *"""
+    pulumi aws gcp azure_native config db_username azure_config gcp_project gcp_region subnet vnet resource_group
+    default_vpc default_subnets amazon_linux_ami lambda_role_arn eks_role_arn cloudfront_origin_domain trail_bucket
+    task_definition_arn lambda_deployment_package
+    """.split(),
+}
+JS_RESERVED = {
+    *"""
+    arguments await break case catch class const continue debugger default delete do else enum eval export extends
+    false finally for function if implements import in instanceof interface let new null package private protected
+    public return static super switch this throw true try typeof var void while with yield
+    """.split(),
+    # A compiled CommonJS module owns these.
+    "exports",
+    "require",
+    "module",
+    "Object",
+    *"""
+    pulumi aws gcp azure config dbUsername azureConfig gcpProject gcpRegion subnet vnet resourceGroup defaultVpc
+    defaultSubnets amazonLinuxAmi lambdaRoleArn eksRoleArn cloudfrontOriginDomain trailBucket taskDefinitionArn
+    lambdaDeploymentPackage architectureName
+    """.split(),
+}
+
+HOSTILE_IDS = sorted(
+    PYTHON_RESERVED
+    | JS_RESERVED
+    | set(
+        """
+        a-b a_b a--b a__b web web_bucket webBucket web_cluster webCluster web_service webService web_nic webNic
+        web_server webServer web_db webDb web_plan webPlan _cw_pulumi _cw_web azure-native undefined match
+        """.split()
+    )
+)
+
+HOSTILE_TEXT = (
+    'x"\'\\`${a}%{b}\nresource "aws_iam_user" "owned" {}\n#',
+    "x\u2028import os\u2029\x0b\x0c\x85pulumi = 1",
+    "x\x00\x01\x1b\x7f\udc80",
+    "coding: utf-7 +AAo-raise SystemExit",
+    '\\"}); process.exit(1); //\r\n${process.env}',
+    "x\rimport os\t$${a} $$$${b} %%{c}",
+)
+
+
+class UserDict(dict):
+    """Answers every string lookup with user text and every other lookup with the default."""
+
+    def __init__(self, text, entries=None):
+        super().__init__(entries or {"_": None})
+        self.text = text
+
+    def get(self, key, default=None):
+        if key in self:
+            return self[key]
+        return self.text() if isinstance(default, str) else default
+
+
+def _build(parts, text=None):
+    """An ArchSpec for ``parts``, a list of (provider, service, id). ``text`` supplies all user text."""
+    user = text or (lambda: "x")
+    components = [
+        Component(id=identifier, service=service, provider=provider, label=user(), tier=3)
+        for provider, service, identifier in parts
+    ]
+    spec = ArchSpec(name=user(), provider=parts[0][0], region=user(), components=components)
+    if text:
+        for component in spec.components:
+            component.config = UserDict(text)
+        module = {
+            "approved": True,
+            "component_ids": [parts[0][2]],
+            "terraform": {"source": text(), "version": text()},
+        }
+        spec.metadata = UserDict(
+            text, {"gcp_project": text(), "gcp_region": text(), "modules": {"instances": {"compute": module}}}
+        )
+    return spec
+
+
+def _random_parts(seed, providers):
+    rng = random.Random(seed)
+    services = [(provider, service) for provider in providers for service in SERVICES[provider]]
+    rng.shuffle(services)
+    ids = rng.sample(HOSTILE_IDS + [f"c{number}" for number in range(len(services))], len(services))
+    return [(provider, service, identifier) for (provider, service), identifier in zip(services, ids)]
+
+
+def _cases():
+    cases = [_random_parts(seed, [provider]) for seed in SEEDS for provider in PROVIDERS]
+    cases += [_random_parts(seed, PROVIDERS) for seed in SEEDS]
+
+    plain = {"aws": "vpc", "azure": "aks", "gcp": "cloud_storage"}
+    derived = {"aws": ("s3", "ecs"), "azure": ("virtual_machines", "azure_sql", "azure_functions")}
+    twins = [identifier for identifier in HOSTILE_IDS if identifier.startswith("web") and identifier != "web"]
+    for provider, services in derived.items():
+        for service in services:
+            others = [(provider, plain[provider], identifier) for identifier in twins]
+            cases.append([(provider, service, "web"), *others])
+            cases.append([*others, (provider, service, "web")])
+
+    for provider, service in [*plain.items(), ("aws", "ecs"), ("azure", "virtual_machines")]:
+        cases.append([(provider, service, identifier) for identifier in HOSTILE_IDS])
+    cases.append([(p, plain[p], identifier) for identifier in HOSTILE_IDS for p in ("aws", "azure", "gcp")])
+    cases.append([("aws", "s3", "same"), ("aws", "s3", "same"), ("azure", "virtual_machines", "same")])
+    return cases
+
+
+CASES = _cases()
+RENDERERS = {"terraform": render, "pulumi-ts": render_pulumi_ts, "pulumi-python": render_pulumi_python}
+
+_STRING = r'"(?:\\.|[^"\\\n])*"'
+_CONTROL = re.compile("[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
+
+
+def _hostile(number):
+    rng = random.Random(number)
+    return lambda: rng.choice(HOSTILE_TEXT)
+
+
+def _blank(source, target):
+    """The program without the content of its string literals and comments."""
+    if target == "pulumi-python":
+        return [
+            (token.type, "" if token.type in (tokenize.STRING, tokenize.COMMENT) else token.string)
+            for token in tokenize.tokenize(io.BytesIO(source.encode(errors="replace")).readline)
+            if token.type != tokenize.ENCODING
+        ]
+    comment = r"#[^\n]*" if target == "terraform" else "//[^\n\r\u2028\u2029]*"
+    return re.sub(f"({_STRING})|{comment}", lambda match: '""' if match[1] else "comment", source).split("\n")
+
+
+@pytest.mark.parametrize("target", RENDERERS)
+def test_user_text_never_changes_program_structure(target):
+    for number, parts in enumerate(CASES):
+        hostile = RENDERERS[target](_build(parts, _hostile(number)))
+        harmless = RENDERERS[target](_build(parts, lambda: "x"))
+
+        assert not _CONTROL.findall(hostile), number
+        assert _blank(hostile, target) == _blank(harmless, target), number
+        if target == "terraform":
+            for literal in re.findall(_STRING, re.sub(r"^\s*#.*", "", hostile, flags=re.MULTILINE)):
+                assert not re.search(r"[$%]\{", re.sub(r"\$\$\{|%%\{", "", literal)), literal
+            for header in re.findall(r"^resource .*", hostile, flags=re.MULTILINE):
+                assert re.fullmatch(r'resource "\w+" "[\w-]+" \{', header), header
+
+
+def _bindings(source, typescript):
+    if typescript:
+        return re.findall(r"^(?:(?:export )?const|import \* as) (\S+)", source, flags=re.MULTILINE)
+    names = []
+    for node in ast.parse(source.encode(errors="replace")).body:
+        if isinstance(node, ast.Import):
+            names += [alias.asname or alias.name for alias in node.names]
+        elif isinstance(node, ast.Assign):
+            names += [target.id for target in node.targets]
+    return names
+
+
+@pytest.mark.parametrize("hostile", [False, True])
+@pytest.mark.parametrize("target", ["pulumi-ts", "pulumi-python"])
+def test_pulumi_binds_each_name_once_and_no_resource_takes_a_reserved_name(target, hostile):
+    typescript = target == "pulumi-ts"
+    marker, reserved = ("// Resources", JS_RESERVED) if typescript else ("# Resources", PYTHON_RESERVED)
+    for number, parts in enumerate(CASES):
+        spec = _build(parts, _hostile(number) if hostile else None)
+        source = RENDERERS[target](spec)
+        names = _bindings(source, typescript)
+
+        assert sorted(names) == sorted(set(names)), number
+        resources = source.split(f"\n{marker}\n")[1]
+        resources = re.sub(r"^export const .*", "", resources, flags=re.MULTILINE)
+        assert not reserved & set(_bindings(resources, typescript)), number
+        if not typescript:
+            loaded = {
+                node.id
+                for node in ast.walk(ast.parse(source.encode(errors="replace")))
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+            }
+            assert not loaded - set(names) - set(dir(builtins)), number
+
+
+@pytest.mark.parametrize("hostile", [False, True])
+def test_pulumi_python_program_compiles(hostile):
+    for number, parts in enumerate(CASES):
+        source = render_pulumi_python(_build(parts, _hostile(number) if hostile else None))
+        # Bytes, so that an encoding declaration in a comment takes effect as it does for a file.
+        code = compile(source.encode(errors="replace"), f"case{number}", "exec")
+        assert "pulumi" in code.co_names, number
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_pulumi_typescript_program_passes_node_check(tmp_path):
+    files = []
+    for number, parts in enumerate(CASES):
+        for name, text in (("hostile", _hostile(number)), ("plain", None)):
+            path = tmp_path / f"{name}{number}.mjs"
+            path.write_text(render_pulumi_ts(_build(parts, text)), encoding="utf-8", errors="replace")
+            files.append(path)
+
+    def check(path):
+        result = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True, timeout=30)
+        return None if result.returncode == 0 else f"{path.name}: {result.stderr}"
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        failures = [failure for failure in pool.map(check, files) if failure]
+    assert not failures, f"{len(failures)} of {len(files)} failed\n{failures[0]}"
+
+
+@pytest.mark.parametrize("text", HOSTILE_TEXT)
+def test_provider_block_returns_a_fixed_notice_for_an_unknown_provider(text):
+    spec = ArchSpec(name=text, region=text, metadata={"gcp_project": text})
+
+    assert provider_block(text, spec) == "# Unsupported provider"
+    for provider in PROVIDERS:
+        block = provider_block(provider, spec)
+        assert not _CONTROL.findall(block)
+        assert re.sub(_STRING, '""', block) == re.sub(
+            _STRING, '""', provider_block(provider, ArchSpec(name="x", region="x", metadata={"gcp_project": "x"}))
+        )

@@ -217,6 +217,13 @@ def test_boundary_id_validation():
         Boundary(id="bad id!", kind="vpc")
 
 
+def test_ids_reject_a_trailing_line_break():
+    with pytest.raises(ValueError, match="not IaC-safe"):
+        Boundary(id="vpc_main\n", kind="vpc")
+    with pytest.raises(ValueError, match="not IaC-safe"):
+        Component(id="store\n", service="s3", provider="aws", label="Store")
+
+
 def test_spec_with_boundaries_yaml_roundtrip():
     spec = ArchSpec(
         name="Bounded App",

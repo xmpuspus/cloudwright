@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.pulumi.common import _dns_name, _py_string, _safe_comment, _var_name
+from cloudwright.exporter.pulumi.common import _dns_name, _py_string, _var_name
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -24,7 +24,7 @@ SUPPORTED: set[str] = {
 def render_resource(c: "Component", spec: "ArchSpec") -> str:
     svc = c.service
     cfg = c.config
-    var = _var_name(c.id)
+    var = _var_name(c, spec, typescript=False)
     name = _dns_name(c.id)
     label = c.label or c.id
     lines: list[str] = []
@@ -132,10 +132,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     else:
-        lines += [
-            f"# Unsupported GCP service: {svc}",
-            f"# component: {c.id} ({_safe_comment(label)})",
-        ]
+        lines.append("# Unsupported GCP service")
 
     return "\n".join(lines)
 

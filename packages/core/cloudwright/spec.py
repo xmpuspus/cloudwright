@@ -47,7 +47,7 @@ class Component(BaseModel):
     @field_validator("id")
     @classmethod
     def validate_id(cls, v: str) -> str:
-        if not _ID_PATTERN.match(v):
+        if not _ID_PATTERN.fullmatch(v):
             raise ValueError(f"Component id {v!r} is not IaC-safe (must match [a-zA-Z_][a-zA-Z0-9_-]*)")
         return v
 
@@ -82,7 +82,7 @@ class Boundary(BaseModel):
     @field_validator("id")
     @classmethod
     def validate_id(cls, v: str) -> str:
-        if not _ID_PATTERN.match(v):
+        if not _ID_PATTERN.fullmatch(v):
             raise ValueError(f"Boundary id {v!r} is not IaC-safe (must match [a-zA-Z_][a-zA-Z0-9_-]*)")
         return v
 

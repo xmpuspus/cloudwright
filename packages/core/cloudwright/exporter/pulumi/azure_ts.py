@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.pulumi.common import _dns_name, _safe_comment, _ts_string, _var_name
+from cloudwright.exporter.pulumi.common import _dns_name, _ts_string, _var_name
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -28,7 +28,7 @@ SUPPORTED: set[str] = {
 def render_resource(c: "Component", spec: "ArchSpec") -> str:
     svc = c.service
     cfg = c.config
-    var = _var_name(c.id)
+    var = _var_name(c, spec, typescript=True)
     name = _dns_name(c.id)
     label = c.label or c.id
     lines: list[str] = []
@@ -54,8 +54,8 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             "  },",
             "  osProfile: {",
             f"    computerName: {_ts_string(name)},",
-            "    adminUsername: dbUsername,",
-            "    adminPassword: dbPassword,",
+            '    adminUsername: azureConfig.get("dbUsername") ?? "cloudwright_admin",',
+            '    adminPassword: new pulumi.Config().requireSecret("dbPassword"),',
             "  },",
             "  networkProfile: {",
             f"    networkInterfaces: [{{ id: {var}Nic.id }}],",
@@ -105,8 +105,8 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             f"const {var}Server = new azure.sql.Server({_ts_string(c.id)}, {{",
             "  resourceGroupName: resourceGroup.name,",
             "  location: resourceGroup.location,",
-            "  administratorLogin: dbUsername,",
-            "  administratorLoginPassword: dbPassword,",
+            '  administratorLogin: azureConfig.get("dbUsername") ?? "cloudwright_admin",',
+            '  administratorLoginPassword: new pulumi.Config().requireSecret("dbPassword"),',
             '  version: "12.0",',
             '  minimalTlsVersion: "1.2",',
             "  tags: {",
@@ -209,10 +209,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     else:
-        lines += [
-            f"// Unsupported Azure service: {svc}",
-            f"// component: {c.id} ({_safe_comment(label)})",
-        ]
+        lines.append("// Unsupported Azure service")
 
     return "\n".join(lines)
 
@@ -239,9 +236,6 @@ def render_azure_preamble() -> list[str]:
         '  addressPrefix: "10.0.1.0/24",',
         "});",
         "",
-        'import * as pulumi from "@pulumi/pulumi";',
         "const azureConfig = new pulumi.Config();",
-        'const dbUsername = azureConfig.get("dbUsername") ?? "cloudwright_admin";',
-        'const dbPassword = azureConfig.requireSecret("dbPassword");',
         "",
     ]

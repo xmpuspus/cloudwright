@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Text from a spec stays text in a generated program.** Terraform, Pulumi TypeScript and Pulumi Python exports
+  escape names, labels, regions, services and config values in one place. Upgrade before you export or preview a spec
+  from a source that you do not trust.
+- **Pulumi exports give each component a free variable name.** Ids such as `pulumi`, `class`, `aws` or the pair `a-b`
+  and `a_b` no longer break the program. A component with a reserved id gets a `_cw_` prefix on its variable. The
+  resource names that Pulumi stores in the stack do not change.
+- **Component and boundary ids reject a trailing line break.**
+- **Terraform exports ask only for inputs that they use.** The database password, the Lambda role and the EKS role
+  appear only with a matching resource. AWS lookups for subnets, images and zones follow the same rule.
+
+### Changed
+
+- An unsupported service or provider gives a fixed comment without text from the spec.
+
 ## [1.10.0] - 2026-08-24
 
 ### Added

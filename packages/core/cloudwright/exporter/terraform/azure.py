@@ -267,10 +267,6 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     else:
-        safe_label = (c.label or "").replace("\n", " ").replace("\r", " ")
-        lines += [
-            f"# Unsupported Azure service: {svc}",
-            f"# component: {c.id} ({safe_label})",
-        ]
+        return "# Unsupported Azure service"
 
     return "\n".join(lines)

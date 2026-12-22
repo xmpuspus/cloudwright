@@ -43,6 +43,15 @@ def providers_in_spec(spec: "ArchSpec") -> set[str]:
     return {p for p in providers if p in {"aws", "gcp", "azure"}}
 
 
+def supports_all_components(spec: "ArchSpec", *, typescript: bool) -> bool:
+    supported = (
+        {"aws": aws_ts.SUPPORTED, "azure": azure_ts.SUPPORTED, "gcp": gcp_ts.SUPPORTED}
+        if typescript
+        else {"aws": aws_python.SUPPORTED, "azure": azure_python.SUPPORTED, "gcp": gcp_python.SUPPORTED}
+    )
+    return all(component.service in supported.get(component.provider.lower(), ()) for component in spec.components)
+
+
 def _render_ts_resource(c: "Component", spec: "ArchSpec") -> str:
     provider = (c.provider or "").lower()
     if provider == "aws":
@@ -51,8 +60,7 @@ def _render_ts_resource(c: "Component", spec: "ArchSpec") -> str:
         return gcp_ts.render_resource(c, spec)
     if provider == "azure":
         return azure_ts.render_resource(c, spec)
-    safe_label = common._safe_comment(c.label)
-    return f"// Unsupported provider: {provider} (component: {c.id} - {safe_label})"
+    return "// Unsupported provider"
 
 
 def _render_python_resource(c: "Component", spec: "ArchSpec") -> str:
@@ -63,8 +71,7 @@ def _render_python_resource(c: "Component", spec: "ArchSpec") -> str:
         return gcp_python.render_resource(c, spec)
     if provider == "azure":
         return azure_python.render_resource(c, spec)
-    safe_label = common._safe_comment(c.label)
-    return f"# Unsupported provider: {provider} (component: {c.id} - {safe_label})"
+    return "# Unsupported provider"
 
 
 def render_pulumi_ts(spec: "ArchSpec") -> str:
@@ -74,7 +81,8 @@ def render_pulumi_ts(spec: "ArchSpec") -> str:
     parts.extend(common.header_ts(spec.name))
 
     if "aws" in providers:
-        parts.extend(aws_ts.render_aws_preamble())
+        subnets, ami = common.aws_preamble_lookups(spec)
+        parts.extend(aws_ts.render_aws_preamble(needs_default_subnets=subnets, needs_default_ami=ami))
     if "gcp" in providers:
         parts.extend(gcp_ts.render_gcp_preamble(spec))
     if "azure" in providers:
@@ -85,7 +93,7 @@ def render_pulumi_ts(spec: "ArchSpec") -> str:
         parts.append(_render_ts_resource(c, spec))
         parts.append("")
 
-    parts.append(f"export const architectureName = {common._ts_string(spec.name)};")
+    parts.append(f"export const {common.TS_EXPORT_NAME} = {common._ts_string(spec.name)};")
     return "\n".join(parts) + "\n"
 
 
@@ -96,11 +104,12 @@ def render_pulumi_python(spec: "ArchSpec") -> str:
     parts.extend(common.header_py(spec.name))
 
     if "aws" in providers:
-        parts.extend(aws_python.render_aws_preamble())
+        subnets, ami = common.aws_preamble_lookups(spec)
+        parts.extend(aws_python.render_aws_preamble(needs_default_subnets=subnets, needs_default_ami=ami))
     if "gcp" in providers:
         parts.extend(gcp_python.render_gcp_preamble(spec))
     if "azure" in providers:
-        parts.extend(azure_python.render_azure_preamble())
+        parts.extend(azure_python.render_azure_preamble(declare_username="aws" not in providers))
 
     parts.append("# Resources")
     for c in spec.components:

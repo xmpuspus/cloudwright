@@ -170,10 +170,6 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     else:
-        safe_label = (c.label or "").replace("\n", " ").replace("\r", " ")
-        lines += [
-            f"# Unsupported GCP service: {svc}",
-            f"# component: {c.id} ({safe_label})",
-        ]
+        return "# Unsupported GCP service"
 
     return "\n".join(lines)

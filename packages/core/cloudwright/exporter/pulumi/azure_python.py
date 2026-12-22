@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.pulumi.common import _dns_name, _py_string, _safe_comment, _var_name
+from cloudwright.exporter.pulumi.common import _dns_name, _py_string, _var_name
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -23,7 +23,7 @@ SUPPORTED: set[str] = {
 def render_resource(c: "Component", spec: "ArchSpec") -> str:
     svc = c.service
     cfg = c.config
-    var = _var_name(c.id)
+    var = _var_name(c, spec, typescript=False)
     name = _dns_name(c.id)
     label = c.label or c.id
     lines: list[str] = []
@@ -52,7 +52,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             "    os_profile=azure_native.compute.OSProfileArgs(",
             f"        computer_name={_py_string(name)},",
             "        admin_username=db_username,",
-            "        admin_password=db_password,",
+            '        admin_password=pulumi.Config().require_secret("dbPassword"),',
             "    ),",
             "    network_profile=azure_native.compute.NetworkProfileArgs(",
             "        network_interfaces=[azure_native.compute.NetworkInterfaceReferenceArgs(",
@@ -103,7 +103,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             "    resource_group_name=resource_group.name,",
             "    location=resource_group.location,",
             "    administrator_login=db_username,",
-            "    administrator_login_password=db_password,",
+            '    administrator_login_password=pulumi.Config().require_secret("dbPassword"),',
             '    version="12.0",',
             '    minimal_tls_version="1.2",',
             f'    tags={{"Name": {_py_string(label)}}},',
@@ -202,17 +202,13 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     else:
-        lines += [
-            f"# Unsupported Azure service: {svc}",
-            f"# component: {c.id} ({_safe_comment(label)})",
-        ]
+        lines.append("# Unsupported Azure service")
 
     return "\n".join(lines)
 
 
-def render_azure_preamble() -> list[str]:
-    return [
-        "import pulumi",
+def render_azure_preamble(*, declare_username: bool = True) -> list[str]:
+    lines = [
         "import pulumi_azure_native as azure_native",
         "",
         'resource_group = azure_native.resources.ResourceGroup("rg-cloudwright", location="eastus")',
@@ -232,7 +228,9 @@ def render_azure_preamble() -> list[str]:
         ")",
         "",
         "azure_config = pulumi.Config()",
-        'db_username = azure_config.get("dbUsername") or "cloudwright_admin"',
-        'db_password = azure_config.require_secret("dbPassword")',
-        "",
     ]
+    # The AWS preamble binds the same name from the same setting.
+    if declare_username:
+        lines.append('db_username = azure_config.get("dbUsername") or "cloudwright_admin"')
+    lines.append("")
+    return lines

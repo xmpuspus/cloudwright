@@ -18,49 +18,99 @@ SSE+PITR, etc.
 
 from __future__ import annotations
 
+import keyword
 import re
+from functools import cache
+from typing import TYPE_CHECKING
 
-# TypeScript identifier safety: must start with a letter/underscore/dollar and
-# may contain letters, digits, underscores, dollars. We additionally lowercase
-# and replace dashes with underscores so that user-supplied component IDs
-# (which already pass ``[a-zA-Z_][a-zA-Z0-9_-]*``) become valid var names.
+import yaml
+
+from cloudwright.exporter.text import comment_text, quoted
+
+if TYPE_CHECKING:
+    from cloudwright.spec import ArchSpec, Component
+
+# Component ids allow dashes, which neither language allows in a name.
 _TS_PY_VAR = re.compile(r"[^a-zA-Z0-9_]")
+
+TS_EXPORT_NAME = "architectureName"
+
+# The last four belong to the CommonJS module that tsc emits.
+_JS_RESERVED = frozenset(
+    """
+    arguments await break case catch class const continue debugger default delete do else enum eval export extends
+    false finally for function if implements import in instanceof interface let new null package private protected
+    public return static super switch this throw true try typeof var void while with yield
+    exports require module Object
+    """.split()
+)
+_PYTHON_RESERVED = frozenset(keyword.kwlist) | {"__debug__", "__builtins__"}
+
+# The services that bind names besides the plain one, with the word each name adds.
+_DERIVED_PARTS = {
+    ("aws", "s3"): ("bucket",),
+    ("aws", "ecs"): ("cluster", "service"),
+    ("azure", "virtual_machines"): ("nic",),
+    ("azure", "azure_sql"): ("server", "db"),
+    ("azure", "azure_functions"): ("plan",),
+}
 
 
 def _ts_string(value: object) -> str:
-    """Safely-quoted TypeScript string literal for ``value``.
-
-    Escapes backslashes, double quotes, backticks, and newlines so that
-    user-controlled fields cannot escape the string literal.
-    """
-    s = "" if value is None else str(value)
-    escaped = s.replace("\\", "\\\\").replace('"', '\\"').replace("`", "\\`").replace("\r", "\\r").replace("\n", "\\n")
-    return f'"{escaped}"'
+    """Safely-quoted TypeScript string literal for ``value``."""
+    return quoted(value).replace("`", "\\`")
 
 
 def _py_string(value: object) -> str:
-    """Safely-quoted Python string literal for ``value``.
+    """Safely-quoted Python string literal for ``value``."""
+    return quoted(value)
 
-    ``repr()`` produces a Python literal with all required escaping, but for
-    consistency we always emit double-quoted strings.
+
+@cache
+def _reserved_names(typescript: bool) -> frozenset[str]:
+    """The keywords, and every name that a header or preamble binds."""
+    # Imported here because each provider module imports this one.
+    from cloudwright.exporter.pulumi import aws_python, aws_ts, azure_python, azure_ts, gcp_python, gcp_ts
+    from cloudwright.spec import ArchSpec
+
+    spec = ArchSpec(name="preamble")
+    header, aws, gcp, azure = (
+        (header_ts, aws_ts, gcp_ts, azure_ts) if typescript else (header_py, aws_python, gcp_python, azure_python)
+    )
+    source = "\n".join(
+        [
+            *header(""),
+            *aws.render_aws_preamble(needs_default_subnets=True, needs_default_ami=True),
+            *gcp.render_gcp_preamble(spec),
+            *azure.render_azure_preamble(),
+        ]
+    )
+    if typescript:
+        bound = re.findall(r"^(?:const|import \* as) (\w+)", source, flags=re.MULTILINE)
+        return _JS_RESERVED | {TS_EXPORT_NAME, *bound}
+    bound = re.findall(r"^(?:import (?:\w+ as )?(\w+)$|(\w+) =)", source, flags=re.MULTILINE)
+    return _PYTHON_RESERVED | {imported or assigned for imported, assigned in bound}
+
+
+def _var_name(component: Component, spec: ArchSpec, *, typescript: bool) -> str:
+    """The variable name for ``component``, free in the whole program that ``spec`` renders to.
+
+    Components claim names in spec order. A component keeps its id as its name
+    unless that name, or a name derived from it, is reserved or already claimed.
     """
-    s = "" if value is None else str(value)
-    escaped = s.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "\\r").replace("\n", "\\n")
-    return f'"{escaped}"'
-
-
-def _var_name(component_id: str) -> str:
-    """Translate a component id into a safe TypeScript / Python identifier.
-
-    Component ids match ``[a-zA-Z_][a-zA-Z0-9_-]*``; we just convert dashes to
-    underscores. We also fall back to a prefixed name if the id begins with a
-    digit (which ``_ID_PATTERN`` already disallows, but the cost of being
-    defensive is one ``re.match`` call).
-    """
-    name = _TS_PY_VAR.sub("_", component_id)
-    if not name or not re.match(r"^[a-zA-Z_]", name):
-        name = f"r_{name}"
-    return name
+    taken = set(_reserved_names(typescript))
+    for other in spec.components:
+        name = _TS_PY_VAR.sub("_", other.id)
+        parts = _DERIVED_PARTS.get((other.provider.lower(), other.service), ())
+        while True:
+            claimed = {name, *(name + part.capitalize() if typescript else f"{name}_{part}" for part in parts)}
+            if not claimed & taken:
+                break
+            name = f"_cw_{name}"
+        if other is component:
+            return name
+        taken |= claimed
+    raise ValueError(f"Component {component.id!r} is not in the spec")
 
 
 def _dns_name(component_id: str) -> str:
@@ -68,19 +118,25 @@ def _dns_name(component_id: str) -> str:
     return component_id.replace("_", "-").lower()
 
 
-def _safe_comment(value: str | None) -> str:
-    """Strip newlines so an injected ``c.label`` cannot break out of // or #."""
-    if not value:
-        return ""
-    return value.replace("\n", " ").replace("\r", " ")
+def aws_preamble_lookups(spec: ArchSpec) -> tuple[bool, bool]:
+    """Report whether the AWS resources use the default subnets and AMI."""
+    components = [component for component in spec.components if component.provider.lower() == "aws"]
+    needs_default_subnets = any(
+        component.service in ("alb", "nlb", "eks")
+        or (component.service == "ecs" and component.config.get("launch_type", "FARGATE") == "FARGATE")
+        for component in components
+    )
+    needs_default_ami = any(component.service == "ec2" for component in components)
+    return needs_default_subnets, needs_default_ami
 
 
 def header_ts(spec_name: str) -> list[str]:
     """Top-of-file comment for a generated index.ts."""
     return [
         "// Generated by Cloudwright (https://github.com/xmpuspus/cloudwright)",
-        f"// Architecture: {_safe_comment(spec_name)}",
+        f"// Architecture: {comment_text(spec_name)}",
         "",
+        'import * as pulumi from "@pulumi/pulumi";',
     ]
 
 
@@ -88,8 +144,11 @@ def header_py(spec_name: str) -> list[str]:
     """Top-of-file comment for a generated __main__.py."""
     return [
         "# Generated by Cloudwright (https://github.com/xmpuspus/cloudwright)",
-        f"# Architecture: {_safe_comment(spec_name)}",
+        # Python reads an encoding declaration from lines 1 and 2, so user text starts on line 3.
+        "#",
+        f"# Architecture: {comment_text(spec_name)}",
         "",
+        "import pulumi",
     ]
 
 
@@ -98,25 +157,31 @@ def header_py(spec_name: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def _project_name(spec_name: str) -> str:
+    return re.sub(r"[^a-z0-9.-]+", "-", _dns_name(spec_name)).strip("-.") or "cloudwright-stack"
+
+
+def _pulumi_yaml(spec_name: str, runtime: str) -> str:
+    return yaml.safe_dump(
+        {"name": _project_name(spec_name), "runtime": runtime, "description": spec_name or "cloudwright-stack"},
+        sort_keys=False,
+        allow_unicode=True,
+    )
+
+
 def pulumi_yaml_ts(spec_name: str) -> str:
     """Pulumi.yaml for a TypeScript project."""
-    safe_name = _safe_comment(spec_name) or "cloudwright-stack"
-    project_name = _dns_name(safe_name) or "cloudwright-stack"
-    description = safe_name
-    return f"name: {project_name}\nruntime: nodejs\ndescription: {description}\n"
+    return _pulumi_yaml(spec_name, "nodejs")
 
 
 def pulumi_yaml_python(spec_name: str) -> str:
     """Pulumi.yaml for a Python project."""
-    safe_name = _safe_comment(spec_name) or "cloudwright-stack"
-    project_name = _dns_name(safe_name) or "cloudwright-stack"
-    description = safe_name
-    return f"name: {project_name}\nruntime: python\ndescription: {description}\n"
+    return _pulumi_yaml(spec_name, "python")
 
 
 def package_json(spec_name: str, providers: set[str]) -> str:
     """package.json declaring the @pulumi/* SDK deps for the given providers."""
-    safe_name = _dns_name(_safe_comment(spec_name) or "cloudwright-stack")
+    safe_name = _project_name(spec_name)
     deps = {
         "@pulumi/pulumi": "^3.130.0",
     }

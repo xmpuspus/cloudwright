@@ -7,6 +7,7 @@ import math
 import re
 
 from cloudwright.cost import workload_component_defaults
+from cloudwright.edits import keep_links, keep_original
 from cloudwright.logging import get_logger
 from cloudwright.prompts import (
     ALL_VALID_SERVICES,
@@ -60,8 +61,13 @@ def _extract_json(text: str) -> dict:
     return parsed
 
 
-def _enforce_connections(spec: ArchSpec) -> ArchSpec:
-    """Validate connection references and add defaults for isolated components."""
+def _enforce_connections(spec: ArchSpec, before: ArchSpec | None = None) -> ArchSpec:
+    """Validate connection references and add defaults for isolated components.
+
+    An edit gives ``before``. The components and connections of that design do not get defaults.
+    """
+    old_ids = {c.id for c in before.components} if before else set()
+    old_pairs = {(c.source, c.target) for c in before.connections} if before else set()
     component_ids = {c.id for c in spec.components}
     id_to_comp = {c.id: c for c in spec.components}
 
@@ -75,7 +81,7 @@ def _enforce_connections(spec: ArchSpec) -> ArchSpec:
         connected_ids.add(c.source)
         connected_ids.add(c.target)
 
-    isolated = [c for c in spec.components if c.id not in connected_ids]
+    isolated = [c for c in spec.components if c.id not in connected_ids | old_ids]
     new_conns = list(valid_conns)
 
     if isolated and spec.components:
@@ -107,7 +113,7 @@ def _enforce_connections(spec: ArchSpec) -> ArchSpec:
 
     final_conns = []
     for conn in new_conns:
-        if conn.protocol is None or conn.port is None:
+        if (conn.protocol is None or conn.port is None) and (conn.source, conn.target) not in old_pairs:
             src_comp = id_to_comp.get(conn.source)
             tgt_comp = id_to_comp.get(conn.target)
             if tgt_comp and tgt_comp.service in DATABASE_SERVICES:
@@ -164,6 +170,10 @@ def _profile_requires_ha(spec: ArchSpec, constraints: Constraints | None) -> boo
     return True  # conservative default for back-compat
 
 
+def _framework_requires_encryption(constraints: Constraints | None) -> bool:
+    return bool(constraints and any(f.lower() in _ENCRYPTION_REQUIRING_FRAMEWORKS for f in constraints.compliance))
+
+
 def _profile_requires_encryption(spec: ArchSpec, constraints: Constraints | None) -> bool:
     """Return True when defaults should force encryption=true on data stores."""
     profile = ""
@@ -172,7 +182,7 @@ def _profile_requires_encryption(spec: ArchSpec, constraints: Constraints | None
     # Compliance frameworks override the workload profile — encryption-at-rest is
     # non-negotiable under HIPAA/PCI/SOC2/FedRAMP/GDPR/ISO even if the spec is
     # labelled a sandbox. This MUST precede the _NON_HA_PROFILES early-return.
-    if constraints and any(f.lower() in _ENCRYPTION_REQUIRING_FRAMEWORKS for f in constraints.compliance):
+    if _framework_requires_encryption(constraints):
         return True
     if profile in _NON_HA_PROFILES:
         # Sandboxes get whatever the LLM picked — no forced encryption override.
@@ -250,8 +260,9 @@ def _post_validate(spec: ArchSpec, constraints: Constraints | None) -> ArchSpec:
             cfg["node_type"] = defaults["cache"]
             updated = True
 
-        sized = {"storage_gb", "allocated_storage"}.intersection(cfg) or "storage_gb" in workload
-        if comp.service in DATABASE_SERVICES and not sized:
+        # Only RDS reads the disk size under its AWS name.
+        disk = {"storage_gb", "allocated_storage"} if comp.service == "rds" else {"storage_gb"}
+        if comp.service in DATABASE_SERVICES and not disk.intersection(cfg) and "storage_gb" not in workload:
             cfg["storage_gb"] = 100
             updated = True
 
@@ -279,8 +290,23 @@ def _post_validate(spec: ArchSpec, constraints: Constraints | None) -> ArchSpec:
     return spec.model_copy(update={"components": components})
 
 
-def _parse_arch_spec(data: dict, constraints: Constraints | None, *, workload_profile: str | None = None) -> ArchSpec:
-    """Parse a JSON dict (from LLM output) into a validated ArchSpec."""
+def _parse_arch_spec(
+    data: dict,
+    constraints: Constraints | None,
+    *,
+    workload_profile: str | None = None,
+    before: ArchSpec | None = None,
+    instruction: str = "",
+) -> ArchSpec:
+    """Parse a JSON dict (from LLM output) into a validated ArchSpec.
+
+    An edit gives the design from ``before`` and its ``instruction``. The result keeps what the edit did not change.
+    """
+    if before is not None:
+        whole = before.model_dump(
+            include={"name", "provider", "region", "connections", "boundaries"}, exclude_none=True
+        )
+        data = {**whole, **data}
     components = [
         Component(
             id=c["id"],
@@ -389,6 +415,9 @@ def _parse_arch_spec(data: dict, constraints: Constraints | None, *, workload_pr
             )
         )
 
+    if before is not None:
+        connections = keep_links(before.connections, connections)
+
     # v1.4: parse boundaries (VPC/subnet/SG) when present.
     boundaries: list[Boundary] = []
     component_ids_for_boundaries = {c.id for c in components}
@@ -441,8 +470,11 @@ def _parse_arch_spec(data: dict, constraints: Constraints | None, *, workload_pr
         boundaries=boundaries,
         metadata=metadata,
     )
-    spec = _enforce_connections(spec)
-    return _post_validate(spec, constraints)
+    spec = _enforce_connections(spec, before)
+    checked = _post_validate(spec, constraints)
+    if before is None:
+        return checked
+    return keep_original(before, data, spec, checked, instruction, _framework_requires_encryption(constraints))
 
 
 def _infer_service_provider(service: str) -> str:

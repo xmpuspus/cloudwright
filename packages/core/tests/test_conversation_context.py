@@ -170,7 +170,7 @@ def _rename(spec, entry_point, model=None):
         ("ecs", "aws", {"desired_count": 4, "image": "nginx"}),
         ("eks", "aws", {"node_count": 6, "version": "1.31"}),
         ("gke", "gcp", {"initial_node_count": 2}),
-        ("aks", "azure", {"num_nodes": 5}),
+        ("aks", "azure", {"node_count": 5}),
         ("dynamodb", "aws", {"billing_mode": "PROVISIONED", "hash_key": "order", "read_capacity": 20}),
     ],
 )
@@ -181,33 +181,6 @@ def test_a_rename_keeps_every_setting_and_the_description(entry_point, service, 
     assert after.description == "Orders"
     assert {key: after.config.get(key) for key in config} == config
     assert not {"count", "storage_gb"} & after.config.keys()
-
-
-def test_an_edit_can_change_or_remove_a_setting_that_the_model_sees():
-    class EditModel(_CopyArchitectureWithNewName):
-        def generate(self, messages, system, max_tokens):
-            design = json.loads(super().generate(messages, system, max_tokens)[0])
-            design["components"][0]["config"]["node_count"] = 3
-            design["components"][1]["description"] = "New text"
-            del design["components"][1]["config"]["replicas"]
-            design["components"][2] |= {"service": "aurora", "config": {}}
-            return json.dumps(design), {}
-
-        generate_fast = generate
-
-    spec = ArchSpec(
-        name="Design",
-        components=[
-            Component(id="cluster", label="K", service="eks", provider="aws", config={"node_count": 6}),
-            Component(id="db", label="D", service="rds", provider="aws", description="Old", config={"replicas": 2}),
-            Component(id="store", label="S", service="rds", provider="aws", config={"parameter_group": "old"}),
-        ],
-    )
-    cluster, database, store = _rename(spec, "architect", EditModel()).components
-    assert cluster.config["node_count"] == 3
-    assert database.description == "New text"
-    assert "replicas" not in database.config
-    assert "parameter_group" not in store.config
 
 
 @pytest.mark.parametrize("entry_point", ["architect", "architect-two-stage", "session"])

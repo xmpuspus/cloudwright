@@ -149,10 +149,15 @@ A replaced database or bucket can lose its data.
 - **An edit keeps the settings that you do not change.** Before, `cloudwright modify`, the canvas, `/api/modify` and the
   MCP tool lost each setting that they did not send to the model. Two examples are `allocated_storage` and `multi_az`.
   If you edited a design with an earlier version, compare it with your copy from before the edit.
-- An edit also keeps the description of each component, and `gcp_project` and `gcp_region` in the metadata. If the edit
-  changes the region of the design, it drops `gcp_region`.
-- Cloudwright sends the sizes, counts and places of a component to the model. It does not send its other settings, such
-  as a password.
+- **An edit no longer adds safe defaults to an old component.** Before, a rename could add `count: 2` to a VM, or change
+  `auto_scaling: false` to `true`. A new component still gets the defaults.
+- An edit cannot turn encryption off. If the design lists a framework such as HIPAA, an edit also turns it on.
+- If the model leaves out a setting, a connection or the region, the old value stays. To remove a setting, use a word
+  such as "remove", "turn off" or "without" in your request.
+- An edit also keeps `gcp_project` and `gcp_region` in the metadata. If it changes the region of the design, it drops
+  `gcp_region`.
+- **A model does not get the text of a setting that Cloudwright does not know, such as a password.** It gets numbers,
+  switches, sizes, counts and places. The same applies to `cloudwright adr`, which sent the whole design before.
 
 ### Added
 

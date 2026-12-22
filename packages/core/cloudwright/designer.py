@@ -24,6 +24,7 @@ from cloudwright.design_constraints import (
     validate_design_limits,
     validate_design_pricing,
 )
+from cloudwright.edits import keep_links, restore_parts
 from cloudwright.errors import SpecValueError
 from cloudwright.llm import get_llm
 from cloudwright.llm.base import BaseLLM
@@ -424,6 +425,8 @@ class Architect:
     @staticmethod
     def _select_system_prompt(description: str) -> str:
         desc_lower = description.lower()
+        if desc_lower.startswith("i need to "):
+            desc_lower = desc_lower.removeprefix("i need to ").lstrip()
         import_keywords = {
             "terraform state",
             "cloudformation template",
@@ -479,7 +482,7 @@ class Architect:
         return providers >= 2
 
     def modify(self, spec: ArchSpec, instruction: str) -> ArchSpec:
-        from cloudwright.session import _keep_unseen, _slim_for_modify
+        from cloudwright.session import _slim_for_modify
 
         self.last_usage = {}
         current = {"architecture": json.loads(_slim_for_modify(spec)), "request": instruction}
@@ -495,23 +498,7 @@ class Architect:
             updated = self._modify_two_stage(spec, current, workload_profile=options.workload_profile)
         else:
             updated = self._modify_single_shot(spec, current, simple=simple, workload_profile=options.workload_profile)
-        updated = _keep_unseen(spec, updated)
-
-        original_ids = {c.id for c in spec.components}
-        updated_ids = {c.id for c in updated.components}
-        dropped = original_ids - updated_ids
-        if dropped:
-            remove_words = {"remove", "delete", "drop", "eliminate", "get rid of"}
-            explicitly_removed = any(w in instruction.lower() for w in remove_words)
-            if not explicitly_removed:
-                restored = list(updated.components)
-                original_map = {c.id: c for c in spec.components}
-                for cid in dropped:
-                    restored.append(original_map[cid])
-                updated = updated.model_copy(update={"components": restored})
-                log.warning("Restored %d dropped components: %s", len(dropped), dropped)
-
-        updated = carry_workload_defaults(spec, updated)
+        updated = carry_workload_defaults(spec, restore_parts(spec, updated, instruction))
         if isinstance(spec.metadata.get("design_pricing"), dict):
             before, after = ({part.provider.lower() for part in design.components} for design in (spec, updated))
             named = {cloud for cloud, names in _OWN_SERVICES.items() if names.search(instruction.lower())}
@@ -548,7 +535,17 @@ class Architect:
             text, usage = self.llm.generate(messages, system, max_tokens=max_tokens)
             data = _extract_json(text)
         self.last_usage = self._enrich_usage(usage, start)
-        return _parse_arch_spec(data, spec.constraints, workload_profile=workload_profile)
+        return self._parse_edit(spec, data, current, workload_profile)
+
+    @staticmethod
+    def _parse_edit(spec: ArchSpec, data: dict, current: dict[str, object], workload_profile: str | None) -> ArchSpec:
+        return _parse_arch_spec(
+            data,
+            spec.constraints,
+            workload_profile=workload_profile,
+            before=spec,
+            instruction=str(current["request"]),
+        )
 
     def _modify_two_stage(
         self, spec: ArchSpec, current: dict[str, object], *, workload_profile: str | None = None
@@ -582,7 +579,7 @@ class Architect:
         stage2_enriched = self._enrich_usage(stage2_usage, stage2_start)
 
         self.last_usage = self._merge_two_stage_usage(stage1_enriched, stage2_enriched, reasoning)
-        return _parse_arch_spec(data, spec.constraints, workload_profile=workload_profile)
+        return self._parse_edit(spec, data, current, workload_profile)
 
     def compare(self, spec: ArchSpec, providers: list[str]) -> list[Alternative]:
         from cloudwright.cost import CostEngine
@@ -615,7 +612,7 @@ _AWS_REGION = re.compile(r"[a-z]{2}(?:-[a-z]+)+-[0-9]")
 _SIDE = "(?:north|south|east|west|central){1,2}"
 _AZURE_AREAS = (
     "australia|austria|belgium|brazil|canada|chile|france|germany|indonesia|israel|italy|japan|jioindia|korea"
-    "|malaysia|mexico|newzealand|norway|poland|qatar|southafrica|spain|sweden|switzerland|uae|uk"
+    "|malaysia|mexico|newzealand|norway|poland|qatar|southafrica|spain|sweden|switzerland|uae|uk|china|usdod"
 )
 # Services and regions that only one cloud has. A request with one of them does not get the template of another cloud.
 _OWN_SERVICES = {
@@ -627,7 +624,10 @@ _OWN_SERVICES = {
         r"\b(?:gke|google kubernetes engine|cloud run|cloud sql|cloud functions|bigquery|firestore|gcs"
         rf"|[a-z]+-{_SIDE}[0-9]+)\b"
     ),
-    "azure": re.compile(rf"\b(?:aks|cosmos ?db|{_SIDE}(?:us[0-9]?|europe|asia|india)|(?:{_AZURE_AREAS}){_SIDE}2?)\b"),
+    "azure": re.compile(
+        rf"\b(?:aks|cosmos ?db|{_SIDE}(?:us[0-9]?|europe|asia|india)|(?:{_AZURE_AREAS}){_SIDE}[0-9]?"
+        r"|usgov(?:arizona|iowa|texas|virginia))\b"
+    ),
 }
 
 
@@ -690,18 +690,7 @@ def _keep_request(spec: ArchSpec, repaired: ArchSpec) -> ArchSpec | None:
         kept[original.id] = component.model_copy(update={"config": config})
     components = [kept.get(component.id, component) for component in repaired.components]
     known = _authored_workload(spec).connections  # Without the volumes that a workload profile filled in.
-    before, now = (Counter((edge.source, edge.target) for edge in edges) for edges in (known, repaired.connections))
-    volumes = {
-        (edge.source, edge.target): edge.estimated_monthly_gb
-        for edge in known
-        if before[edge.source, edge.target] == now[edge.source, edge.target] == 1
-    }
-    connections = [
-        edge.model_copy(update={"estimated_monthly_gb": volumes.get((edge.source, edge.target))})
-        if edge.estimated_monthly_gb is None
-        else edge
-        for edge in repaired.connections
-    ]
+    connections = keep_links(known, repaired.connections, fields=("estimated_monthly_gb",))
     if not _keeps_transfers(known, connections):
         return None  # A lost connection or volume would make the design look cheaper than it is.
     return repaired.model_copy(
@@ -720,19 +709,25 @@ def _keeps_transfers(known: list[Connection], connections: list[Connection]) -> 
     for edges, volumes in ((known, wanted), (connections, carried)):
         for edge in edges:
             volumes[edge.source, edge.target] += edge.estimated_monthly_gb or 0
-    if sum(carried.values()) < sum(wanted.values()):
-        return False  # Two old connections can now share one new connection.
-    for (source, target), volume in wanted.items():
-        kept = carried[source, target]
-        if (source, target) not in carried:
-            ahead = _reached(source, carried)
-            behind = _reached(target, [(end, start) for start, end in carried])
-            if target not in ahead:
+    unknown = {(edge.source, edge.target) for edge in connections if edge.estimated_monthly_gb is None}
+    if any(carried[pair] < volume for pair, volume in wanted.items() if pair in carried):
+        return False
+    moved = [pair for pair in wanted if pair not in carried]
+    for source, target in moved:
+        ahead = _reached(source, carried)
+        behind = _reached(target, [(end, start) for start, end in carried])
+        if target not in ahead:
+            return False
+        first = {(source, part) for part in behind if (source, part) in carried}
+        last = {(part, target) for part in ahead if (part, target) in carried}
+        enough = []
+        for legs, end in ((first, 0), (last, 1)):
+            # These legs also carry what they had before, and every other moved volume with the same end.
+            shared = {pair for pair in moved if pair[end] == (source, target)[end]} | (legs & wanted.keys())
+            enough.append(sum(carried[leg] for leg in legs) >= sum(wanted[pair] for pair in shared))
+            if not enough[-1] and not legs & unknown:
                 return False
-            leaves = sum(gb for (start, end), gb in carried.items() if start == source and end in behind)
-            arrives = sum(gb for (start, end), gb in carried.items() if end == target and start in ahead)
-            kept = max(leaves, arrives)
-        if kept < volume:
+        if not any(enough):
             return False
     return True
 

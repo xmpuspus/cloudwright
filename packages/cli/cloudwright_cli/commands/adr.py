@@ -105,9 +105,11 @@ def _generate_adr(spec, *, title: str | None = None, decision: str | None = None
 
 def _llm_adr(spec, *, title: str | None, decision: str | None) -> str:
     from cloudwright.architect import Architect
+    from cloudwright.edits import shown_settings
 
     arch = Architect()
-    spec_summary = spec.model_dump_json(indent=2, exclude_none=True)
+    parts = [part.model_copy(update={"config": shown_settings(part.config)}) for part in spec.components]
+    spec_summary = spec.model_copy(update={"components": parts}).model_dump_json(indent=2, exclude_none=True)
 
     decision_hint = f"\nDocument this specific decision: {decision}" if decision else ""
     title_hint = f"\nUse this ADR title: {title}" if title else ""

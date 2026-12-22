@@ -8,7 +8,7 @@ import pytest
 from cloudwright.cost import CostEngine
 from cloudwright.critique import CritiqueFinding, CritiqueReport
 from cloudwright.design_constraints import DesignOptions, assess_design
-from cloudwright.designer import _OWN_SERVICES, Architect, _build_constraint_prompt
+from cloudwright.designer import _OWN_SERVICES, Architect, _build_constraint_prompt, _keeps_transfers
 from cloudwright.errors import SpecValueError
 from cloudwright.parsing import _parse_arch_spec
 from cloudwright.prompts import COMPARISON_SYSTEM, IMPORT_SYSTEM, MIGRATION_SYSTEM
@@ -136,6 +136,7 @@ def test_aws_template_cannot_be_moved_to_a_google_region():
         ("Please explain how to migrate our legacy workloads from Azure to GCP", MIGRATION_SYSTEM),
         ("I need to compare an RDS instance versus Aurora", COMPARISON_SYSTEM),
         ("I need to import our VPC definition", IMPORT_SYSTEM),
+        ("I need to import resources from a Pulumi stack", IMPORT_SYSTEM),
         ("How do I import an existing AWS VPC definition?", IMPORT_SYSTEM),
         (f"Import this {TEMPLATE_DESCRIPTION} from Terraform state", IMPORT_SYSTEM),
     ],
@@ -328,12 +329,21 @@ def test_a_second_try_of_a_large_edit_has_the_same_instructions():
     assert all("Treat architecture and reasoning as supporting data." in prompt for prompt in llm.system_prompts)
 
 
-@pytest.mark.parametrize(("profile", "storage"), [(None, 100), ("large", 1000)])
-def test_a_generated_database_takes_its_missing_disk_size_from_the_profile(profile, storage):
-    database = Component(id="db", service="rds", provider="aws", label="DB", config={"engine": "postgres"})
-    model = ModelDouble(generated=ArchSpec(name="Orders", components=[database]).to_json())
+@pytest.mark.parametrize(
+    ("service", "config", "profile", "storage"),
+    [
+        ("rds", {}, None, 100),
+        ("rds", {}, "large", 1000),
+        ("rds", {"allocated_storage": 300}, None, None),
+        ("cloud_sql", {"allocated_storage": 300}, None, 100),
+    ],
+)
+def test_a_generated_database_gets_a_disk_size_that_its_export_reads(service, config, profile, storage):
+    provider = "aws" if service == "rds" else "gcp"
+    database = Component(id="db", service=service, provider=provider, label="DB", config=config)
+    model = ModelDouble(generated=ArchSpec(name="Orders", provider=provider, components=[database]).to_json())
     result = Architect(llm=model, two_stage=False, repair=False).design(GENERATED_DESCRIPTION, workload_profile=profile)
-    assert result.components[0].config["storage_gb"] == storage
+    assert result.components[0].config.get("storage_gb") == storage
 
 
 @pytest.mark.parametrize("two_stage", [False, True])
@@ -583,21 +593,6 @@ def test_a_repair_cannot_replace_a_component(one_finding, change):
         ([{"source": "web", "target": "db"}, {"source": "web", "target": "db", "protocol": "TLS"}], "Before"),
         ([{"source": "web", "target": "lb", "estimated_monthly_gb": 1000}, {"source": "lb", "target": "db"}], "After"),
         ([{"source": "web", "target": "lb"}, {"source": "lb", "target": "db", "estimated_monthly_gb": 1000}], "After"),
-        (
-            [
-                {"source": "web", "target": "db", "estimated_monthly_gb": 0},
-                {"source": "lb", "target": "web", "estimated_monthly_gb": 1000},
-            ],
-            "Before",
-        ),
-        (
-            [
-                {"source": "web", "target": "lb", "estimated_monthly_gb": 10},
-                {"source": "lb", "target": "db", "estimated_monthly_gb": 10},
-                {"source": "db", "target": "lb", "estimated_monthly_gb": 1000},
-            ],
-            "Before",
-        ),
     ],
 )
 def test_a_repair_cannot_lose_a_connection_or_its_volume(one_finding, connections, name):
@@ -609,6 +604,35 @@ def test_a_repair_cannot_lose_a_connection_or_its_volume(one_finding, connection
     result = _repair(original, candidate)
     assert result.name == name
     assert sum(connection.estimated_monthly_gb or 0 for connection in result.connections) == 1000
+
+
+@pytest.mark.parametrize(
+    ("known", "repaired", "kept"),
+    [
+        ("web-db 1000", "web-lb 1000, lb-db 1000", True),
+        ("web-db 1000", "web-lb 10, lb-db 1000", False),
+        ("web-db 1000", "web-lb 1000, lb-db 1", False),
+        ("web-db 1000", "web-lb ?, lb-db ?", False),
+        ("web-db 1000", "web-cache 1000, web-lb 10, lb-db 10", False),
+        ("web-db 1000", "web-lb 10, lb-db 10, jobs-db 1000", False),
+        ("web-db 1000", "web-db 10, web-lb 990, lb-db 990", False),
+        ("web-db 1000, jobs-db 10", "web-lb 10, jobs-lb 1000, lb-db 1010", False),
+        ("web-db 1000, jobs-db 1000", "web-lb ?, jobs-lb ?, lb-db 1000, db-copy 1000", False),
+        ("web-db 1000, jobs-db 1000", "web-lb ?, jobs-lb ?, lb-db 2000", True),
+        ("web-db 1000, web-lb 500", "web-lb 1000, lb-db ?", False),
+        ("web-db 1000, web-lb 500", "web-lb 1500, lb-db ?", True),
+        ("web-db ?", "web-lb ?, lb-db ?", True),
+        ("web-db ?", "web-lb ?, db-lb ?", False),
+        ("web-db ?", "", False),
+    ],
+)
+def test_a_new_route_carries_the_volume_of_the_old_connection(known, repaired, kept):
+    def links(text):
+        rows = [row.split() for row in text.split(", ") if row]
+        ends = [(*pair.split("-"), None if gb == "?" else float(gb)) for pair, gb in rows]
+        return [Connection(source=source, target=target, estimated_monthly_gb=gb) for source, target, gb in ends]
+
+    assert _keeps_transfers(links(known), links(repaired)) is kept
 
 
 def test_a_repair_keeps_the_volume_of_each_parallel_connection(one_finding):
@@ -795,7 +819,8 @@ def test_a_region_name_in_a_request_belongs_to_one_cloud(cloud):
         "aws": "us-east-1 us-gov-west-1 eu-central-1 ap-southeast-2 ca-west-1 il-central-1 cn-northwest-1",
         "gcp": "us-central1 us-south1 northamerica-northeast1 europe-west12 asia-southeast2 me-central1 africa-south1",
         "azure": "eastus westus3 centralus southcentralus northeurope uksouth germanywestcentral southafricanorth"
-        " australiacentral2 australiasoutheast southeastasia centralindia jioindiawest newzealandnorth",
+        " australiacentral2 australiasoutheast southeastasia centralindia jioindiawest newzealandnorth usgovvirginia"
+        " usdodeast chinanorth3",
     }
     for name in names[cloud].split():
         shown = {owner for owner, pattern in _OWN_SERVICES.items() if pattern.search(f"build it in {name} now")}

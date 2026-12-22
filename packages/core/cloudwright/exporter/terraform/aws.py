@@ -50,6 +50,10 @@ def _bucket_name(c: "Component") -> str:
     return c.id.replace("_", "-")
 
 
+def ecs_uses_default_subnets(c: "Component") -> bool:
+    return c.config.get("launch_type", "FARGATE") == "FARGATE"
+
+
 def render_resource(c: "Component", spec: "ArchSpec") -> str:
     svc = c.service
     cfg = c.config
@@ -329,7 +333,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             f"  launch_type     = {_hcl_quote(launch_type)}",
             "  task_definition = var.task_definition_arn",
         ]
-        if launch_type == "FARGATE":
+        if ecs_uses_default_subnets(c):
             svc_lines += [
                 "  network_configuration {",
                 "    subnets = data.aws_subnets.default.ids",

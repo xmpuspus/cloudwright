@@ -21,16 +21,15 @@ def plan(
     ] = "terraform",
     no_plan: Annotated[
         bool,
-        typer.Option("--no-plan", help="Validate only; skip the credential-requiring plan/preview step"),
+        typer.Option("--no-plan", help="Validate the Terraform configuration without requesting a plan"),
     ] = False,
     timeout: Annotated[int, typer.Option("--timeout", help="Seconds before the plan step is aborted")] = 180,
 ) -> None:
-    """Prove the exported infrastructure is deployable.
+    """Validate or preview exported infrastructure.
 
-    Runs `terraform validate`/`plan` or `pulumi preview` against the generated
-    artifact. Read-only — nothing is applied. `validate` needs no credentials
-    and is the offline proof of deployability; `plan` adds a real resource
-    diff when cloud credentials are available.
+    Terraform validation needs no cloud credentials. Initialization can
+    download dependencies. Terraform plans and Pulumi previews can contact
+    provider APIs and require credentials. Nothing is applied.
     """
     try:
         from cloudwright import ArchSpec
@@ -46,12 +45,13 @@ def plan(
             return
 
         console.print(f"\nPlan ({result.tool}): {spec_file.name}\n")
-        if not result.available:
-            console.print(f"[yellow][SKIP][/yellow] {result.messages[0]}")
-            raise typer.Exit(1)
-
-        for msg in result.messages:
-            console.print(f"  {msg}")
+        for label, step in (
+            ("Initialization", result.initialization),
+            ("Validation", result.validation),
+            ("Preview", result.preview),
+        ):
+            if step is not None:
+                console.print(f"  {label} {step.status}: {step.message}", markup=False, highlight=False)
         if result.summary is not None:
             s = result.summary
             console.print(
@@ -60,12 +60,8 @@ def plan(
             )
         if result.output_tail:
             console.print("\n[dim]--- tool output (tail) ---[/dim]")
-            console.print(f"[dim]{result.output_tail}[/dim]")
+            console.print(result.output_tail, markup=False, highlight=False, style="dim")
 
-        verdict = "DEPLOYABLE" if result.ok else "NOT DEPLOYABLE"
-        style = "green" if result.ok else "red"
-        plan_note = "" if result.plan_ran else " (validate only — no credentials for full plan)"
-        console.print(f"\nVerdict: [{style}]{verdict}[/{style}]{plan_note}")
         if not result.ok:
             raise typer.Exit(1)
 

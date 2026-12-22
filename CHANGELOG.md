@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`cloudwright plan` reports initialization, validation and preview as separate steps.** The CLI, the web API and
+  the MCP plan tool give each step a status, a reason and a message. A failed preview no longer hides a passed
+  validation, and a passed validation no longer looks like a completed preview.
+- **A preview stops when the export leaves out a component.** The reason is `unsupported_components`.
+
+### Changed
+
+- **Terraform exports ask only for inputs that they use.** The database password, the Lambda role and the EKS role
+  appear only with a matching resource. AWS lookups for subnets, images and zones follow the same rule, also in
+  Pulumi exports. If a script passes `-var` for an input that is gone, remove that option, because Terraform refuses it.
+- A Pulumi target gives an unsupported result for a validate-only request, also in the CLI and in `plan()`.
+- A requested preview that does not complete exits with status 1.
+- The MCP plan tool accepts a timeout from 1 to 180 seconds.
+- A Pulumi preview uses its own temporary login and state.
+- Cloudwright does not pass on Terraform and Pulumi settings that can narrow a run.
+  [Infrastructure preview](docs/infrastructure-preview.md) lists the settings that it passes.
+
 ## [1.10.1] - 2026-12-22
 
 ### Security

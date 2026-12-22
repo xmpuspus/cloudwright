@@ -14,6 +14,8 @@ from pathlib import Path
 import pytest
 import yaml
 from cloudwright.exporter import FORMATS, export_spec
+from cloudwright.exporter.pulumi import supports_all_components
+from cloudwright.registry import ServiceRegistry
 from cloudwright.spec import ArchSpec, Component
 
 
@@ -163,6 +165,80 @@ def test_pulumi_resource_names_do_not_shadow_the_shared_sdk():
     assert {"_cw_pulumi", "_cw__cw_pulumi"} <= bindings
     assert "pulumi" not in bindings
     assert "pulumi.export(" in python
+
+
+@pytest.mark.parametrize(
+    ("target", "typescript", "notice"),
+    [
+        ("pulumi-python", False, "# Unsupported "),
+        ("pulumi-ts", True, "// Unsupported "),
+    ],
+)
+def test_pulumi_preview_support_matches_the_exported_catalog(target, typescript, notice):
+    registry = ServiceRegistry()
+    for provider in registry.list_providers():
+        services = [definition.service_key for definition in registry.list_services(provider)]
+        for service in [*services, "legacy_storage"]:
+            spec = ArchSpec(
+                name="Service preview",
+                provider=provider,
+                region="us-east-1",
+                components=[Component(id="workload", label="Workload", service=service, provider=provider)],
+            )
+            emitted = not any(line.startswith(notice) for line in export_spec(spec, target).splitlines())
+            assert supports_all_components(spec, typescript=typescript) == emitted, (provider, service)
+
+
+@pytest.mark.parametrize(
+    ("target", "vpc_lookup", "subnet_lookup", "subnet_reference", "ami_lookup", "ami_reference"),
+    [
+        (
+            "pulumi-python",
+            "get_vpc_output",
+            "get_subnets_output",
+            "default_subnets.ids",
+            "get_parameter_output",
+            "amazon_linux_ami.value",
+        ),
+        (
+            "pulumi-ts",
+            "getVpcOutput",
+            "getSubnetsOutput",
+            "defaultSubnets.ids",
+            "getParameterOutput",
+            "amazonLinuxAmi.value",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("service", "config", "needs_subnets"),
+    [
+        ("s3", {}, False),
+        ("ec2", {}, False),
+        ("alb", {}, True),
+        ("nlb", {}, True),
+        ("eks", {}, True),
+        ("ecs", {}, True),
+        ("ecs", {"launch_type": "EC2"}, False),
+    ],
+)
+def test_aws_pulumi_only_emits_lookups_used_by_resources(
+    target, vpc_lookup, subnet_lookup, subnet_reference, ami_lookup, ami_reference, service, config, needs_subnets
+):
+    spec = _demo_spec()
+    spec.components = [Component(id="fixture", service=service, provider="aws", label="Fixture", config=config)]
+
+    output = export_spec(spec, target)
+
+    assert (vpc_lookup in output) == needs_subnets
+    assert (subnet_lookup in output) == needs_subnets
+    assert (subnet_reference in output) == needs_subnets
+    if needs_subnets:
+        assert output.index(subnet_lookup) < output.index(subnet_reference)
+    assert (ami_lookup in output) == (service == "ec2")
+    assert (ami_reference in output) == (service == "ec2")
+    if service == "ec2":
+        assert output.index(ami_lookup) < output.index(ami_reference)
 
 
 @pytest.mark.parametrize(

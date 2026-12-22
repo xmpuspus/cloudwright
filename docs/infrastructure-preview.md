@@ -32,7 +32,7 @@ The CLI emits a `data` object even when the requested check fails and exits with
 
 For example, missing variables can leave Terraform validation passed and preview blocked with reason `missing_variables`. A deliberate validate-only run produces a skipped preview with reason `validate_only`. A successful Pulumi preview reports validation as `unsupported`. A preview describes intended changes. Deployment is a separate operation.
 
-Terraform and Pulumi repeat names, labels and values from your design in their messages. If a word is in the export, Cloudwright does not use it to choose a reason. For example, a component with the id `credentials_store` cannot cause the reason `credentials`. If the only sign of a cause is such a word, the reason is `tool_failure`. Read `output_tail` for the full message.
+Terraform and Pulumi repeat names, labels and values from your design in their messages. If a word is in the export, Cloudwright does not use it to choose a reason. For example, a component with the id `credentials_store` cannot cause the reason `credentials`. If the only sign of a cause is such a word, the reason is `tool_failure`. A design with the text `Error:`, `Warning:` or `Diagnostics:` always gets that reason. Read `output_tail` for the full message.
 
 Run `make test-preview` from the repository root after installing the Python test dependencies and populating the npm cache. It runs the planner and client fixtures in separate Python processes and compares the locked frontend build with the packaged files.
 

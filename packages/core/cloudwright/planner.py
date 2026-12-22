@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 # Terraform indents each line of a value in a plan. Its own result starts at the left edge.
 _PLAN_RESULT_RE = re.compile(
-    r"^(?:Plan: (\d+) to add, (\d+) to change, (\d+) to destroy\.?\r?$|No changes\.|Changes to Outputs:)", re.MULTILINE
+    r"^(?:Plan: (\d+) to add, (\d+) to change, (\d+) to destroy\.?$|No changes\.|Changes to Outputs:)", re.MULTILINE
 )
 _INVALID_CONFIG_TITLES = (
     "Argument definition required",
@@ -40,8 +40,8 @@ _PROVIDER_SCHEMA_TITLES = (
     "Failed to load provider",
 )
 _TERRAFORM_DIAGNOSTIC_RE = re.compile(r"^(?:│ )?(Error|Warning): (.+)$", re.MULTILINE)
-# A value with a line break can print its own header line in a message.
-_HEADER_IN_VALUE_RE = re.compile(r"\\n(?:│ )?(?:Error|Warning|Diagnostics):")
+# A line break in a value, or the word wrap of the tool, can put such a word at the left edge.
+_HEADER_IN_VALUE_RE = re.compile(r"(?:Error|Warning|Diagnostics):")
 # A reason pattern matches ASCII text only, because _letters keeps only ASCII letters and digits.
 _TOOL_TEXT = re.ASCII | re.IGNORECASE
 _INVALID_CONFIG_RE = re.compile(
@@ -366,7 +366,8 @@ def _diagnostic(
 
 
 def _process_text(output: str | bytes | None) -> str:
-    return output.decode(errors="replace") if isinstance(output, bytes) else output or ""
+    text = output.decode(errors="replace") if isinstance(output, bytes) else output or ""
+    return text.replace("\r\n", "\n")
 
 
 def _run_step(

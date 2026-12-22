@@ -111,6 +111,13 @@ def test_tool_output_keeps_a_carriage_return_inside_a_line(tmp_path):
     _, output = planner._run_step("fixture", [sys.executable, "-c", code], str(tmp_path), 30, {}, exported="")
     assert "\rPlan: 9 to add" in output
     assert planner._PLAN_RESULT_RE.search(output) is None
+    assert planner._PLAN_RESULT_RE.search(planner._process_text(b"\r\nPlan: 1 to add, 0 to change, 0 to destroy.\r\n"))
+
+
+def test_word_wrap_does_not_turn_a_label_into_a_warning():
+    output = "Error: AccessDenied for web\nWarning: old\n\ndial tcp: i/o timeout\n"
+    step = planner._diagnostic("terraform plan", output, 0.1, exported='label = "web Warning: old"')
+    assert step.reason == "tool_failure"
 
 
 @pytest.mark.parametrize("word", (*_REASON_WORDS, "web\nError: dial tcp", "web\nWarning: old", "x\nDiagnostics:\ny"))
@@ -248,6 +255,31 @@ def test_letter_case_and_look_alike_letters_do_not_hide_text_from_the_spec():
 def test_text_from_the_tool_selects_the_reason(name, output, expected):
     step = planner._diagnostic(name, output, 0.1, exported='label = "store"')
     assert (step.status, step.reason) == expected
+
+
+@pytest.mark.parametrize(
+    ("output", "reason"),
+    [
+        ("Error: Failed to load provider\n\nError: Unsupported argument\n", "invalid_configuration"),
+        ("Error: Failed to load provider\n\nNo value for required variable\n", "provider_schema_unavailable"),
+        ("No value for required variable, dial tcp", "missing_variables"),
+        ("401 Unauthorized, connection reset", "network"),
+        ("401 Unauthorized, Failed to load provider", "setup_authentication"),
+        ("Failed to load provider, Unsupported argument", "provider_schema_unavailable"),
+        ("Unsupported argument, registry.terraform.io/hashicorp/random", "invalid_configuration"),
+        ("registry.terraform.io/hashicorp/random", "provider_unavailable"),
+        ("AccessDenied for the label, 401 unauthorized", "setup_authentication"),
+    ],
+)
+def test_the_first_cause_in_the_fixed_order_decides(output, reason):
+    exported = 'label = "AccessDenied"'
+    step = planner._diagnostic("terraform init", output, 0.1, exported=exported, provider_mirror=True, setup=True)
+    assert step.reason == reason
+
+
+def test_a_missing_package_mentions_the_mirror_only_if_there_is_one():
+    output = "Error: no package for registry.terraform.io/hashicorp/random 3.0.0"
+    assert planner._diagnostic("terraform init", output, 0.1, exported="", setup=True).reason == "tool_failure"
 
 
 @pytest.mark.parametrize("complete", [True, False])
@@ -457,7 +489,7 @@ class TestDispatch:
             r = plan_pulumi(_spec(), language="python")
         assert r.available is False
         assert r.ok is False
-        assert r.messages[0] == "Install Pulumi to preview this target."
+        assert r.messages == ["Install Pulumi to preview this target.", r.validation.message]
 
     def test_terraform_missing_binary_graceful(self):
         with mock.patch("cloudwright.planner.shutil.which", return_value=None):

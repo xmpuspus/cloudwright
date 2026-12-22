@@ -43,9 +43,11 @@ _KEYWORDS = frozenset(
     """.split()
 )
 
+# Mermaid reads "direction TB" in a label as a command, so the space becomes an entity code.
+_DIRECTION = r"(?<=direction)\s(?=\s*(?:TB|TD|BT|RL|LR))"
 # What ends a quoted label or starts markup, an entity, Markdown, math or a comment.
 # An underscore inside a word starts nothing.
-_MARKUP = re.compile(r'["#&<>`\\$%*~]|(?<![^\W_])_|_(?![^\W_])')
+_MARKUP = re.compile(r'["#&<>`\\$%*~]|(?<![^\W_])_|_(?![^\W_])|' + _DIRECTION)
 
 
 def _safe_id(raw: str) -> str:
@@ -65,10 +67,10 @@ def _unique_ids(raw_ids: list[str]) -> list[str]:
     return ids
 
 
-def _quoted(value: str) -> str:
+def _quoted(value: str, markup: re.Pattern[str] = _MARKUP) -> str:
     """A Mermaid label that shows ``value`` as written. A line feed stays a line break."""
     text = "<br/>".join(
-        _MARKUP.sub(lambda match: f"#{ord(match[0])};", comment_text(line)) for line in value.split("\n")
+        markup.sub(lambda match: f"#{ord(match[0])};", comment_text(line)) for line in value.split("\n")
     )
     # Mermaid cuts the ";" off an entity code after "style:" or "classDef:", and "fa:fa-car" draws an icon.
     if "#" in text or re.search(r"fa[bklrs]?:fa-", text):

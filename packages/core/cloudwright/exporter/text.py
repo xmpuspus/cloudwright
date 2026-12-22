@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from typing import TYPE_CHECKING
@@ -16,6 +17,9 @@ _UNSAFE = re.compile(
 )
 # A diagram label drops these marks. They have no width, so a space in their place would show.
 _DIRECTION_MARKS = re.compile("[\u061c\u200e\u200f]")
+# What starts Markdown: an inline mark anywhere, or a list or a rule at the start of a line.
+# An underscore inside a word starts nothing, see ``compliance_report.render_pdf``.
+_MARKDOWN = re.compile(r"[\\`*\[\]|~#]|(?<![^\W_])_|_(?![^\W_])|^[-+=]|(?<=^\d)\.|(?<=^\d\d)\.")
 _HCL_ESCAPES = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 # The one-word names in d2ast/keywords.go of D2 0.7.1 and of its main branch on 2026-12-22.
@@ -91,6 +95,12 @@ def db_identifier(component: Component, components: list[Component], *, lower: b
         if other is component:
             return name
     raise ValueError(f"{component.id!r} is not an AWS database of this design")
+
+
+def markdown_text(value: str) -> str:
+    """User text that Markdown and HTML show as written, on one line."""
+    line = html.escape(comment_text(value).strip(), quote=False)
+    return _MARKDOWN.sub(lambda match: f"&#{ord(match[0])};", line)
 
 
 def comment_text(value: str | None) -> str:

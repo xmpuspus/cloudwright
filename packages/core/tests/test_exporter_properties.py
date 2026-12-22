@@ -27,6 +27,7 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
+from cloudwright.compliance import ComplianceFinding, ComplianceReport, render_markdown
 from cloudwright.differ import Differ
 from cloudwright.exporter import (
     c4,
@@ -541,6 +542,7 @@ MERMAID_TEXT = (
     "end\n    subgraph owned\n    click db call alert()",
     "lifestyle: #1 fa:fa-car ~~s~~ __init__",
     "   ",
+    "a direction TB b",
 )
 MERMAID_WORDS = """
     end subgraph graph flowchart class classDef click style linkStyle default interpolate direction href call
@@ -627,6 +629,7 @@ def test_mmdc_draws_each_label_as_written(tmp_path):
         "a|b #quot; & <b>x</b> $$x$$ %%{init}%% `c` \\n",
         "lifestyle: #1 fa:fa-car **b** __i__ ~~s~~",
         "- item",
+        "a direction TB b",
     ]
     # One service for each node shape.
     services = ["ec2", "rds", "lambda", "s3", "sqs", "cloudfront"]
@@ -659,6 +662,99 @@ def test_mmdc_accepts_keyword_ids_and_empty_labels(tmp_path):
     svg = _mmdc(mermaid.render(spec), tmp_path, "keywords")
 
     assert len(re.findall(r'id="[\w-]*flowchart-\w+-\d+"', svg)) == len(MERMAID_WORDS)
+
+
+C4_TEXT = (*MERMAID_TEXT, "x) <br/> Rel(a, b", '"]["', "# head; end")
+# An alias: the first argument of an element or a boundary.
+_C4_DECLARATION = re.compile(
+    r"^ +(?:System|System_Ext|Container|ContainerDb|Component|Container_Boundary)\((\w*),", re.M
+)
+
+
+def _c4_mermaid(spec, level):
+    return c4.render(spec, level=level, output_format="mermaid")
+
+
+def _c4_shape(source, name):
+    box = re.sub(r"[^a-zA-Z0-9_]", "_", name)
+    source = re.sub(r'"[^"\n]*"', '""', source)
+    source = re.sub(r"^  title .*", "  title", source, flags=re.M)
+    return re.sub(rf"\b{box}\b", "x", source).split("\n")
+
+
+@pytest.mark.parametrize("level", [1, 2, 3])
+def test_user_text_never_changes_c4_mermaid_structure(level):
+    harmless = _c4_shape(_c4_mermaid(_diagram_spec(lambda: "x"), level), "x")
+    for number in range(80):
+        spec = _diagram_spec(partial(random.Random(number).choice, HOSTILE_TEXT + C4_TEXT))
+        source = _c4_mermaid(spec, level)
+
+        assert not _CONTROL.findall(source), number
+        assert _c4_shape(source, spec.name) == harmless, number
+        titles = re.findall(r"^  title (.*)", source, flags=re.M)
+        for text in re.findall(r'"([^"\n]*)"', source) + titles:
+            assert not re.search(r'["<>&%]|#(?!\d+;)|direction\s+(TB|BT|RL|LR)', text.replace("<br/>", "")), text
+        assert ";" not in re.sub(r"#\d+;", "", titles[0]), number
+
+
+@pytest.mark.parametrize("level", [1, 2, 3])
+def test_c4_mermaid_aliases_are_used_once(level):
+    ids = ["user", "a-b", "a_b", "system", "end", "api_job"]
+    components = [Component(id=i, service="ec2", provider="aws", label=i, tier=2) for i in ids]
+    components[0].tier = 0
+    components.append(Component(id="api", service="ecs", provider="aws", label="api", config={"containers": ["job"]}))
+    spec = ArchSpec(
+        name="a_b", components=components, connections=[Connection(source="user", target=i) for i in ids[1:]]
+    )
+    source = _c4_mermaid(spec, level)
+    declared = _C4_DECLARATION.findall(source)
+
+    assert len(set(declared)) == len(declared)
+    assert {end for pair in re.findall(r"Rel\((\w+), (\w+),", source) for end in pair} <= set(declared)
+
+
+def test_c4_mermaid_keeps_plain_names():
+    spec = ArchSpec(
+        name="My Shop (v2): web_app",
+        components=[
+            Component(id="user", service="cloudfront", provider="aws", label="Web CDN", tier=0),
+            Component(id="db", service="rds", provider="aws", label="Orders_DB", config={"engine": "postgres"}),
+        ],
+        connections=[Connection(source="user", target="db", protocol="HTTPS", port=443, label="read/write")],
+    )
+
+    assert _c4_mermaid(spec, 1).split("\n") == [
+        "C4Context",
+        "  title My Shop (v2): web_app - System Context",
+        "",
+        '  System_Ext(user, "Web CDN", "Cloudfront")',
+        '  System(My_Shop__v2___web_app, "My Shop (v2): web_app", "Cloud architecture system")',
+        "",
+        '  Rel(user, My_Shop__v2___web_app, "read/write (HTTPS/443)")',
+    ]
+    assert '    ContainerDb(db, "Orders_DB", "Rds Postgres", "Orders_DB")' in _c4_mermaid(spec, 2)
+
+
+@pytest.mark.skipif(shutil.which("mmdc") is None, reason="mmdc not installed")
+@pytest.mark.parametrize("level", [1, 2, 3])
+def test_mmdc_draws_each_c4_label_as_written(level, tmp_path):
+    text = 'a "b" #1; <c> %% R&D x_y'
+    spec = ArchSpec(
+        name=text,
+        components=[
+            Component(id="user", service="cloudfront", provider="aws", label=text, tier=0),
+            Component(id="api", service="ecs", provider="aws", label=text, config={"containers": [text]}),
+            Component(id="db", service="rds", provider="aws", label=text, description="a direction TB b"),
+        ],
+        connections=[Connection(source="user", target="api", label=text), Connection(source="api", target="db")],
+    )
+    svg = _mmdc(_c4_mermaid(spec, level), tmp_path, f"c4-{level}")
+    found = [html.unescape(re.sub("<[^>]+>", "", t)) for t in re.findall(r"<text[^>]*>(.*?)</text>", svg, re.S)]
+
+    # The elements, the box or the boundaries, and the connection.
+    assert found.count(text) >= {1: 3, 2: 4, 3: 6}[level], found
+    assert f"{text} - {['System Context', 'Container Diagram', 'Component Diagram'][level - 1]}" in found
+    assert level == 1 or "a direction TB b" in found
 
 
 MARKDOWN_TEXT = (
@@ -741,6 +837,20 @@ def test_cloudformation_keeps_each_component(seed):
 
     assert [resource["Type"] for resource in resources.values()] == [types[part.service] for part in parts]
     assert all(re.fullmatch(r"[A-Za-z0-9]+", key) for key in resources)
+
+
+@pytest.mark.parametrize("text", [*HOSTILE_TEXT, *MARKDOWN_TEXT])
+def test_user_text_adds_no_markup_to_the_control_report(text):
+    def shape(value):
+        finding = ComplianceFinding(
+            severity="high", rule="r", component_id="db", message=value, remediation=value, source=value, category=None
+        )
+        spec = ArchSpec(name=value, provider=value, components=[])
+        report = render_markdown(spec, ComplianceReport(passed=False, findings=[finding], scanner=value))
+        # "&#96;" is how a mark is written, so its "#" is not a heading.
+        return report.count("\n"), re.findall(r"[<>`\[\]*|]|(?<!&)#", report)
+
+    assert shape(text) == shape("x")
 
 
 def test_compliance_report_keeps_plain_names():

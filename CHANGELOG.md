@@ -43,9 +43,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Terraform ignored its settings and stopped.
 - A Terraform export has the settings of a provider only if a component uses that provider.
 - **SVG export works without the icon site.** After a failure or timeout, D2 draws again without icons.
-- **Spec text stays text in Mermaid.** Each label has quotes and entity codes. An id such as `end` gets an underscore.
-  Each node and boundary has its own id. A connection with a label and a port now renders.
-- **Spec text stays text in compliance reports.** Markdown and HTML in a name or finding show as written.
+- **Spec text stays text in Mermaid.** This covers flowcharts and C4 diagrams. Labels use quotes and entity codes. An id
+  such as `end` gets an underscore. Parts have their own ids. A connection with a label and a port now renders, and so
+  does a C4 level 3 connection to an expanded component.
+- **Spec text stays text in compliance reports.** This includes the control report. Markdown and HTML in a name or
+  finding show as written.
 - **The compliance report export works in the web app, the web API and the MCP server.** Earlier versions stopped with
   an error. The report covers each framework in `constraints.compliance` that Cloudwright knows. Without one, it is a
   Well-Architected review.

@@ -141,7 +141,7 @@ class TestReviewChange:
     @pytest.mark.parametrize(
         ("side", "field", "value", "message"),
         [
-            ("base", "count", -1, "Pricing quantities must be finite and non-negative."),
+            ("base", "count", -1, "Pricing quantities must be finite and non-negative. Check count of web."),
             ("head", "instance_type", 12, "Pricing SKU values must be text."),
         ],
     )

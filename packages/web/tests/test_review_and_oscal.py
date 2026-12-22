@@ -234,7 +234,7 @@ def test_paired_review_validates_azure_vm_size_before_pricing(client):
 def test_paired_review_reads_saved_quotes_without_current_pricing_validation(client):
     spec = _sample_spec()
     spec["components"] = [
-        {"id": "bucket", "service": "s3", "provider": "aws", "label": "Storage", "config": {"count": None}}
+        {"id": "bucket", "service": "s3", "provider": "aws", "label": "Storage", "config": {"count": "many"}}
     ]
     spec["cost_estimate"] = {"monthly_total": 25, "region": "us-east-1", "breakdown": []}
     response = client.post("/api/review/change", json={"base": spec, "head": spec, "saved": True})

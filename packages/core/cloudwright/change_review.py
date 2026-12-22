@@ -15,8 +15,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from cloudwright import __version__
-from cloudwright.cost import CostEngine, has_invalid_pricing_quantities
+from cloudwright.cost import CostEngine, check_pricing_quantities
 from cloudwright.critique import CritiqueFinding, CritiqueReport
+from cloudwright.errors import SpecValueError
 from cloudwright.exporter.text import comment_text
 from cloudwright.spec import ArchSpec, ComponentCost, CostEstimate
 from cloudwright.validator import (
@@ -86,8 +87,10 @@ def validate_review_pricing(base: ArchSpec | None, head: ArchSpec, *, saved: boo
     for spec in (base, head):
         if spec is None:
             continue
-        if has_invalid_pricing_quantities(spec):
-            raise InvalidReviewPricing("Pricing quantities must be finite and non-negative.")
+        try:
+            check_pricing_quantities(spec)
+        except SpecValueError as exc:
+            raise InvalidReviewPricing(str(exc)) from exc
         for component in spec.components:
             keys = _SKU_KEYS | {"tier"} if component.service in _TIER_SKU_SERVICES else _SKU_KEYS
             if (component.provider or spec.provider) == "azure" and component.service == "virtual_machines":

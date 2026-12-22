@@ -1118,13 +1118,14 @@ def test_vm_quote_and_exports_agree_on_replicas(bundled_engine, provider, hourly
 
 @pytest.mark.parametrize("count", ["many", 1.5, -1, True])
 def test_invalid_vm_counts_are_rejected_in_both_price_policies_and_exports(bundled_engine, count):
-    from cloudwright.cost import has_invalid_pricing_quantities
+    from cloudwright.cost import check_pricing_quantities
     from cloudwright.exporter.pulumi import render_pulumi_python, render_pulumi_ts
     from cloudwright.exporter.terraform import render
 
     spec = _ec2_spec()
     spec.components[0].config["count"] = count
-    assert has_invalid_pricing_quantities(spec)
+    with pytest.raises(ValueError, match="Check (count of )?web"):
+        check_pricing_quantities(spec)
     for require_known in (False, True):
         with pytest.raises(ValueError):
             bundled_engine.estimate(spec, require_known=require_known)

@@ -408,14 +408,6 @@ def check_pricing_quantities(spec: ArchSpec) -> None:
     check_exported_sizes(spec)
 
 
-def has_invalid_pricing_quantities(spec: ArchSpec) -> bool:
-    try:
-        check_pricing_quantities(spec)
-    except SpecValueError:
-        return True
-    return False
-
-
 def _has_unreadable_name(component: Component) -> bool:
     """A list, a mapping or a huge integer is no name that the catalog can look up."""
     return any(

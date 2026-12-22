@@ -65,7 +65,7 @@ def test_check_invalid_files_and_options_are_json_errors(tmp_path):
         assert json.loads(result.stdout)["error"]["code"]
 
 
-@pytest.mark.parametrize(("old", "new"), [("count: 4", "count: null"), ("port: 5432", "estimated_monthly_gb: -100")])
+@pytest.mark.parametrize(("old", "new"), [("count: 4", "count: many"), ("port: 5432", "estimated_monthly_gb: -100")])
 def test_check_rejects_unusable_config_and_negative_transfer(tmp_path, old, new):
     broken = tmp_path / "invalid.yaml"
     source = (FIXTURES / "head-fresh.yaml").read_text()
@@ -97,7 +97,7 @@ components:
     service: s3
     provider: aws
     label: Storage
-    config: {count: null}
+    config: {count: many}
 cost_estimate: {monthly_total: 25, region: us-east-1, breakdown: []}
 """
     )

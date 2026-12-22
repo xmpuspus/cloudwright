@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
+from cloudwright.cost import MAX_COMPARISON_PROVIDERS, ProviderComparisonTarget
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
@@ -152,8 +153,9 @@ def register(mcp: FastMCP) -> None:
             ),
         ],
         providers: Annotated[
-            list[str],
+            list[ProviderComparisonTarget],
             Field(
+                max_length=MAX_COMPARISON_PROVIDERS,
                 description=(
                     "List of target provider slugs to compare against. Values: 'aws', "
                     "'gcp', 'azure', 'databricks'. Returns one result per target."

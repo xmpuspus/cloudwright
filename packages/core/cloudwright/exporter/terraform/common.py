@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.catalog.store import is_gcp_region
+from cloudwright.deployment_regions import gcp_region_name
 from cloudwright.exporter.replicas import ReplicaNames
 from cloudwright.exporter.text import hcl_quoted
 
@@ -84,7 +84,7 @@ def provider_block(provider: str, spec: "ArchSpec") -> str:
         project = spec.metadata.get("gcp_project")
         project = f"  project = {_hcl_quote(project)}\n" if project else ""
         # A region of another cloud stays out, so that GOOGLE_REGION applies.
-        region = spec.metadata.get("gcp_region") or (spec.region if is_gcp_region(spec.region) else None)
+        region = spec.metadata.get("gcp_region") or gcp_region_name(spec.region)
         region = f"  region  = {_hcl_quote(region)}\n" if region else ""
         return f'provider "google" {{\n{project}{region}}}'
     if provider == "azure":

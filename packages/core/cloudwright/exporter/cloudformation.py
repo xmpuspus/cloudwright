@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import itertools
 import re
 from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from cloudwright.errors import SpecValueError
 from cloudwright.exporter.text import db_identifier
+from cloudwright.providers import vm_count
+from cloudwright.providers.aws import ec2_instance_type
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -31,6 +35,8 @@ _CFN_TYPES: dict[str, str] = {
     "eks": "AWS::EKS::Cluster",
     "cognito": "AWS::Cognito::UserPool",
 }
+# https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cloudformation-limits.html
+_MAX_RESOURCES = 500
 
 
 def _to_pascal(s: str) -> str:
@@ -63,7 +69,7 @@ def _build_properties(c: "Component", components: list["Component"]) -> dict[str
 
     if svc == "ec2":
         return {
-            "InstanceType": cfg.get("instance_type", "t3.medium"),
+            "InstanceType": ec2_instance_type(cfg),
             "ImageId": "ami-0c55b159cbfafe1f0",
             "Tags": tags,
         }
@@ -204,11 +210,21 @@ def render(spec: "ArchSpec") -> str:
 
     resources: dict[str, Any] = {}
     supported = [c for c in aws_components if c.service in _CFN_TYPES]
-    for resource_id, c in zip(_resource_keys(supported), supported):
-        resources[resource_id] = {
-            "Type": _CFN_TYPES[c.service],
-            "Properties": _build_properties(c, spec.components),
-        }
+    counts = [vm_count(c.config) if c.service == "ec2" else 1 for c in supported]
+    if sum(counts) > _MAX_RESOURCES:
+        raise SpecValueError(
+            f"A CloudFormation template holds at most {_MAX_RESOURCES} resources. "
+            "Lower the VM counts, or export the design to Terraform."
+        )
+    keys = _resource_keys(supported)
+    for key, count, c in zip(keys, counts, supported):
+        # The first machine keeps the key of the component, so an existing stack keeps that machine.
+        replicas = (name for number in itertools.count(2) if (name := f"{key}Replica{number}") not in keys)
+        for resource_id in itertools.islice(itertools.chain([key], replicas), count):
+            resources[resource_id] = {
+                "Type": _CFN_TYPES[c.service],
+                "Properties": _build_properties(c, spec.components),
+            }
 
     template: dict[str, Any] = {
         "AWSTemplateFormatVersion": "2010-09-09",

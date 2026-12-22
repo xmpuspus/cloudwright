@@ -19,13 +19,17 @@ A replaced database or bucket can lose its data.
 - **A Google Cloud export can move resources to the region of the design.** Before, Compute Engine, GKE, Cloud Run,
   Cloud Functions and Memorystore always used `us-central1` if the component did not set a place. They now follow a
   Google Cloud region in the design, such as `europe-west4`. Cloud Storage and BigQuery also follow it outside the
-  United States, and use `US` inside. To keep a resource in its place, set `zone`, `location` or `region` in its config.
+  United States, and use `US` inside.
+- **To keep a Google Cloud resource in its place, set `region` in its config**, such as `region: us-central1`. For a
+  bucket or a dataset in `US`, set `location: US`. A virtual machine also reads `zone`. Before, only Memorystore read
+  `region`, so a design that has this key on another service can also move that resource.
 - With an AWS or Azure region name in the design, such as `us-east-1`, these resources stay in `us-central1`. The
   Terraform provider then uses `GOOGLE_REGION`, and a Pulumi export uses `us-central1`.
 - A Pulumi export now sets the region of each Cloud SQL instance. Before, the stack configuration set it.
   If the two differ, Pulumi replaces the instance.
 - A Terraform export now puts a Cloud Storage bucket in its `location`. Before, it always used `US`.
 - A GKE export now reads `node_count` and `num_nodes`. A new node count can replace the cluster.
+- A CloudFormation export now creates one instance for each unit of an EC2 `count`. The first keeps its logical ID.
 - VM exports now read the size from older key names, and Cloud SQL exports read `instance_class` as the tier.
   Both can change the size of an existing resource.
 - A Cloud SQL instance with `multi_az` now exports as regional, with backups.
@@ -57,18 +61,29 @@ A replaced database or bucket can lose its data.
 - **A VM `count` sets the number of instances.** This applies to EC2, Compute Engine and Azure virtual machines.
   Before, an export created one. A count of zero creates none, so it removes an existing instance.
 - **A preview stops if the design has more than 200 VM instances.**
-- **A Cloud SQL disk has 20 GB by default.** Terraform and Pulumi ignore later size changes.
+- **A GKE export starts the nodes that the estimate prices.** Google starts the same number of nodes in each of the
+  three zones of a region. `node_count: 3` now gives one node in each zone, and `node_count: 4` gives six nodes in
+  both the export and the price. In a cluster with a zone as `location`, the number stays as written.
+  `initial_node_count` is the number in each zone.
+- **A Cloud SQL disk has 20 GB by default, and 10 GB at least.** Terraform and Pulumi ignore later size changes.
 - **Pricing and exports say which value they refuse.** A VM count and a GKE node count must be whole numbers.
-  A Cloud SQL disk cannot be 1 to 9 GB. `availability_type` must be `ZONAL` or `REGIONAL`. An export also refuses
-  config text with a character such as `&` or `;`. The CLI and the MCP tools show the reason. The web API returns
-  422 with it. The MCP cost tools now refuse a negative or non-numeric quantity, as the CLI and the web API do.
+  `availability_type` must be `ZONAL` or `REGIONAL`. An export also refuses config text with a character such as `&`
+  or `;`. The CLI and the MCP tools show the reason. The web API returns 422 with it. The MCP cost tools now refuse a
+  negative or non-numeric quantity, as the CLI and the web API do.
+- A number in quotes, such as `count: "3"`, now counts as the number. An empty value counts as a missing one, and a
+  list of WAF rules counts its entries.
+- **A price covers the machines that the export creates.** A `workload_profile` name in the metadata does not change
+  the counts by itself. Use `--workload-profile` to see the price for another size.
+- **A comparison stays in the same part of the world.** A design in `europe-west4` compares with `eu-west-1`, not with
+  `us-east-1`. If the catalog does not have the region of the design, the list of differences shows which one it uses.
 - A list or a mapping as a size or database class no longer stops an estimate. The estimate lists that
   component as unpriced.
 - **`cloudwright cost` calculates the price again by default.** Use `--saved` to see the price in the file.
 - **A total with an unknown price says so.** The `cost` and `compare` commands show `Unknown` or a subtotal.
-  The web API keeps a numeric `estimate.monthly_total`. It lists the parts without a price in `unpriced_components`.
+  The web API and the MCP tool `estimate_cost` keep a numeric total. With `require_known`, they leave out a part without
+  a real price and list it in `unpriced_components`. Without it, that part has a placeholder price with low confidence.
 - **A price for a Google Cloud or Azure region without catalog prices has low confidence.** The estimate shows
-  the region.
+  the region. An AWS price for such a region has medium confidence at most.
 
 ### Added
 

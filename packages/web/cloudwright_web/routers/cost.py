@@ -11,12 +11,7 @@ import time
 
 from cloudwright import ArchSpec
 from cloudwright.catalog import _PRICING_MULTIPLIERS
-from cloudwright.cost import (
-    MAX_COMPARISON_PROVIDERS,
-    VALID_WORKLOAD_PROFILES,
-    has_invalid_pricing_quantities,
-    saved_workload_profile,
-)
+from cloudwright.cost import MAX_COMPARISON_PROVIDERS, VALID_WORKLOAD_PROFILES, check_pricing_quantities
 from cloudwright.errors import SpecValueError
 from cloudwright.providers import PROVIDERS
 from cloudwright.spec import CostEstimate
@@ -138,12 +133,11 @@ async def cost(req: CostRequest, request: Request):
         spec = ArchSpec.model_validate(spec_dict)
         if err := check_component_limit(spec):
             return err
-        if has_invalid_pricing_quantities(spec):
-            raise HTTPException(status_code=422, detail="Pricing quantities must be finite and non-negative.")
+        check_pricing_quantities(spec)
         pricing = {
             "require_known": req.require_known,
             "pricing_tier": req.pricing_tier,
-            "workload_profile": saved_workload_profile(spec, req.workload_profile),
+            "workload_profile": req.workload_profile,
         }
         cached = cache.get_cost(spec_dict, **pricing)
         if cached is None:

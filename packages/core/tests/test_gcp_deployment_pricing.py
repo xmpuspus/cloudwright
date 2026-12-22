@@ -142,6 +142,7 @@ def test_gcp_terraform_only_service_does_not_get_a_pulumi_location(service):
         ("asia-southeast1", "asia-southeast1-b", "asia-southeast1", "asia-southeast1"),
         # An AWS name is the default of a design, so it does not choose a place on Google Cloud.
         ("us-east-1", "us-central1-a", "us-central1", "US"),
+        ("europe-west4-a", "europe-west4-b", "europe-west4", "europe-west4"),
     ],
 )
 def test_a_gcp_resource_follows_the_region_of_the_design(region, zone, location, storage):
@@ -162,7 +163,48 @@ def test_a_gcp_resource_follows_the_region_of_the_design(region, zone, location,
             components=[Component(id="workload", label="Workload", provider="gcp", service=service)],
         )
         assert gcp_resource_location(spec.components[0], spec) == place, service
-        assert f'"{place}"' in render(spec), service
+        # The provider block can hold the same text, so read the resource alone.
+        assert f'"{place}"' in render(spec).partition('resource "')[2], service
+
+
+@pytest.mark.parametrize(
+    ("service", "key", "place"),
+    [
+        ("compute_engine", "region", "us-central1-a"),
+        ("compute_engine", "zone", "us-central1-c"),
+        ("gke", "region", "us-central1"),
+        ("gke", "location", "us-central1"),
+        ("cloud_run", "region", "us-central1"),
+        ("cloud_functions", "region", "us-central1"),
+        ("memorystore", "region", "us-central1"),
+        ("cloud_storage", "region", "us-central1"),
+        ("cloud_storage", "location", "US"),
+        ("bigquery", "region", "us-central1"),
+        ("cloud_sql", "region", "us-central1"),
+    ],
+)
+def test_a_component_keeps_its_own_place_in_each_export_and_in_the_price(service, key, place):
+    value = place if key in ("zone", "location") else "us-central1"
+    part = Component(id="part", label="Part", provider="gcp", service=service, config={key: value})
+    spec = ArchSpec(name="Own place", provider="gcp", region="europe-west4", components=[part])
+
+    assert f'"{place}"' in render(spec).partition('resource "')[2]
+    if service not in ("cloud_functions", "memorystore"):
+        assert f'="{place}",' in render_pulumi_python(spec)
+        assert f': "{place}",' in render_pulumi_ts(spec)
+    detail = CostEngine().estimate(spec).pricing_confidence_detail
+    assert "no catalog prices for europe-west4" not in detail
+
+
+@pytest.mark.parametrize("empty", [None, ""])
+def test_an_empty_gcp_region_does_not_replace_the_region_of_the_design(empty):
+    spec = _cloud_sql_spec({}).model_copy(update={"region": "europe-west4", "metadata": {"gcp_region": empty}})
+    spec.components.append(Component(id="vm", label="VM", service="compute_engine", provider="gcp"))
+    assert 'region="europe-west4"' in render(spec).replace(" ", "")
+    assert 'zone="europe-west4-b"' in render(spec).replace(" ", "")
+    assert 'region="europe-west4",' in render_pulumi_python(spec)
+    assert 'region: "europe-west4",' in render_pulumi_ts(spec)
+    assert CostEngine().estimate(spec).region == "europe-west4"
 
 
 @pytest.fixture

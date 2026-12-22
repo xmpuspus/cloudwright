@@ -155,19 +155,37 @@ When an architecture is generated from a pre-computed template (instead of a ful
 - `metadata.template_confidence` — float 0.0-1.0, keyword overlap ratio
 - `metadata.template_name` — name of the matched template
 
-### Saved workload profiles and Cloud SQL storage
+Threshold behavior: >= 0.7 uses template directly, 0.5-0.7 uses template as seed with LLM refinement, < 0.5 full LLM design.
+
+## Saved workload profiles
 
 Cloudwright records the values a workload profile adds in `metadata.workload_defaults`.
 Keep this metadata with a saved architecture so an explicit profile change can replace earlier
 defaults. Repricing preserves authored quantities, including zero, and edits to the recorded values.
 
-For Cloud SQL, a positive whole-number `config.storage_gb` sets the disk size for new instances in
-the Terraform and Pulumi exports and the storage quantity in the estimate. The default allocation is
-20 GB. Zero requests a compute-only estimate and leaves storage allocation to the provider. The
+## Cloud SQL storage
+
+A positive whole-number `config.storage_gb` sets the disk size for new instances in the Terraform and
+Pulumi exports and the storage quantity in the estimate. The default is 20 GB, and the smallest disk
+is 10 GB. Zero requests a compute-only estimate and leaves storage allocation to the provider. The
 exports keep automatic growth and ignore later disk-size differences on existing instances. Resize an
 existing disk using your database change process.
 
-Threshold behavior: >= 0.7 uses template directly, 0.5-0.7 uses template as seed with LLM refinement, < 0.5 full LLM design.
+## Google Cloud places and GKE nodes
+
+A Google Cloud resource follows the region of the design. To put one resource in another region, set
+`config.region`. These services also read the setting that Google uses:
+
+| Service | Setting |
+|---|---|
+| `compute_engine` | `zone` |
+| `gke`, `cloud_run`, `cloud_functions`, `cloud_storage`, `bigquery` | `location` |
+
+`cloud_storage` and `bigquery` use `US` for a design in the United States, unless you set a place.
+
+For `gke`, `node_count` is the total that you want. A cluster in a region has the same number of nodes
+in each of three zones, so the export and the estimate round the total up to a multiple of three.
+`initial_node_count` is the number of nodes in each zone.
 
 ## Export Formats
 

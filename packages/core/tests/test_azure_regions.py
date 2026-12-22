@@ -13,6 +13,8 @@ _CASES = [
     ("westeurope", "westeurope", "West Europe"),
     ("us-east-1", "eastus", "East US"),
     ("europe-west4", "eastus", "East US"),
+    ("global", "eastus", "East US"),
+    ("auto", "eastus", "East US"),
 ]
 
 

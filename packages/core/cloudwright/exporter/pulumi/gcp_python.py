@@ -4,17 +4,17 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.deployment_regions import gcp_provider_region, gcp_resource_location
+from cloudwright.deployment_regions import gcp_provider_region, gcp_resource_location, gke_nodes
 from cloudwright.exporter.pulumi.common import _dns_name, _py_string, _var_name, python_replica_name, python_replicas
 from cloudwright.exporter.replicas import ReplicaNames
 from cloudwright.providers import vm_count
 from cloudwright.providers.gcp import (
+    GKE_ZONES_NOTE,
     cloud_sql_availability,
     cloud_sql_recovery_setting,
     cloud_sql_storage_gb,
     cloud_sql_tier,
     compute_machine_type,
-    gke_node_count,
 )
 
 if TYPE_CHECKING:
@@ -114,13 +114,14 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
     elif svc == "gke":
         location = gcp_resource_location(c, spec)
         machine_type = cfg.get("machine_type", "e2-medium")
-        node_count = gke_node_count(cfg)
+        in_each_zone, total = gke_nodes(c, spec)
         lines += [
             f"{var} = gcp.container.Cluster(",
             f"    {_py_string(c.id)},",
             f"    name={_py_string(name)},",
             f"    location={_py_string(location)},",
-            f"    initial_node_count={node_count},",
+            *([f"    # {GKE_ZONES_NOTE}"] if total != in_each_zone else []),
+            f"    initial_node_count={in_each_zone},",
             "    node_config=gcp.container.ClusterNodeConfigArgs(",
             f"        machine_type={_py_string(machine_type)},",
             "    ),",

@@ -31,12 +31,24 @@ def register(mcp: FastMCP) -> None:
                 examples=["on_demand", "reserved_1yr", "reserved_3yr", "spot"],
             ),
         ] = "on_demand",
+        require_known: Annotated[
+            bool,
+            Field(
+                description=(
+                    "Leave a part without a real price out of the total, and list it in "
+                    "'unpriced_components'. Without this, such a part gets a placeholder price."
+                )
+            ),
+        ] = False,
     ) -> dict:
         """Estimate the monthly cloud bill for an architecture spec.
 
         Returns a structured estimate with per-component breakdown, total
         monthly cost, data-transfer costs, and currency. Deterministic: same
         spec + tier yields same result.
+
+        The total covers only the parts in `breakdown`. Tell the user about each
+        part in `unpriced_components`, and about each line with low `confidence`.
 
         When to use: You need the numeric bill for one architecture on one
         provider+tier combination. For multi-provider comparison of just the
@@ -51,7 +63,7 @@ def register(mcp: FastMCP) -> None:
 
         spec = ArchSpec.model_validate(spec_json)
         check_pricing_quantities(spec)
-        estimate = CostEngine().estimate(spec, pricing_tier=pricing_tier)
+        estimate = CostEngine().estimate(spec, pricing_tier=pricing_tier, require_known=require_known)
         return estimate.model_dump(exclude_none=True)
 
     @mcp.tool()

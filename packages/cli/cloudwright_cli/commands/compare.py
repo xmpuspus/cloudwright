@@ -5,7 +5,7 @@ from typing import Annotated
 
 import typer
 from cloudwright import ArchSpec
-from cloudwright.cost import CostEngine, saved_workload_profile
+from cloudwright.cost import CostEngine
 from cloudwright.spec import Alternative
 from rich.console import Console
 from rich.table import Table
@@ -29,10 +29,9 @@ def compare(
     spec = ArchSpec.from_file(spec_file)
 
     engine = CostEngine()
-    workload = saved_workload_profile(spec)
     with console.status("Pricing provider alternatives..."):
-        quote = engine.estimate(spec, workload_profile=workload, require_known=True)
-        alternatives = engine.compare_providers(spec, target_providers, workload_profile=workload, require_known=True)
+        quote = engine.estimate(spec, require_known=True)
+        alternatives = engine.compare_providers(spec, target_providers, require_known=True)
     complete = not (quote.unpriced_components or quote.omitted_transfer_connections)
     baseline = Alternative(
         provider=spec.provider,

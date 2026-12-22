@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec
 
 _REPLICA_SUFFIX = re.compile(r"(.+)-replica(?:-(\d+))?-\d+\Z")
-_GCP_NAME_LIMIT = 63
+_NAME_LIMITS = {("gcp", "compute_engine"): 63, ("azure", "virtual_machines"): 64}
 
 
 class ReplicaNames:
@@ -31,14 +31,15 @@ class ReplicaNames:
 
         self._bounded: dict[str, str] = {}
         for component in sorted(spec.components, key=lambda component: component.id):
-            if component.service != "compute_engine" or (component.provider or spec.provider).lower() != "gcp":
+            name_limit = _NAME_LIMITS.get(((component.provider or spec.provider).lower(), component.service))
+            if name_limit is None:
                 continue
             count = vm_count(component.config)
             if count <= 1:
                 continue
             name = component.id.lower().replace("_", "-")
             # Leave room for at least three digits so ordinary scaling keeps names stable.
-            limit = _GCP_NAME_LIMIT - max(3, len(str(count)))
+            limit = name_limit - max(3, len(str(count)))
             if len(self._normal_prefix(name)) > limit:
                 self._bounded[name] = self._bounded_prefix(name, limit, reserved)
                 reserved.add(self._bounded[name])
@@ -61,7 +62,7 @@ class ReplicaNames:
         while True:
             space = limit - len(suffix)
             if space < 1:
-                raise SpecValueError("The Compute Engine VM count leaves no room for unique replica names.")
+                raise SpecValueError("The VM count leaves no room for unique replica names.")
             candidate = f"{name[:space].rstrip('-')}{suffix}"
             if candidate not in reserved:
                 return candidate

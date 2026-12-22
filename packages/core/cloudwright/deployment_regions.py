@@ -6,6 +6,7 @@ import re
 from typing import TYPE_CHECKING
 
 from cloudwright.catalog.store import is_azure_region, is_gcp_region
+from cloudwright.providers.gcp import GKE_NODE_COUNT_KEYS, gke_node_count
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -23,24 +24,51 @@ _GCP_RESOURCE_LOCATIONS = {
 }
 
 
+def gcp_region_name(value: object) -> str | None:
+    """Read a GCP region from its own name or from the name of one of its zones."""
+    if is_gcp_region(value):
+        return value
+    zone = _GCP_ZONE.fullmatch(value) if isinstance(value, str) else None
+    return zone[1] if zone else None
+
+
 def gcp_provider_region(spec: ArchSpec) -> object:
     """Return the value Terraform passes to the Google provider."""
     # A design keeps the AWS default region until someone sets one, and Google refuses that name.
-    return spec.metadata.get("gcp_region", spec.region if is_gcp_region(spec.region) else "us-central1")
+    return spec.metadata.get("gcp_region") or gcp_region_name(spec.region) or "us-central1"
 
 
 def gcp_resource_location(component: Component, spec: ArchSpec) -> object:
     """Return the exported location, before assigning a zone to its region."""
-    region = gcp_provider_region(spec)
-    if component.service not in _GCP_RESOURCE_LOCATIONS:
+    name, fallback = _GCP_RESOURCE_LOCATIONS.get(component.service, ("region", None))
+    place = component.config.get(name)
+    if fallback and place:
+        return place
+    own_region = gcp_region_name(component.config.get("region"))
+    region = own_region or gcp_provider_region(spec)
+    if not fallback:
         return region
-    name, fallback = _GCP_RESOURCE_LOCATIONS[component.service]
-    if name in component.config:
-        return component.config[name]
-    if not is_gcp_region(region) or region == "us-central1" or (fallback == "US" and region.startswith("us-")):
+    if not is_gcp_region(region) or (fallback == "US" and region.startswith("us-") and not own_region):
         return fallback
+    if component.service != "compute_engine":
+        return region
     # Each GCP region has a zone "b". Some, such as europe-west1, do not have a zone "a".
-    return f"{region}-b" if component.service == "compute_engine" else region
+    return fallback if region == "us-central1" else f"{region}-b"
+
+
+def gke_nodes(component: Component, spec: ArchSpec) -> tuple[int, int]:
+    """Return the number of nodes in each zone, and the total.
+
+    A cluster in a region starts ``initial_node_count`` nodes in each of three zones.
+    ``node_count`` and ``num_nodes`` hold the total that the design wants.
+    """
+    location = gcp_resource_location(component, spec)
+    zones = 1 if isinstance(location, str) and _GCP_ZONE.fullmatch(location) else 3
+    config = component.config
+    in_each_zone = gke_node_count(config)
+    if config.get("initial_node_count") is None and any(config.get(key) is not None for key in GKE_NODE_COUNT_KEYS):
+        in_each_zone = -(-in_each_zone // zones)
+    return in_each_zone, in_each_zone * zones
 
 
 def gcp_deployment_region(component: Component, spec: ArchSpec) -> str | None:

@@ -9,17 +9,17 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.deployment_regions import gcp_resource_location
+from cloudwright.deployment_regions import gcp_region_name, gcp_resource_location, gke_nodes
 from cloudwright.exporter.replicas import ReplicaNames
 from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote, replica_name
 from cloudwright.providers import vm_count
 from cloudwright.providers.gcp import (
+    GKE_ZONES_NOTE,
     cloud_sql_availability,
     cloud_sql_recovery_setting,
     cloud_sql_storage_gb,
     cloud_sql_tier,
     compute_machine_type,
-    gke_node_count,
 )
 
 if TYPE_CHECKING:
@@ -88,10 +88,13 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
         if availability == "REGIONAL":
             recovery = cloud_sql_recovery_setting(db_version)
             settings += ["    backup_configuration {", "      enabled = true", f"      {recovery} = true", "    }"]
+        # Without its own region, an instance follows the provider, which can read GOOGLE_REGION.
+        own_region = gcp_region_name(cfg.get("region"))
         lines += [
             f'resource "google_sql_database_instance" "{c.id}" {{',
             f"  name             = {_hcl_quote(safe_id)}",
             f"  database_version = {_hcl_quote(db_version)}",
+            *([f"  region           = {_hcl_quote(own_region)}"] if own_region else []),
             "  settings {",
             *settings,
             "  }",
@@ -112,11 +115,13 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
         ]
 
     elif svc == "gke":
+        in_each_zone, total = gke_nodes(c, spec)
         lines += [
             f'resource "google_container_cluster" "{c.id}" {{',
             f"  name     = {_hcl_quote(safe_id)}",
             f"  location = {_hcl_quote(gcp_resource_location(c, spec))}",
-            f"  initial_node_count = {gke_node_count(cfg)}",
+            *([f"  # {GKE_ZONES_NOTE}"] if total != in_each_zone else []),
+            f"  initial_node_count = {in_each_zone}",
             "  node_config {",
             f"    machine_type = {_hcl_quote(cfg.get('machine_type', 'e2-medium'))}",
             "  }",

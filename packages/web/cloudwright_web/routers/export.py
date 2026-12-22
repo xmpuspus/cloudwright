@@ -12,7 +12,7 @@ from cloudwright.exporter import FORMATS, export_spec
 from cloudwright.exporter.renderer import D2Error
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from cloudwright_web.middleware import check_api_key, check_component_limit, check_rate_limit, error_response
 
@@ -49,6 +49,8 @@ def export(req: ExportRequest, request: Request):
         raise
     except D2Error as e:
         return _render_failed(e)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail="Invalid ArchSpec for export.") from exc
     except SpecValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as e:
@@ -90,6 +92,8 @@ async def download(request: Request):
         raise
     except D2Error as e:
         return _render_failed(e)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail="Invalid ArchSpec for export.") from exc
     except SpecValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as e:

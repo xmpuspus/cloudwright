@@ -137,6 +137,14 @@ def test_gcp_long_vm_replica_names_are_bounded_and_unique_across_exporters():
     assert renamed[2:] == replicas[2:]
 
 
+def test_an_azure_vm_name_stays_within_the_limit_of_azure():
+    vm = Component(id="a" * 60, provider="azure", service="virtual_machines", label="VM", config={"count": 3})
+    hcl = export_spec(ArchSpec(name="Long names", provider="azure", components=[vm]), "terraform")
+    machine = hcl.partition('"azurerm_linux_virtual_machine"')[2]
+    [prefix] = re.findall(r'name\s*= count.index == 0 \? "a{60}" : format\("%s%d", "([a-z0-9-]+)",', machine)
+    assert len(f"{prefix}100") <= 64
+
+
 @pytest.mark.parametrize("component_id", ["aws", "amazon_linux_ami"])
 def test_scaled_aws_components_do_not_rebind_shared_lookups(component_id):
     spec = ArchSpec(

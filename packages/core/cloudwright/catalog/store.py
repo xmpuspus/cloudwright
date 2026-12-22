@@ -157,6 +157,7 @@ REGION_MAP = {
 
 _GCP_REGION = re.compile(r"[a-z]+-[a-z]+[0-9]+")
 _AZURE_REGION = re.compile(r"[a-z]+[0-9]*")
+_NOT_A_REGION = {"any", "auto", "default", "global", "local", "multi", "none", "unknown"}
 
 
 def is_gcp_region(value: object) -> bool:
@@ -166,7 +167,7 @@ def is_gcp_region(value: object) -> bool:
 
 def is_azure_region(value: object) -> bool:
     """Check for the form of an Azure region name, which AWS and GCP names do not have."""
-    return isinstance(value, str) and _AZURE_REGION.fullmatch(value) is not None
+    return isinstance(value, str) and value not in _NOT_A_REGION and _AZURE_REGION.fullmatch(value) is not None
 
 
 class Catalog:

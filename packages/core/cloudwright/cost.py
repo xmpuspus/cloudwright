@@ -4,18 +4,31 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from datetime import date
 from typing import Any, Literal
 
 from cloudwright.catalog import _PRICING_MULTIPLIERS, REGION_MAP, Catalog
 from cloudwright.catalog.formula import PRICING_FORMULAS, default_managed_price, has_managed_fallback
 from cloudwright.catalog.store import is_azure_region, is_gcp_region
-from cloudwright.deployment_regions import azure_resource_group_region, gcp_deployment_region, gcp_provider_region
+from cloudwright.deployment_regions import (
+    azure_resource_group_region,
+    gcp_deployment_region,
+    gcp_provider_region,
+    gke_nodes,
+)
 from cloudwright.errors import SpecValueError
 from cloudwright.providers import VM_SERVICES, get_equivalent, supports_service, valid_vm_count, vm_count
 from cloudwright.providers.aws import ec2_instance_type
 from cloudwright.providers.azure import virtual_machine_size
-from cloudwright.providers.gcp import GKE_NODE_COUNT_KEYS, compute_machine_type, gke_node_count
+from cloudwright.providers.gcp import (
+    GKE_NODE_COUNT_KEYS,
+    cloud_sql_availability,
+    cloud_sql_storage_gb,
+    compute_machine_type,
+    gke_node_count,
+)
+from cloudwright.providers.numbers import read_number
 from cloudwright.registry import ServiceRegistry, get_registry
 from cloudwright.spec import Alternative, ArchSpec, Component, ComponentCost, Connection, CostEstimate
 
@@ -42,6 +55,19 @@ _GCP_COMPARISON_LOCATION_FIELDS = {
     "bigquery": "location",
 }
 _COMPONENT_LOCATION_KEYS = {"region", "zone", "location", "availability_zone"}
+# The catalog has four regions for each provider. These forms find the closest one for another AWS, GCP or Azure name.
+# A name that matches none of them, such as "canadacentral" or "sa-east-1", gets the first region of the target.
+_AREAS = {
+    "us_west": re.compile(r"us-(gov-)?west|westus"),
+    "eu_west": re.compile(
+        r"(eu|europe|me|af|africa|il)-|(north|west)europe|uk|france|germany|italy|norway|poland|spain|sweden|switzerland"
+        r"|austria|belgium|denmark|finland|greece|israel|qatar|uae|southafrica"
+    ),
+    "ap_southeast": re.compile(
+        r"(ap|asia|australia)-|(south)?eastasia|(central|south|west|jio)india|japan|korea|australia|indonesia|malaysia"
+        r"|newzealand|taiwan"
+    ),
+}
 _VM_TARGET_KEYS = {"aws": "instance_type", "gcp": "machine_type", "azure": "vm_size"}
 _VM_SKU_KEYS = {"instance_type", "machine_type", "vm_size", "size"}
 _RELATIONAL_DATABASES = {"rds", "aurora", "cloud_sql", "azure_sql"}
@@ -384,20 +410,40 @@ _PRICING_NAMES = (
 )
 
 
+def _pricing_config(config: dict[str, Any]) -> dict[str, Any]:
+    """Read each quantity as a number. A null is a missing value, and a list of rules counts its entries."""
+    read = {}
+    for key, value in config.items():
+        if key in _PRICING_QUANTITIES:
+            value = read_number(value)
+            if key in ("policies", "rules") and (isinstance(value, bool) or not isinstance(value, (int, float))):
+                value = len(value) if isinstance(value, (dict, list)) else None
+            if value is None:
+                continue
+        read[key] = value
+    return read
+
+
+def _invalid_quantity(spec: ArchSpec) -> tuple[str, str] | None:
+    """Return the component and the key of the first quantity that would give a negative or nonfinite charge."""
+    for component in spec.components:
+        for key, value in _pricing_config(component.config).items():
+            if key in _PRICING_QUANTITIES and (
+                not _valid_pricing_quantity(value)
+                or (key == "count" and component.service in VM_SERVICES.values() and not valid_vm_count(value))
+            ):
+                return component.id, key
+    return None
+
+
 def has_invalid_pricing_quantities(spec: ArchSpec) -> bool:
-    """Detect invalid quantities before they can appear as a negative or nonfinite charge."""
-    return any(
-        not _valid_pricing_quantity(value)
-        or (key == "count" and component.service in VM_SERVICES.values() and not valid_vm_count(value))
-        for component in spec.components
-        for key, value in component.config.items()
-        if key in _PRICING_QUANTITIES
-    )
+    return _invalid_quantity(spec) is not None
 
 
 def check_pricing_quantities(spec: ArchSpec) -> None:
-    if has_invalid_pricing_quantities(spec):
-        raise SpecValueError("Pricing quantities must be finite and non-negative.")
+    if invalid := _invalid_quantity(spec):
+        component, key = invalid
+        raise SpecValueError(f"Pricing quantities must be finite and non-negative. Check {key} of {component}.")
 
 
 def _has_unreadable_name(component: Component) -> bool:
@@ -417,12 +463,6 @@ def _valid_pricing_quantity(value: object) -> bool:
         return False
 
 
-def saved_workload_profile(spec: ArchSpec, profile: str | None = None) -> str | None:
-    """Use the requested workload profile, or the one the design saved."""
-    profile = spec.metadata.get("workload_profile") if profile is None else profile
-    return profile if isinstance(profile, str) and profile in VALID_WORKLOAD_PROFILES else None
-
-
 def workload_component_defaults(service: str, profile: object) -> dict[str, Any]:
     """Return the sizing inputs supplied by a supported workload profile."""
     return _PROFILE_DEFAULTS.get(profile, {}).get(service, {}) if isinstance(profile, str) else {}
@@ -437,9 +477,9 @@ def _apply_profile(comp: Component, profile: str) -> Component:
     if not svc_defaults:
         return comp
     merged = dict(svc_defaults)
-    if comp.service == "gke" and any(key in comp.config for key in GKE_NODE_COUNT_KEYS):
+    if comp.service == "gke" and any(comp.config.get(key) is not None for key in GKE_NODE_COUNT_KEYS):
         merged.pop("node_count", None)
-    merged.update(comp.config or {})
+    merged.update({key: value for key, value in comp.config.items() if value is not None or key not in merged})
     return comp.model_copy(update={"config": merged})
 
 
@@ -521,7 +561,11 @@ def _materialize_workload(spec: ArchSpec, profile: str, estimate: CostEstimate) 
     for component in spec.components:
         effective = _apply_profile(component, profile) if component.id not in unpriced else component
         components.append(effective)
-        inserted = {key: value for key, value in effective.config.items() if key not in component.config}
+        inserted = {
+            key: value
+            for key, value in effective.config.items()
+            if value is not None and component.config.get(key) is None
+        }
         if inserted:
             component_defaults[component.id] = inserted
 
@@ -549,6 +593,13 @@ def _materialize_workload(spec: ArchSpec, profile: str, estimate: CostEstimate) 
     return spec.model_copy(update={"components": components, "connections": connections, "metadata": metadata})
 
 
+def _source_region(spec: ArchSpec) -> str:
+    """The region that the design exports to its own provider."""
+    read = {"gcp": gcp_provider_region, "azure": azure_resource_group_region}.get(spec.provider.lower())
+    region = read(spec) if read else spec.region
+    return region if isinstance(region, str) else spec.region
+
+
 def _comparison_region(spec: ArchSpec, target_provider: str) -> str:
     target_regions = REGION_MAP.get(target_provider)
     if not target_regions:
@@ -556,18 +607,13 @@ def _comparison_region(spec: ArchSpec, target_provider: str) -> str:
     google_region = spec.metadata.get("gcp_region")
     if target_provider == "gcp" and isinstance(google_region, str) and google_region in target_regions:
         return google_region
-    source_provider = spec.provider.lower()
-    source_region = gcp_provider_region(spec) if source_provider == "gcp" else spec.region
-    if not isinstance(source_region, str):
-        source_region = spec.region
+    source_region = _source_region(spec)
     if source_region in target_regions:
         return source_region
-    source_placement = REGION_MAP.get(source_provider, {}).get(source_region)
-    if source_placement:
-        for region, (area, _) in target_regions.items():
-            if area == source_placement[0]:
-                return region
-    return next(iter(target_regions))
+    listed = REGION_MAP.get(spec.provider.lower(), {}).get(source_region)
+    area = listed[0] if listed else next((name for name, form in _AREAS.items() if form.match(source_region)), None)
+    first = next(iter(target_regions))
+    return next((region for region, placement in target_regions.items() if placement[0] == area), first)
 
 
 def _source_vm_sku(config: dict, provider: str) -> object:
@@ -605,6 +651,8 @@ class CostEngine:
             spec = _authored_workload(spec)
         if require_known:
             check_pricing_quantities(spec)
+        components = [comp.model_copy(update={"config": _pricing_config(comp.config)}) for comp in spec.components]
+        spec = spec.model_copy(update={"components": components})
         breakdown: list[ComponentCost] = []
         unpriced_components: list[str] = []
         spec_provider = spec.provider.lower()
@@ -634,6 +682,11 @@ class CostEngine:
             provider = effective.provider.lower() or spec_provider
             if provider == "gcp":
                 component_region = gcp_deployment_region(effective, spec) or region
+                if comp.service == "gke":
+                    # The export can start more nodes than the design asks for, because each zone gets the same number.
+                    sizes = {key: value for key, value in effective.config.items() if key not in GKE_NODE_COUNT_KEYS}
+                    sizes["node_count"] = gke_nodes(effective, spec)[1]
+                    effective = effective.model_copy(update={"config": sizes})
             elif provider == "azure":
                 component_region = azure_resource_group_region(spec)
             monthly, confidence, is_estimated = self._price_component_with_meta(
@@ -766,6 +819,10 @@ class CostEngine:
                 continue
 
             region = _comparison_region(spec, target_provider)
+            source_region = _source_region(spec)
+            moved = []
+            if region != source_region and source_region not in REGION_MAP.get(spec_provider, {}):
+                moved = [f"Region {region} in place of {source_region}"]
             metadata = {key: value for key, value in spec.metadata.items() if key != "gcp_region"}
             mapped_components: list[Component] = []
             differences: list[str] = []
@@ -847,7 +904,7 @@ class CostEngine:
                     spec=alt_spec.model_copy(update={"cost_estimate": alt_estimate}),
                     pricing_confidence=alt_estimate.pricing_confidence,
                     pricing_confidence_detail=alt_estimate.pricing_confidence_detail,
-                    key_differences=(missing_sizes + differences)[:5],
+                    key_differences=(moved + missing_sizes + differences)[:5],
                 )
             )
 
@@ -941,13 +998,19 @@ class CostEngine:
         config = comp.config or {}
         if VM_SERVICES.get(provider) == comp.service:
             if vm_count(config) == 0:
-                return 0.0, "high", True
+                return 0.0, "high", False
             sku = _source_vm_sku(config, provider)
             if require_known and (not isinstance(sku, str) or not sku.strip()):
                 return None, "unknown", False
             if provider != "azure":
                 config = {**config, "instance_type": sku}
         cloud_sql = provider == "gcp" and comp.service == "cloud_sql"
+        if cloud_sql:
+            # The exports refuse these values also for a tier that the catalog does not have.
+            cloud_sql_availability(config)
+            storage_gb = cloud_sql_storage_gb(config)
+            if "storage_gb" in config:
+                config = {**config, "storage_gb": storage_gb}
         base: float | None = None
         from_catalog = False
         confidence = "low"
@@ -981,12 +1044,11 @@ class CostEngine:
             elif _has_no_region_prices(provider, region):
                 base *= region_mult
                 is_estimated = True
-            elif region_mult != 1.0:
+            elif region_mult != 1.0 or (provider == "aws" and region not in REGION_MAP["aws"]):
                 confidence = "medium"
                 base *= region_mult
             else:
-                # Baseline region (or an unlisted region defaulting to 1.0x) — the
-                # catalog price applies as-is, no multiplier guess involved.
+                # The catalog price applies as it is, without a factor.
                 confidence = "high"
 
         if base is None and require_known:
@@ -1109,6 +1171,8 @@ class CostEngine:
             vm_size = virtual_machine_size(config)
             if isinstance(vm_size, str):
                 parts.append(vm_size)
+        elif comp.service == "gke" and "node_count" in config:
+            parts.append(f"{config['node_count']} nodes")
         elif "instance_type" in config:
             parts.append(config["instance_type"])
         elif "instance_class" in config:

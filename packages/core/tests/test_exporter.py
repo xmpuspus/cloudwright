@@ -117,7 +117,7 @@ class TestTerraformExporter:
             ("northamerica-northeast1", {}, ["northamerica-northeast1"]),
             ("eastus", {}, []),
             ("westus2", {}, []),
-            ("us-central1-a", {}, []),
+            ("us-central1-a", {}, ["us-central1"]),
         ],
     )
     def test_the_google_provider_gets_only_a_gcp_region(self, region, metadata, expected):
@@ -279,6 +279,28 @@ def test_a_cloudformation_component_keeps_the_key_that_it_had():
     resources = yaml.safe_load(render(ArchSpec(name="x", components=parts)))["Resources"]
     named = {key: resource["Properties"]["Tags"][0]["Value"] for key, resource in resources.items()}
     assert named == {"OrdersDb": "orders-db", "OrdersDb3": "orders_db", "OrdersDb2": "orders_db2"}
+
+
+def test_cloudformation_creates_each_machine_of_a_vm_count():
+    from cloudwright.exporter.cloudformation import render
+
+    def machines(**counts):
+        parts = [
+            Component(id=i, service="ec2", provider="aws", label=i, config={"machine_type": "m5.large", "count": count})
+            for i, count in counts.items()
+        ]
+        text = render(ArchSpec(name="x", components=parts))
+        assert "&id" not in text
+        resources = yaml.safe_load(text)["Resources"]
+        assert all(resource["Properties"]["InstanceType"] == "m5.large" for resource in resources.values())
+        return list(resources)
+
+    assert machines(web=3) == ["Web", "WebReplica2", "WebReplica3"]
+    assert machines(web=0) == []
+    assert machines(web=2, web_replica2=1) == ["Web", "WebReplica3", "WebReplica2"]
+    assert len(machines(web=500)) == 500
+    with pytest.raises(ValueError, match="at most 500 resources"):
+        machines(web=10**9)
 
 
 class TestMermaidExporter:

@@ -79,22 +79,27 @@ def test_cost_reports_an_unpriced_component_as_an_unknown_total(tmp_path):
     assert "Priced subtotal" in compared
 
 
-def test_compare_prices_the_baseline_with_the_saved_workload(tmp_path):
+def test_the_price_covers_the_machines_that_the_export_creates(tmp_path):
+    # The profile name alone does not change the counts, so an export of this design creates two machines.
     spec = _spec(metadata={"workload_profile": "large"})
-    baseline = CostEngine().estimate(spec, workload_profile="large", require_known=True)
+    machines = CostEngine().estimate(_spec(), require_known=True).monthly_total
 
-    output = _cost(tmp_path, spec, "--providers", "gcp", switches=["--json"], command="compare")
-    providers = json.loads(output)["data"]["comparison"]["providers"]
+    priced = json.loads(_cost(tmp_path, spec, switches=["--json"]))["data"]["estimate"]
+    compared = json.loads(_cost(tmp_path, spec, "--providers", "gcp", switches=["--json"], command="compare"))
+    assert priced["monthly_total"] == machines
+    assert compared["data"]["comparison"]["providers"]["aws"]["monthly_total"] == machines
 
-    assert providers["aws"]["monthly_total"] == baseline.monthly_total
-    assert providers["gcp"]["monthly_total"] > 0
+    # A design that was priced with a profile holds its counts, and keeps its price without the option.
+    sized = CostEngine().price(_spec(), workload_profile="large", require_known=True)
+    again = json.loads(_cost(tmp_path, sized, switches=["--json"]))["data"]["estimate"]
+    assert again["monthly_total"] == sized.cost_estimate.monthly_total > machines
 
 
 @pytest.mark.parametrize(
     ("service", "config", "reason"),
     [
         ("gke", {"node_count": 1.5}, "GKE node count must be a non-negative integer."),
-        ("cloud_sql", {"storage_gb": 5}, "Cloud SQL storage must be zero or a whole number of at least 10 GB."),
+        ("cloud_sql", {"storage_gb": 10.5}, "Cloud SQL storage must be zero or a whole number of GB."),
         ("cloud_sql", {"availability_type": "GLOBAL"}, "Cloud SQL availability_type must be ZONAL or REGIONAL."),
     ],
 )

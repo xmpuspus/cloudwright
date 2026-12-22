@@ -6,7 +6,7 @@ from typing import Annotated
 
 import typer
 from cloudwright import ArchSpec
-from cloudwright.cost import CostEngine, saved_workload_profile
+from cloudwright.cost import CostEngine
 from rich.console import Console
 from rich.table import Table
 
@@ -68,7 +68,6 @@ def cost(
             )
         tier = spec.cost_estimate.pricing_tier or tier
     else:
-        workload_profile = saved_workload_profile(spec, workload_profile)
         spec = CostEngine().price(spec, pricing_tier=tier, workload_profile=workload_profile, require_known=True)
 
     # --focus: emit FOCUS CSV and exit

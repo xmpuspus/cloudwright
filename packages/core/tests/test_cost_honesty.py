@@ -405,8 +405,8 @@ def test_comparison_keeps_a_valid_target_override_and_placement_already_on_targe
 def test_comparison_falls_back_to_a_supported_target_region():
     spec = _ec2_spec("us-gov-west-1")
     [alternative] = CostEngine().compare_providers(spec, ["gcp"])
-    assert alternative.spec.region == "us-central1"
-    assert alternative.spec.components[0].config["zone"] == "us-central1-a"
+    assert alternative.spec.region == "us-west1"
+    assert alternative.spec.components[0].config["zone"] == "us-west1-a"
 
 
 def test_gcp_comparison_places_mapped_storage_in_the_target_region():
@@ -470,7 +470,7 @@ def test_zero_vm_replicas_have_no_compute_charge_for_an_unlisted_sku(bundled_eng
     estimate = bundled_engine.estimate(spec, require_known=require_known)
     assert estimate.monthly_total == 0
     assert estimate.unpriced_components == []
-    assert estimate.breakdown[0].monthly == 0
+    assert (estimate.breakdown[0].monthly, estimate.breakdown[0].estimated) == (0, False)
     assert "count=0" in render(spec).replace(" ", "")
 
 
@@ -642,16 +642,21 @@ def test_provider_comparison_materializes_profile_sizing_in_the_exportable_desig
 
 
 @pytest.mark.parametrize(
-    ("config", "profile", "nodes"),
+    ("config", "profile", "in_each_zone", "nodes"),
     [
-        ({}, None, 1),
-        ({}, "large", 15),
-        ({"initial_node_count": 4, "node_count": 8}, "large", 4),
-        ({"node_count": 2}, "large", 2),
-        ({"num_nodes": 3}, "large", 3),
+        # A cluster in a region has three zones, and Google starts initial_node_count nodes in each one.
+        ({}, None, 1, 3),
+        ({}, "large", 5, 15),
+        ({"initial_node_count": 4, "node_count": 8}, "large", 4, 12),
+        ({"node_count": 3}, "large", 1, 3),
+        ({"num_nodes": 4}, "large", 2, 6),
+        ({"node_count": "3"}, None, 1, 3),
+        ({"node_count": None}, "large", 5, 15),
+        ({"node_count": 4, "location": "us-central1-a"}, None, 4, 4),
+        ({"node_count": 0}, None, 0, 0),
     ],
 )
-def test_gke_quote_and_export_use_the_same_node_count(bundled_engine, config, profile, nodes):
+def test_gke_quote_and_export_use_the_same_node_count(bundled_engine, config, profile, in_each_zone, nodes):
     from cloudwright.exporter.pulumi import render_pulumi_python, render_pulumi_ts
     from cloudwright.exporter.terraform import render
 
@@ -666,9 +671,112 @@ def test_gke_quote_and_export_use_the_same_node_count(bundled_engine, config, pr
     assert restored.cost_estimate.unpriced_components == []
     assert restored.cost_estimate.monthly_total == pytest.approx(200 * nodes)
     assert bundled_engine.estimate(restored, require_known=True).monthly_total == pytest.approx(200 * nodes)
-    assert f"initial_node_count={nodes}\n" in render(restored).replace(" ", "")
-    assert f"initial_node_count={nodes}," in render_pulumi_python(restored)
-    assert f"initialNodeCount: {nodes}," in render_pulumi_ts(restored)
+    assert restored.cost_estimate.breakdown[0].notes == f"{nodes} nodes"
+    exports = [render(restored), render_pulumi_python(restored), render_pulumi_ts(restored)]
+    assert f"initial_node_count={in_each_zone}\n" in exports[0].replace(" ", "")
+    assert f"initial_node_count={in_each_zone}," in exports[1]
+    assert f"initialNodeCount: {in_each_zone}," in exports[2]
+    assert all(("in each of three zones" in text) is (nodes != in_each_zone) for text in exports)
+
+
+@pytest.mark.parametrize(
+    ("provider", "service", "written", "read"),
+    [
+        ("aws", "ec2", {"instance_type": "m5.large", "count": "3"}, {"instance_type": "m5.large", "count": 3}),
+        ("aws", "ec2", {"instance_type": "m5.large", "count": None}, {"instance_type": "m5.large"}),
+        ("gcp", "cloud_sql", {"tier": "db-f1-micro", "storage_gb": "100"}, {"tier": "db-f1-micro", "storage_gb": 100}),
+        ("gcp", "cloud_sql", {"tier": "db-f1-micro", "storage_gb": None}, {"tier": "db-f1-micro"}),
+        # Google does not make a smaller disk.
+        ("gcp", "cloud_sql", {"tier": "db-f1-micro", "storage_gb": 5}, {"tier": "db-f1-micro", "storage_gb": 10}),
+        ("gcp", "cloud_storage", {"storage_gb": "2.5"}, {"storage_gb": 2.5}),
+        ("aws", "waf", {"rules": ["common", "sql"]}, {"rules": 2}),
+        ("aws", "waf", {"rules": "https-redirect"}, {}),
+        ("aws", "s3", {"storage_gb": 100, "rules": ["expire-90d"]}, {"storage_gb": 100}),
+    ],
+)
+def test_a_quoted_or_missing_quantity_gives_the_same_price_and_export(bundled_engine, provider, service, written, read):
+    from cloudwright.exporter.pulumi import render_pulumi_python, render_pulumi_ts
+    from cloudwright.exporter.terraform import render
+
+    def results(config):
+        part = Component(id="part", service=service, provider=provider, label="Part", config=config)
+        spec = ArchSpec(name="Quantities", provider=provider, region="us-central1", components=[part])
+        quote = bundled_engine.estimate(spec, require_known=True)
+        return [quote.monthly_total, render(spec), render_pulumi_python(spec), render_pulumi_ts(spec)]
+
+    assert results(written) == results(read)
+    assert results(written)[0] > 0
+
+
+def test_a_null_count_takes_the_profile_and_keeps_it_in_the_design(bundled_engine):
+    from cloudwright.exporter.terraform import render
+
+    spec = _ec2_spec(instance_type="m5.large")
+    spec.components[0].config["count"] = None
+    priced = bundled_engine.price(spec, workload_profile="medium", require_known=True)
+    assert priced.components[0].config["count"] == 3
+    assert priced.cost_estimate.monthly_total == pytest.approx(210.24)
+    assert "count         = 3" in render(priced)
+    resized = bundled_engine.price(priced, workload_profile="large", require_known=True)
+    assert resized.components[0].config["count"] == 6
+
+
+def test_a_refused_quantity_names_its_key_and_component(bundled_engine):
+    spec = _ec2_spec()
+    spec.components[0].config["storage_gb"] = -5
+    with pytest.raises(ValueError, match="Check storage_gb of web"):
+        bundled_engine.estimate(spec, require_known=True)
+
+
+@pytest.mark.parametrize("config", [{"storage_gb": -5}, {"storage_gb": 10.5}, {"availability_type": "HA"}])
+@pytest.mark.parametrize("require_known", [False, True])
+def test_cloud_sql_refuses_a_value_also_for_a_tier_without_a_price(bundled_engine, config, require_known):
+    from cloudwright.exporter.terraform import render
+
+    part = Component(id="db", service="cloud_sql", provider="gcp", label="DB", config={"tier": "db-none", **config})
+    spec = ArchSpec(name="Unlisted tier", provider="gcp", region="us-central1", components=[part])
+    with pytest.raises(ValueError):
+        render(spec)
+    with pytest.raises(ValueError):
+        bundled_engine.estimate(spec, require_known=require_known)
+
+
+@pytest.mark.parametrize(
+    ("region", "confidence"), [("us-east-1", "high"), ("us-east-2", "medium"), ("eu-central-1", "medium")]
+)
+def test_an_aws_region_without_catalog_prices_is_not_exact(bundled_engine, region, confidence):
+    assert bundled_engine.estimate(_rds_spec(region)).breakdown[0].confidence == confidence
+
+
+@pytest.mark.parametrize(
+    ("provider", "region", "target", "expected"),
+    [
+        ("gcp", "europe-west4", "aws", "eu-west-1"),
+        ("gcp", "us-west4", "aws", "us-west-2"),
+        ("gcp", "australia-southeast1", "azure", "southeastasia"),
+        ("azure", "northeurope", "aws", "eu-west-1"),
+        ("azure", "westus3", "gcp", "us-west1"),
+        ("azure", "japaneast", "gcp", "asia-southeast1"),
+        ("aws", "eu-central-1", "azure", "westeurope"),
+        ("aws", "ap-south-1", "gcp", "asia-southeast1"),
+        ("aws", "sa-east-1", "gcp", "us-central1"),
+    ],
+)
+def test_a_comparison_stays_in_the_area_of_the_design_and_names_the_move(
+    bundled_engine, provider, region, target, expected
+):
+    storage = {"aws": "s3", "gcp": "cloud_storage", "azure": "blob_storage"}[provider]
+    part = Component(id="files", service=storage, provider=provider, label="Files")
+    spec = ArchSpec(name="Area", provider=provider, region=region, components=[part])
+    [alternative] = bundled_engine.compare_providers(spec, [target])
+    assert alternative.spec.region == expected
+    assert alternative.key_differences[0] == f"Region {expected} in place of {region}"
+
+
+def test_a_comparison_between_catalog_regions_does_not_report_a_move(bundled_engine):
+    [alternative] = bundled_engine.compare_providers(_ec2_spec("eu-west-1"), ["azure"])
+    assert alternative.spec.region == "westeurope"
+    assert not any("Region" in difference for difference in alternative.key_differences)
 
 
 @pytest.mark.parametrize(
@@ -740,7 +848,7 @@ def test_vm_quote_and_exports_agree_on_replicas(bundled_engine, provider, hourly
         assert "id: webNic.id" in typescript
 
 
-@pytest.mark.parametrize("count", [None, 1.5, -1, True])
+@pytest.mark.parametrize("count", ["many", 1.5, -1, True])
 def test_invalid_vm_counts_are_rejected_in_both_price_policies_and_exports(bundled_engine, count):
     from cloudwright.cost import has_invalid_pricing_quantities
     from cloudwright.exporter.pulumi import render_pulumi_python, render_pulumi_ts

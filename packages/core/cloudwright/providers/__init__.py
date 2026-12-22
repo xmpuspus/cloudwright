@@ -8,6 +8,7 @@ from cloudwright.providers.aws import AWS_SERVICES
 from cloudwright.providers.azure import AZURE_SERVICES
 from cloudwright.providers.databricks import DATABRICKS_SERVICES
 from cloudwright.providers.gcp import GCP_SERVICES
+from cloudwright.providers.numbers import read_number
 
 if TYPE_CHECKING:
     from cloudwright.registry import ServiceRegistry
@@ -89,7 +90,9 @@ def get_equivalent(service: str, from_provider: str, to_provider: str) -> str | 
 
 def vm_count(config: dict) -> int:
     """Read the number of VM instances, including an explicit zero."""
-    count = config.get("count", 1)
+    count = read_number(config.get("count"))
+    if count is None:
+        return 1
     if not valid_vm_count(count):
         raise SpecValueError("VM count must be a non-negative integer.")
     return int(count)

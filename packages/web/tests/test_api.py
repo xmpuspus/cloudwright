@@ -144,7 +144,7 @@ class TestCostAPI:
         ("service", "config", "reason"),
         [
             ("gke", {"node_count": 1.5}, "GKE node count must be a non-negative integer."),
-            ("cloud_sql", {"storage_gb": 5}, "Cloud SQL storage must be zero or a whole number of at least 10 GB."),
+            ("cloud_sql", {"storage_gb": 10.5}, "Cloud SQL storage must be zero or a whole number of GB."),
             ("cloud_sql", {"availability_type": "GLOBAL"}, "Cloud SQL availability_type must be ZONAL or REGIONAL."),
         ],
     )
@@ -203,14 +203,10 @@ class TestCostAPI:
         ("service", "config", "reason"),
         [
             ("gke", {"node_count": 1.5}, "GKE node count must be a non-negative integer."),
-            ("cloud_sql", {"storage_gb": 5}, "Cloud SQL storage must be zero or a whole number of at least 10 GB."),
+            ("cloud_sql", {"storage_gb": 10.5}, "Cloud SQL storage must be zero or a whole number of GB."),
             ("cloud_sql", {"availability_type": "GLOBAL"}, "Cloud SQL availability_type must be ZONAL or REGIONAL."),
             ("compute_engine", {"count": 1.5}, "VM count must be a non-negative integer."),
-            (
-                "compute_engine",
-                {"count": 10**60},
-                "The Compute Engine VM count leaves no room for unique replica names.",
-            ),
+            ("compute_engine", {"count": 10**60}, "The VM count leaves no room for unique replica names."),
             (
                 "gke",
                 {"notes": "Build & test"},
@@ -232,6 +228,28 @@ class TestCostAPI:
         response = client.post(route, json={"spec": sample_spec, "format": "terraform"})
         assert response.status_code == 422
         assert response.json()["detail"] == reason
+
+    @pytest.mark.parametrize("route", ["/api/export", "/api/download"])
+    def test_export_can_repeat_a_key_with_half_of_a_surrogate_pair(self, client, sample_spec, route):
+        sample_spec["components"][0]["config"] = {"\ud800": ["a;b"]}
+        body = json.dumps({"spec": sample_spec, "format": "terraform"})
+        response = client.post(route, content=body, headers={"Content-Type": "application/json"})
+        assert response.status_code == 422
+        assert "\\ud800[0] contains dangerous characters" in response.json()["detail"]
+
+    @pytest.mark.parametrize("route", ["/api/export", "/api/download"])
+    def test_export_refuses_a_design_that_does_not_fit_the_schema(self, client, sample_spec, route):
+        sample_spec["connections"][0]["estimated_monthly_gb"] = -1
+        response = client.post(route, json={"spec": sample_spec, "format": "terraform"})
+        assert response.status_code == 422
+        assert response.json()["detail"] == "Invalid ArchSpec for export."
+
+    def test_cost_names_the_quantity_that_it_refuses(self, client, sample_spec):
+        sample_spec["components"][1]["config"]["storage_gb"] = -1
+        response = client.post("/api/cost", json={"spec": sample_spec})
+        assert response.status_code == 422
+        part = sample_spec["components"][1]["id"]
+        assert response.json()["detail"].endswith(f"Check storage_gb of {part}.")
 
     @pytest.mark.parametrize("route", ["/api/export", "/api/download"])
     def test_export_keeps_the_text_of_an_unexpected_error(self, client, sample_spec, monkeypatch, route):

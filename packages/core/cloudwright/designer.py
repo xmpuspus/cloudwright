@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 
 from cloudwright.catalog.store import REGION_MAP, is_azure_region, is_gcp_region
+from cloudwright.cost import _authored_workload
 from cloudwright.critique import CritiqueReport
 from cloudwright.design_constraints import (
     HIGH_AVAILABILITY_TARGET,
@@ -617,9 +618,9 @@ _OWN_SERVICES = {
     "aws": re.compile(r"\b(?:eks|ecs|ec2|fargate|dynamodb|cloudfront|redshift|eventbridge)\b"),
     "gcp": re.compile(
         r"\b(?:gke|google kubernetes engine|cloud run|cloud sql|cloud functions|bigquery|firestore|gcs"
-        r"|(?:us|europe|asia|australia|northamerica|southamerica)-[a-z]+[0-9])\b"
+        r"|[a-z]+-(?:north|south|east|west|central)[a-z]*[0-9]+)\b"
     ),
-    "azure": re.compile(r"\b(?:aks|cosmos ?db|(?:east|west)us[0-9]?|(?:north|west)europe)\b"),
+    "azure": re.compile(r"\b(?:aks|cosmos ?db|(?:east|west|central)us[0-9]?|(?:north|west)europe)\b"),
 }
 
 
@@ -681,7 +682,13 @@ def _keep_request(spec: ArchSpec, repaired: ArchSpec) -> ArchSpec | None:
         config |= {key: value for key, value in original.config.items() if key in fixed}
         kept[original.id] = component.model_copy(update={"config": config})
     components = [kept.get(component.id, component) for component in repaired.components]
-    volumes = {(edge.source, edge.target): edge.estimated_monthly_gb for edge in spec.connections}
+    known = _authored_workload(spec).connections  # Without the volumes that a workload profile filled in.
+    before, now = (Counter((edge.source, edge.target) for edge in edges) for edges in (known, repaired.connections))
+    volumes = {
+        (edge.source, edge.target): edge.estimated_monthly_gb
+        for edge in known
+        if before[edge.source, edge.target] == now[edge.source, edge.target] == 1
+    }
     connections = [
         edge.model_copy(update={"estimated_monthly_gb": volumes.get((edge.source, edge.target))})
         if edge.estimated_monthly_gb is None
@@ -689,7 +696,7 @@ def _keep_request(spec: ArchSpec, repaired: ArchSpec) -> ArchSpec | None:
         for edge in repaired.connections
     ]
     # A lost connection or volume would make the design look cheaper than it is.
-    if len(connections) < len(spec.connections) or _known_transfer(connections) < _known_transfer(spec.connections):
+    if any(not _connects(connections, edge) for edge in known) or _known_transfer(connections) < _known_transfer(known):
         return None
     return repaired.model_copy(
         update={
@@ -699,6 +706,14 @@ def _keep_request(spec: ArchSpec, repaired: ArchSpec) -> ArchSpec | None:
             "connections": connections,
         }
     )
+
+
+def _connects(connections: list[Connection], edge: Connection) -> bool:
+    """Tell if the two parts of an edge still connect, directly or through other parts such as a load balancer."""
+    reached = [edge.source]
+    for part in reached:
+        reached += [link.target for link in connections if link.source == part and link.target not in reached]
+    return edge.target in reached
 
 
 def _known_transfer(connections: list[Connection]) -> float:

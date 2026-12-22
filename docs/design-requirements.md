@@ -40,10 +40,10 @@ Cloudwright keeps the design from before in these cases:
 
 - The repair adds a high or critical problem, or raises one to critical.
 - The repair removes a component or replaces its service.
-- The repair has fewer connections, or a lower known transfer volume.
+- The repair cuts the connection between two components, or has a lower known transfer volume.
 - The repair gives a component a size that the catalog cannot price.
 - A requirement result gets worse. `met` is best, then `unknown`, then `violated`.
 
 A check that already fails counts once. A repair can add another part that fails the same check, without a message.
 
-The `design` command, the web design routes and the MCP design tool give these results. A later `modify` checks them again. If your edit asks for a part on another cloud, the first provider does not apply any more. A design that the chat model writes does not have the results, and the web canvas does not show them.
+The `design` command, the web design routes and the MCP design tool give these results. A later `modify` checks them again. If your edit mentions another cloud and brings in a part on it, the first provider does not apply any more. A design that the chat model writes does not have the results, and the web canvas does not show them.

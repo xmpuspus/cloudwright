@@ -101,7 +101,7 @@ def test_offline_template_has_matching_machine_and_human_requirements(tmp_path, 
     assert "Design Requirements" in human and "Budget" in human and "violated" in human
     assert "Availability" in human and "unknown" in human
     assert f"{requirements['budget']['overrun']:.2f}" in human
-    assert "Pricing confidence" in human
+    assert "Pricing confidence" in human and "bundled design with its own instance counts" in human
     assert ArchSpec.from_file(output).metadata["requirements"] == data["requirements"]
 
 

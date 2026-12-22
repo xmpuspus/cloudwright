@@ -227,6 +227,10 @@ def _print_requirements(spec) -> None:
     requirements = spec.metadata.get("requirements")
     if not requirements:
         return
+    if spec.metadata.get("template_name"):
+        console.print(
+            "This is a bundled design with its own instance counts and sizes. Change them with `cloudwright modify`."
+        )
     table = Table(title="Design Requirements")
     table.add_column("Requirement")
     table.add_column("Status")

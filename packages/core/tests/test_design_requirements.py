@@ -556,6 +556,7 @@ def test_a_repair_cannot_replace_a_component(one_finding, change):
     [
         ([], "Before"),
         ([{"source": "web", "target": "db", "estimated_monthly_gb": 1}], "Before"),
+        ([{"source": "web", "target": "lb", "estimated_monthly_gb": 1000}], "Before"),
         ([{"source": "web", "target": "db", "protocol": "TLS"}], "After"),
         ([{"source": "web", "target": "lb", "estimated_monthly_gb": 1000}, {"source": "lb", "target": "db"}], "After"),
     ],
@@ -569,6 +570,24 @@ def test_a_repair_cannot_lose_a_connection_or_its_volume(one_finding, connection
     result = _repair(original, candidate)
     assert result.name == name
     assert sum(connection.estimated_monthly_gb or 0 for connection in result.connections) == 1000
+
+
+def test_a_repair_keeps_the_volume_of_each_parallel_connection(one_finding):
+    original = _small_design()
+    original.connections = [Connection(source="web", target="db", estimated_monthly_gb=gb) for gb in (None, 1000)]
+    result = _repair(original, original.model_copy(deep=True))
+    assert [connection.estimated_monthly_gb for connection in result.connections] == [None, 1000]
+
+
+def test_a_repair_can_reroute_a_connection_with_a_profile_volume(one_finding):
+    original = _small_design()
+    original.connections = [Connection(source="web", target="db")]
+    candidate = original.model_copy(update={"name": "After"}, deep=True)
+    candidate.components.append(Component(id="lb", service="alb", provider="aws", label="LB"))
+    candidate.connections = [Connection(source="web", target="lb"), Connection(source="lb", target="db")]
+    llm = ModelDouble(generated=original.to_json(), repaired=candidate.to_json())
+    result = Architect(llm=llm, two_stage=False).design(GENERATED_DESCRIPTION, workload_profile="medium")
+    assert result.name == "After"
 
 
 def test_a_repair_cannot_list_a_component_twice(one_finding):
@@ -704,7 +723,7 @@ def test_a_provider_requirement_accepts_a_group_of_google_regions(location):
     assert _requirements(assess_design(spec, DesignOptions(provider="gcp")))["region"]["status"] == "met"
 
 
-@pytest.mark.parametrize("service", ["on GKE", "on AKS", "in europe-west1", "in westeurope"])
+@pytest.mark.parametrize("service", ["on GKE", "on AKS", "in me-central1", "in westeurope"])
 def test_a_service_of_another_cloud_leaves_out_the_aws_template(service):
     request = "Build a Kubernetes deployment {} with k8s, containers, Docker, Helm and pods"
     google = ArchSpec(name="Cluster", provider="gcp", region="us-central1")

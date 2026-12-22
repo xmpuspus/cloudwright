@@ -34,8 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A GCP Terraform export applies the GCP region of the design, and its project if the design has one.** Before this
   change, Terraform ignored both. The export uses `gcp_region` from the metadata of the design. Without it, the export
   uses the region of the design if it has the form of a GCP region, such as `europe-west4`. With an AWS or Azure region,
-  `GOOGLE_REGION` applies. To set the project, add `gcp_project` to the metadata, or set `GOOGLE_PROJECT`. If you already
-  applied a GCP export, read the plan before you apply the new one.
+  `GOOGLE_REGION` applies. To set the project, add `gcp_project` to the metadata, or set `GOOGLE_PROJECT`. Compute Engine,
+  GKE, Cloud Run, Cloud Functions and Memorystore do not use this region. They use the location of the component, or
+  `us-central1`. If you already applied a GCP export, read the plan before you apply the new one.
 
 ### Fixed
 
@@ -48,11 +49,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does a C4 level 3 connection to an expanded component.
 - **Spec text stays text in compliance reports.** This includes the control report. Markdown and HTML in a name or
   finding show as written.
-- **The compliance report export works in the web app, the web API and the MCP server.** Earlier versions stopped with
-  an error. The report covers each framework in `constraints.compliance` that Cloudwright knows. Without one, it is a
+- **The compliance report export works in the CLI, the web app, the web API and the MCP server.** Earlier versions
+  stopped with an error. The report covers HIPAA, PCI-DSS, SOC 2, FedRAMP and GDPR from `constraints.compliance`,
+  also under names such as `pci`. Its first line names each other framework. Without a covered framework, it is a
   Well-Architected review.
+- **A compliance review accepts a replica count that is text or empty.** The report also counts `encryption_at_rest`
+  as encryption.
+- **A download works for a design name in any script.** The file name keeps ASCII letters and digits.
+- **`/api/download` no longer holds up other requests while it exports.**
+- A D2 program that does not start gives the same error as a failed run.
 - **An AWS database with `_` in its id gets a valid identifier.** The export writes `-` in its place. If two databases
-  would get the same identifier, one gets a number. An id that AWS accepts keeps its name.
+  would get the same identifier, also when only the case differs, one gets a number. A name has at most 63 characters.
+  An id that AWS accepts keeps its name. Of ids that differ only in case, the last one keeps it.
 - **CloudFormation keeps each component.** Ids such as `orders_db` and `orders-db` shared one resource key, so the
   template held only the last one. It keeps its key, and the others get a number.
 - **The help for the PDF report shows the right package, `cloudwright-ai[pdf]`.** `cloudwright` on PyPI is a different

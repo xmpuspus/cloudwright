@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tokenize
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -51,7 +52,7 @@ from cloudwright.exporter.pulumi import (
 )
 from cloudwright.exporter.terraform import aws, azure, databricks, gcp, render
 from cloudwright.exporter.terraform.common import provider_block
-from cloudwright.exporter.text import d2_id, d2_quoted
+from cloudwright.exporter.text import d2_id, d2_quoted, markdown_text
 from cloudwright.registry import ServiceRegistry
 from cloudwright.spec import (
     ArchSpec,
@@ -543,6 +544,7 @@ MERMAID_TEXT = (
     "lifestyle: #1 fa:fa-car ~~s~~ __init__",
     "   ",
     "a direction TB b",
+    "a direction\ufeffTB b",
 )
 MERMAID_WORDS = """
     end subgraph graph flowchart class classDef click style linkStyle default interpolate direction href call
@@ -630,6 +632,7 @@ def test_mmdc_draws_each_label_as_written(tmp_path):
         "lifestyle: #1 fa:fa-car **b** __i__ ~~s~~",
         "- item",
         "a direction TB b",
+        "a direction\ufeffTB b",
     ]
     # One service for each node shape.
     services = ["ec2", "rds", "lambda", "s3", "sqs", "cloudfront"]
@@ -704,13 +707,17 @@ def test_c4_mermaid_aliases_are_used_once(level):
     components[0].tier = 0
     components.append(Component(id="api", service="ecs", provider="aws", label="api", config={"containers": ["job"]}))
     spec = ArchSpec(
-        name="a_b", components=components, connections=[Connection(source="user", target=i) for i in ids[1:]]
+        name="a_b",
+        components=components,
+        connections=[Connection(source="user", target=i) for i in [*ids[1:], "api"]],
     )
     source = _c4_mermaid(spec, level)
     declared = _C4_DECLARATION.findall(source)
 
     assert len(set(declared)) == len(declared)
-    assert {end for pair in re.findall(r"Rel\((\w+), (\w+),", source) for end in pair} <= set(declared)
+    # Mermaid cannot draw a connection that ends on a boundary.
+    elements = set(declared) - set(re.findall(r"Container_Boundary\((\w+),", source))
+    assert {end for pair in re.findall(r"Rel\((\w+), (\w+),", source) for end in pair} <= elements
 
 
 def test_c4_mermaid_keeps_plain_names():
@@ -858,3 +865,44 @@ def test_compliance_report_keeps_plain_names():
 
     assert "# Compliance Report: my_web_server (v2): R&amp;D\n" in report
     assert "- `__db__`: service=my_web_server (v2): r&amp;d" in report
+
+
+def test_an_invisible_mark_does_not_make_a_direction_command():
+    spec = _diagram_spec(lambda: "a direction\ufeffTB b")
+
+    for source in (mermaid.render(spec), _c4_mermaid(spec, 2)):
+        assert "direction\ufeff" not in source
+
+
+@pytest.mark.parametrize("start", ["1.", "1)", "123.", "123456789)"])
+def test_a_report_text_that_starts_with_a_number_starts_no_list(start):
+    assert markdown_text(f"{start} item") == f"{start[:-1]}&#{ord(start[-1])}; item"
+
+
+def test_mermaid_ids_stay_fast_when_many_are_equal():
+    start = time.monotonic()
+    ids = mermaid._unique_ids(["a"] * 4000 + ["a_2"])
+
+    assert time.monotonic() - start < 3
+    assert ids[:3] == ["a", "a_2", "a_3"] and ids[-1] == "a_2_2" and len(set(ids)) == len(ids)
+
+
+def test_render_pdf_hands_the_report_to_the_pdf_tools(monkeypatch, tmp_path):
+    calls = {}
+
+    def markdown(text, extras):
+        calls["extras"] = extras
+        return f"<p>{len(text)}</p>"
+
+    def html_document(string):
+        calls["html"] = string
+        return SimpleNamespace(write_pdf=lambda path: calls.update(path=path))
+
+    monkeypatch.setitem(sys.modules, "markdown2", SimpleNamespace(markdown=markdown))
+    monkeypatch.setitem(sys.modules, "weasyprint", SimpleNamespace(HTML=html_document))
+    spec, result = _report(lambda: "x")
+    compliance_report.render_pdf(spec, result, str(tmp_path / "report.pdf"))
+
+    assert "code-friendly" in calls["extras"]
+    assert f"<body><p>{len(compliance_report.render(spec, result))}</p></body>" in calls["html"]
+    assert calls["path"] == str(tmp_path / "report.pdf")

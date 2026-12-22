@@ -7,6 +7,7 @@ from collections import defaultdict
 from typing import TYPE_CHECKING
 
 from cloudwright.exporter.text import markdown_text
+from cloudwright.validator import _is_encrypted
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, ValidationResult
@@ -73,7 +74,7 @@ def render(spec: "ArchSpec", validation: "ValidationResult") -> str:
     lines.append("| ID | Service | Provider | Tier | Encrypted |")
     lines.append("|---|---|---|---|---|")
     for c in spec.components:
-        encrypted = "Yes" if c.config.get("encryption") else "No"
+        encrypted = "Yes" if _is_encrypted(c.config) else "No"
         lines.append(
             f"| {markdown_text(c.id)} | {markdown_text(c.service)} | {markdown_text(c.provider)} | {c.tier} | {encrypted} |"
         )
@@ -147,7 +148,7 @@ def _find_relevant_components(spec: "ArchSpec", check) -> list[tuple[str, str]]:
                 "cloud_storage",
                 "blob_storage",
             ):
-                reason = "encrypts data" if cfg.get("encryption") else "needs encryption"
+                reason = "encrypts data" if _is_encrypted(cfg) else "needs encryption"
                 relevant.append((c.id, reason))
         elif "logging" in check_lower or "audit" in check_lower or "monitoring" in check_lower:
             if svc in ("cloudwatch", "cloudtrail", "cloud_logging", "azure_monitor", "cloud_monitoring"):

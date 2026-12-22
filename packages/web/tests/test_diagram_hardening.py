@@ -11,6 +11,7 @@ Audit findings fixed here:
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import subprocess
 from pathlib import Path
@@ -146,3 +147,25 @@ class TestDiagramReportsAD2Failure:
             resp = self._post(client)
         assert resp.status_code == 200
         assert resp.text == "<svg>drawn</svg>"
+
+
+class TestDownload:
+    @pytest.mark.parametrize(("name", "filename"), [("東京", "architecture"), ("Shop 東京", "shop---")])
+    def test_a_name_in_any_script_downloads(self, client, name, filename):
+        resp = client.post("/api/download", json={"spec": {**_spec(), "name": name}, "format": "terraform"})
+
+        assert resp.status_code == 200
+        assert resp.headers["content-disposition"] == f"attachment; filename={filename}.tf"
+
+    def test_the_export_runs_off_the_event_loop(self, client):
+        def export(spec, fmt, **kwargs):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                return "in a thread"
+            return "on the event loop"
+
+        with patch("cloudwright_web.routers.export.export_spec", export):
+            resp = client.post("/api/download", json={"spec": _spec(), "format": "svg"})
+
+        assert resp.text == "in a thread"

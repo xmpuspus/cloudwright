@@ -208,3 +208,29 @@ def test_render_svg_raises_when_a_run_times_out(monkeypatch, first, second):
 
     with pytest.raises(D2Error, match="timed out after 30"):
         DiagramRenderer().render_svg(_sample_spec())
+
+
+def test_a_d2_program_that_does_not_start_is_a_d2_error(monkeypatch):
+    def refuse(command, **kwargs):
+        raise PermissionError("d2 cannot run")
+
+    monkeypatch.setattr("shutil.which", lambda tool: f"/fake/{tool}")
+    monkeypatch.setattr("subprocess.run", refuse)
+
+    with pytest.raises(D2Error, match="d2 cannot run"):
+        DiagramRenderer().render_png(_sample_spec())
+
+
+def test_render_png_draws_without_icons(monkeypatch):
+    sources = []
+    monkeypatch.setattr("shutil.which", lambda tool: f"/fake/{tool}")
+    monkeypatch.setattr(
+        "cloudwright.exporter.renderer._run_d2", lambda source, *args, **kwargs: sources.append(source) or b"png"
+    )
+
+    assert DiagramRenderer().render_png(_sample_spec()) == b"png"
+    assert "icon:" not in sources[0]
+
+    monkeypatch.setattr("shutil.which", lambda tool: None)
+    with pytest.raises(D2Error, match="D2 binary not installed"):
+        DiagramRenderer().render_png(_sample_spec())

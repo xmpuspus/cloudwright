@@ -569,7 +569,12 @@ def test_cloudformation_keeps_the_capitals_of_a_database_identifier():
 
 @pytest.mark.parametrize(
     ("frameworks", "reported"),
-    [(["hipaa", "soc2"], ["HIPAA", "SOC 2"]), ([], ["Well-Architected"]), (["iso27001"], ["Well-Architected"])],
+    [
+        (["hipaa", "soc2"], ["HIPAA", "SOC 2"]),
+        ([], ["Well-Architected"]),
+        (["iso27001"], ["Well-Architected"]),
+        (["pci", "PCI-DSS", "FedRAMP Moderate"], ["PCI-DSS", "FedRAMP Moderate"]),
+    ],
 )
 def test_compliance_export_reports_each_framework(tmp_path, frameworks, reported):
     from cloudwright.exporter import export_spec
@@ -728,3 +733,60 @@ class TestD2Export:
         # Spec without boundaries should fall back to tier containers
         d2 = render(_sample_spec())
         assert "tier_2" in d2 or "Compute" in d2
+
+
+@pytest.mark.parametrize(
+    ("ids", "names"),
+    [
+        (["Orders", "orders"], ["Orders-2", "orders"]),
+        (["main-db", "Main-DB"], ["main-db-2", "Main-DB"]),
+        (["a" * 70, "a" * 70 + "b"], ["a" * 63, "a" * 61 + "-2"]),
+    ],
+)
+def test_cloudformation_databases_never_share_an_aws_identifier(ids, names):
+    from cloudwright.exporter import export_spec
+
+    template = export_spec(_databases(*ids), "cloudformation")
+    assert re.findall(r"DBInstanceIdentifier: (.+)", template) == names
+
+
+@pytest.mark.parametrize(
+    ("frameworks", "line", "reported"),
+    [
+        (["iso27001", "hipaa", "abc"], "ISO27001, abc", ["HIPAA"]),
+        (["nist", "<b>"], "NIST-800-53, &lt;b&gt;", ["Well-Architected"]),
+    ],
+)
+def test_compliance_export_names_the_frameworks_that_it_does_not_cover(frameworks, line, reported):
+    from cloudwright.exporter import export_spec
+
+    spec = _sample_spec()
+    spec.constraints = Constraints(compliance=frameworks)
+    report = export_spec(spec, "compliance")
+
+    assert report.startswith(f"Not covered by this report: {line}.\n\n# Compliance Report")
+    assert re.findall(r"\*\*Framework:\*\* (.+)", report) == reported
+
+
+@pytest.mark.parametrize(("replicas", "passes"), [("2", True), (2, True), (None, False), ("many", False), ("", False)])
+def test_a_replica_count_that_is_text_or_empty_does_not_stop_the_review(replicas, passes):
+    from cloudwright.validator import Validator
+
+    spec = _sample_spec()
+    spec.components[3].config = {"replicas": replicas}
+    checks = Validator().validate(spec, well_architected=True)[0].checks
+
+    assert next(c for c in checks if c.name == "no_single_point_of_failure").passed is passes
+
+
+def test_the_report_table_reads_encryption_at_rest():
+    from cloudwright.exporter import export_spec
+
+    spec = _databases("db")
+    spec.components[0].config = {"encryption_at_rest": True}
+    spec.constraints = Constraints(compliance=["hipaa"])
+    report = export_spec(spec, "compliance")
+
+    assert "| db | rds | aws | 2 | Yes |" in report
+    assert "- `db`: encrypts data" in report
+    assert "needs encryption" not in report

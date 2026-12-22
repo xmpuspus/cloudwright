@@ -53,6 +53,8 @@ def _run_d2(source: str, kind: str, theme: str, layout: str, timeout: int) -> by
         except subprocess.TimeoutExpired as exc:
             detail = f"timed out after {timeout} seconds"
             raise D2Error(f"D2 render failed: {detail}", detail) from exc
+        except OSError as exc:
+            raise D2Error(f"D2 render failed: {exc}", str(exc)) from exc
         if result.returncode != 0:
             detail = result.stderr.strip()
             raise D2Error(f"D2 render failed: {detail}", detail)

@@ -19,7 +19,9 @@ _UNSAFE = re.compile(
 _DIRECTION_MARKS = re.compile("[\u061c\u200e\u200f]")
 # What starts Markdown: an inline mark anywhere, or a list or a rule at the start of a line.
 # An underscore inside a word starts nothing, see ``compliance_report.render_pdf``.
-_MARKDOWN = re.compile(r"[\\`*\[\]|~#]|(?<![^\W_])_|_(?![^\W_])|^[-+=]|(?<=^\d)\.|(?<=^\d\d)\.")
+_MARKDOWN = re.compile(r"[\\`*\[\]|~#]|(?<![^\W_])_|_(?![^\W_])|^[-+=]")
+# A number of up to nine digits and then "." or ")" starts a list.
+_LIST_NUMBER = re.compile(r"^(\d{1,9})([.)])")
 _HCL_ESCAPES = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 # The one-word names in d2ast/keywords.go of D2 0.7.1 and of its main branch on 2026-12-22.
@@ -76,21 +78,25 @@ def _db_name(value: str) -> str:
 def db_identifier(component: Component, components: list[Component], *, lower: bool) -> str:
     """The AWS database identifier of ``component``. ``lower`` is for a tool that refuses capitals.
 
-    An id that is valid as written keeps it. Another id that would get the same name gets a number.
+    An id that is valid as written keeps it. Of ids that differ only in case, the last one keeps it, because
+    a stack of 1.10.1 holds that one. Another id that would get the same name gets a number.
     """
     databases = [c for c in components if c.service == "rds" and c.provider.lower() == "aws"]
 
     def wanted(identifier: str) -> str:
-        return _db_name(identifier.lower() if lower else identifier)
+        # AWS allows 63 characters.
+        return _db_name(identifier.lower() if lower else identifier)[:63].rstrip("-")
 
     # AWS ignores the case of an identifier.
-    taken = {c.id.lower() for c in databases if wanted(c.id) == c.id}
+    kept = {c.id.lower(): c for c in databases if wanted(c.id) == c.id}
+    taken = set(kept)
     for other in databases:
         name = base = wanted(other.id)
-        if name != other.id:
+        if kept.get(other.id.lower()) is not other:
             number = 2
             while name.lower() in taken:
-                name, number = f"{base}-{number}", number + 1
+                suffix = f"-{number}"
+                name, number = base[: 63 - len(suffix)].rstrip("-") + suffix, number + 1
             taken.add(name.lower())
         if other is component:
             return name
@@ -100,7 +106,8 @@ def db_identifier(component: Component, components: list[Component], *, lower: b
 def markdown_text(value: str) -> str:
     """User text that Markdown and HTML show as written, on one line."""
     line = html.escape(comment_text(value).strip(), quote=False)
-    return _MARKDOWN.sub(lambda match: f"&#{ord(match[0])};", line)
+    line = _MARKDOWN.sub(lambda match: f"&#{ord(match[0])};", line)
+    return _LIST_NUMBER.sub(lambda match: f"{match[1]}&#{ord(match[2])};", line)
 
 
 def comment_text(value: str | None) -> str:

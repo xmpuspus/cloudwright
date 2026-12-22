@@ -44,7 +44,8 @@ _KEYWORDS = frozenset(
 )
 
 # Mermaid reads "direction TB" in a label as a command, so the space becomes an entity code.
-_DIRECTION = r"(?<=direction)\s(?=\s*(?:TB|TD|BT|RL|LR))"
+# The JavaScript of Mermaid also counts U+FEFF as a space.
+_DIRECTION = r"(?<=direction)[\s\ufeff](?=[\s\ufeff]*(?:TB|TD|BT|RL|LR))"
 # What ends a quoted label or starts markup, an entity, Markdown, math or a comment.
 # An underscore inside a word starts nothing.
 _MARKUP = re.compile(r'["#&<>`\\$%*~]|(?<![^\W_])_|_(?![^\W_])|' + _DIRECTION)
@@ -56,13 +57,18 @@ def _safe_id(raw: str) -> str:
 
 def _unique_ids(raw_ids: list[str]) -> list[str]:
     ids: list[str] = []
+    used: set[str] = set()
+    last: dict[str, int] = {}
     for raw in raw_ids:
         base = _safe_id(raw)
         if base.lower() in _KEYWORDS:
             base += "_"
-        candidate, number = base, 2
-        while candidate in ids:
-            candidate, number = f"{base}_{number}", number + 1
+        candidate, number = base, last.get(base, 1)
+        while candidate in used:
+            number += 1
+            candidate = f"{base}_{number}"
+        last[base] = number
+        used.add(candidate)
         ids.append(candidate)
     return ids
 

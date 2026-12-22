@@ -211,6 +211,17 @@ class TestCostAPI:
                 {"count": 10**60},
                 "The Compute Engine VM count leaves no room for unique replica names.",
             ),
+            (
+                "gke",
+                {"notes": "Build & test"},
+                "Config field 'component[part].config.notes' contains dangerous characters: 'Build & test'. "
+                "Values must not contain shell metacharacters (;|&`$()${}).",
+            ),
+            (
+                "gke",
+                {"notes": ["a;b"]},
+                "Config field component[part].config.notes[0] contains dangerous characters: 'a;b'.",
+            ),
         ],
     )
     def test_export_says_which_value_it_refuses(self, client, sample_spec, route, service, config, reason):

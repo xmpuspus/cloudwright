@@ -5,7 +5,10 @@ the WAF multi-line fix, the compliance-overrides-workload-profile invariant, and
 the `cloudwright plan` subprocess secret scoping.
 """
 
+from datetime import date
+
 import pytest
+from cloudwright.errors import SpecValueError
 from cloudwright.exporter import export_spec, validate_export_config
 from cloudwright.exporter.terraform.common import _hcl_num
 from cloudwright.parsing import _profile_requires_encryption, _profile_requires_ha
@@ -41,6 +44,10 @@ class TestExportValidator:
     def test_rejects_bare_braces(self):
         with pytest.raises(ValueError):
             validate_export_config({"x": "a{b}"})
+
+    def test_says_which_list_item_it_refuses(self):
+        with pytest.raises(SpecValueError, match=r"dates\[0\] has unsupported type: date"):
+            validate_export_config({"dates": [date(2026, 1, 1)]})
 
     def test_allows_clean_scalar(self):
         validate_export_config({"engine": "postgres", "instance_class": "db.t3.medium"})

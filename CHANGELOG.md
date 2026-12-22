@@ -37,8 +37,12 @@ A replaced database or bucket can lose its data.
 - **An Azure export can move its resource group.** Before, it always used East US. An Azure design now exports
   its own region, such as `northeurope`, `eastus2` or `westeurope`. A region name without the Azure form, such as
   `us-east-1` or `North Europe`, still gives East US.
-- A Google Cloud design with an AWS or Azure region name, such as `us-east-1`, now exports `us-central1`.
-  A design with a Google Cloud region keeps it.
+- **A Google Cloud export can move resources to the region of the design.** Before, Compute Engine, GKE, Cloud Run,
+  Cloud Functions and Memorystore always used `us-central1` if the component did not set a place. They now follow a
+  Google Cloud region in the design, such as `europe-west4`. Cloud Storage and BigQuery also follow it outside the
+  United States, and use `US` inside. To keep a resource in its place, set `zone`, `location` or `region` in its config.
+- With an AWS or Azure region name in the design, such as `us-east-1`, these resources stay in `us-central1`. The
+  Terraform provider then uses `GOOGLE_REGION`, and a Pulumi export uses `us-central1`.
 - A Pulumi export now sets the region of each Cloud SQL instance. Before, the stack configuration set it.
   If the two differ, Pulumi replaces the instance.
 - A Terraform export now puts a Cloud Storage bucket in its `location`. Before, it always used `US`.
@@ -54,8 +58,9 @@ A replaced database or bucket can lose its data.
 - **A preview stops if the design has more than 200 VM instances.**
 - **A Cloud SQL disk has 20 GB by default.** Terraform and Pulumi ignore later size changes.
 - **Pricing and exports say which value they refuse.** A VM count and a GKE node count must be whole numbers.
-  A Cloud SQL disk cannot be 1 to 9 GB. `availability_type` must be `ZONAL` or `REGIONAL`. The CLI and the
-  MCP tools show the reason. The web API returns 422 with it. The MCP cost tools now refuse a negative or
+  A Cloud SQL disk cannot be 1 to 9 GB. `availability_type` must be `ZONAL` or `REGIONAL`. An export also refuses
+  config text with a character such as `&` or `;`. The CLI and the MCP tools show the reason. The web API returns
+  422 with it. The MCP cost tools now refuse a negative or
   non-numeric quantity, as the CLI and the web API do.
 - A list or a mapping as a size or database class no longer stops an estimate. The estimate lists that
   component as unpriced.

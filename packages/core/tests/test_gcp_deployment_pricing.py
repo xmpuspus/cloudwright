@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from cloudwright.catalog import Catalog
 from cloudwright.cost import CostEngine
+from cloudwright.deployment_regions import gcp_resource_location
 from cloudwright.exporter.pulumi import render_pulumi_python, render_pulumi_ts
 from cloudwright.exporter.terraform import render
 from cloudwright.spec import ArchSpec, Component, Constraints
@@ -91,16 +92,16 @@ def test_gdpr_recognizes_the_bigquery_eu_location():
 @pytest.mark.parametrize(
     ("service", "config", "field", "location"),
     [
-        ("compute_engine", {}, "zone", "us-central1-a"),
-        ("compute_engine", {"zone": "europe-west1-b"}, "zone", "europe-west1-b"),
-        ("gke", {}, "location", "us-central1"),
-        ("gke", {"location": "europe-west1"}, "location", "europe-west1"),
-        ("gke", {"location": "europe-west1-b"}, "location", "europe-west1-b"),
-        ("cloud_run", {}, "location", "us-central1"),
-        ("cloud_run", {"location": "europe-west1"}, "location", "europe-west1"),
-        ("cloud_storage", {}, "location", "US"),
+        ("compute_engine", {}, "zone", "europe-west1-b"),
+        ("compute_engine", {"zone": "europe-west4-a"}, "zone", "europe-west4-a"),
+        ("gke", {}, "location", "europe-west1"),
+        ("gke", {"location": "europe-west4"}, "location", "europe-west4"),
+        ("gke", {"location": "europe-west1-c"}, "location", "europe-west1-c"),
+        ("cloud_run", {}, "location", "europe-west1"),
+        ("cloud_run", {"location": "europe-west4"}, "location", "europe-west4"),
+        ("cloud_storage", {}, "location", "europe-west1"),
         ("cloud_storage", {"location": "EU"}, "location", "EU"),
-        ("bigquery", {}, "location", "US"),
+        ("bigquery", {}, "location", "europe-west1"),
         ("bigquery", {"location": "EU"}, "location", "EU"),
         ("cloud_sql", {}, "region", "europe-west2"),
     ],
@@ -126,9 +127,42 @@ def test_gcp_terraform_only_service_does_not_get_a_pulumi_location(service):
         region="europe-west1",
         components=[Component(id="workload", label="Workload", provider="gcp", service=service)],
     )
-    assert '= "us-central1"' in render(spec)
+    hcl = render(spec)
+    assert hcl.count('= "europe-west1"') == 2, "the provider and the resource"
+    assert "us-central1" not in hcl
     assert "# Unsupported GCP service" in render_pulumi_python(spec).splitlines()
     assert "// Unsupported GCP service" in render_pulumi_ts(spec).splitlines()
+
+
+@pytest.mark.parametrize(
+    ("region", "zone", "location", "storage"),
+    [
+        ("us-central1", "us-central1-a", "us-central1", "US"),
+        ("us-east1", "us-east1-b", "us-east1", "US"),
+        ("asia-southeast1", "asia-southeast1-b", "asia-southeast1", "asia-southeast1"),
+        # An AWS name is the default of a design, so it does not choose a place on Google Cloud.
+        ("us-east-1", "us-central1-a", "us-central1", "US"),
+    ],
+)
+def test_a_gcp_resource_follows_the_region_of_the_design(region, zone, location, storage):
+    places = {
+        "compute_engine": zone,
+        "gke": location,
+        "cloud_run": location,
+        "cloud_functions": location,
+        "memorystore": location,
+        "cloud_storage": storage,
+        "bigquery": storage,
+    }
+    for service, place in places.items():
+        spec = ArchSpec(
+            name="GCP places",
+            provider="gcp",
+            region=region,
+            components=[Component(id="workload", label="Workload", provider="gcp", service=service)],
+        )
+        assert gcp_resource_location(spec.components[0], spec) == place, service
+        assert f'"{place}"' in render(spec), service
 
 
 @pytest.fixture
@@ -337,7 +371,8 @@ def _cloud_sql_spec_with_an_aws_region():
 
 def test_terraform_does_not_give_google_an_aws_region():
     terraform = render(_cloud_sql_spec_with_an_aws_region()).replace(" ", "")
-    assert 'region="us-central1"' in terraform
+    # Without a region here, GOOGLE_REGION applies.
+    assert 'provider"google"{\n}' in terraform
     assert "us-east-1" not in terraform
 
 

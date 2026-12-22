@@ -7,6 +7,8 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from cloudwright.errors import SpecValueError
+
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec
 
@@ -73,7 +75,7 @@ def validate_export_config(config: dict, path: str = "") -> None:
             validate_export_config(value, field_path)
         elif isinstance(value, str):
             if _DANGEROUS_PATTERNS.search(value):
-                raise ValueError(
+                raise SpecValueError(
                     f"Config field {field_path!r} contains dangerous characters: {value!r}. "
                     "Values must not contain shell metacharacters (;|&`$()${})."
                 )
@@ -86,11 +88,11 @@ def validate_export_config(config: dict, path: str = "") -> None:
                 if isinstance(item, dict):
                     validate_export_config(item, f"{field_path}[{i}]")
                 elif isinstance(item, str) and _DANGEROUS_PATTERNS.search(item):
-                    raise ValueError(f"Config field {field_path}[{i}] contains dangerous characters: {item!r}.")
+                    raise SpecValueError(f"Config field {field_path}[{i}] contains dangerous characters: {item!r}.")
                 elif isinstance(item, list):
                     validate_export_config({"_": item}, f"{field_path}[{i}]")
                 elif not isinstance(item, (bool, int, float, str, type(None))):
-                    raise ValueError(f"Config field {field_path}[{i}] has unsupported type: {type(item).__name__}.")
+                    raise SpecValueError(f"Config field {field_path}[{i}] has unsupported type: {type(item).__name__}.")
 
 
 def export_spec(

@@ -6,7 +6,7 @@ import re
 from typing import TYPE_CHECKING
 
 from cloudwright.catalog.store import REGION_MAP
-from cloudwright.deployment_regions import azure_resource_group_region, gcp_provider_region
+from cloudwright.deployment_regions import azure_resource_group_region
 from cloudwright.exporter.replicas import ReplicaNames
 from cloudwright.exporter.terraform import aws, azure, databricks, gcp
 from cloudwright.exporter.terraform.common import _REQUIRED_PROVIDERS, _hcl_quote, provider_block

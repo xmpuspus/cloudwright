@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
 
 _GCP_ZONE = re.compile(r"([a-z]+-[a-z]+\d+)-[a-z]")
+# The setting of each service, and its location in a design without a GCP region or in us-central1.
 _GCP_RESOURCE_LOCATIONS = {
     "compute_engine": ("zone", "us-central1-a"),
     "gke": ("location", "us-central1"),
@@ -30,11 +31,16 @@ def gcp_provider_region(spec: ArchSpec) -> object:
 
 def gcp_resource_location(component: Component, spec: ArchSpec) -> object:
     """Return the exported location, before assigning a zone to its region."""
-    setting = _GCP_RESOURCE_LOCATIONS.get(component.service)
-    if setting:
-        name, fallback = setting
-        return component.config.get(name, fallback)
-    return gcp_provider_region(spec)
+    region = gcp_provider_region(spec)
+    if component.service not in _GCP_RESOURCE_LOCATIONS:
+        return region
+    name, fallback = _GCP_RESOURCE_LOCATIONS[component.service]
+    if name in component.config:
+        return component.config[name]
+    if not is_gcp_region(region) or region == "us-central1" or (fallback == "US" and region.startswith("us-")):
+        return fallback
+    # Each GCP region has a zone "b". Some, such as europe-west1, do not have a zone "a".
+    return f"{region}-b" if component.service == "compute_engine" else region
 
 
 def gcp_deployment_region(component: Component, spec: ArchSpec) -> str | None:

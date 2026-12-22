@@ -100,9 +100,11 @@ def render(spec: "ArchSpec", validation: "ValidationResult") -> str:
     return "\n".join(lines)
 
 
-def render_pdf(spec: "ArchSpec", validation: "ValidationResult", output_path: str) -> None:
+def render_pdf(
+    spec: "ArchSpec", validation: "ValidationResult", output_path: str, uncovered: "list[str] | None" = None
+) -> None:
     """Generate a PDF compliance report. Requires weasyprint: pip install 'cloudwright-ai[pdf]'."""
-    md_content = render(spec, validation)
+    md_content = render_all(spec, [validation], uncovered or [])
 
     try:
         import markdown2

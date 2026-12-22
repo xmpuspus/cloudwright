@@ -28,7 +28,8 @@ def policy(
         cost_estimate = spec.cost_estimate
         if not cost_estimate:
             cost_engine = CostEngine()
-            cost_estimate = cost_engine.estimate(spec)
+            # A placeholder price for an unknown service would let a budget rule pass.
+            cost_estimate = cost_engine.estimate(spec, require_known=True)
 
         result = engine.evaluate_from_file(spec, rules, cost_estimate=cost_estimate)
 

@@ -416,6 +416,13 @@ class TestValidateAPI:
             assert [row["framework"] for row in data["results"]] == ["SOC 2"]
             assert data["not_covered"] == ["ISO27001"]
 
+    def test_validate_does_not_mix_two_lists_in_the_cache(self, client, sample_spec):
+        sample_spec["name"] = "Two lists"
+        first = client.post("/api/validate", json={"spec": sample_spec, "compliance": ["PCI", "SOC-2"]}).json()
+        second = client.post("/api/validate", json={"spec": sample_spec, "compliance": ["PCI,SOC-2"]}).json()
+        assert len(first["results"]) == 2
+        assert second["results"] == [] and second["not_covered"] == ["PCI,SOC-2"]
+
     def test_validate_no_frameworks(self, client, sample_spec):
         resp = client.post("/api/validate", json={"spec": sample_spec})
         assert resp.status_code == 200

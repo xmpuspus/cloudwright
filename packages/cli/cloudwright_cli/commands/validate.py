@@ -28,17 +28,14 @@ def validate(
     pdf_report: Annotated[Path | None, typer.Option("--pdf", help="Write a PDF compliance report to this path")] = None,
 ) -> None:
     """Validate an architecture spec against compliance frameworks or well-architected principles."""
-    if not compliance and not well_architected:
+    frameworks = [name.strip() for name in (compliance or "").split(",") if name.strip()]
+    if well_architected:
+        frameworks.append("well-architected")
+    if not frameworks:
         err_console.print("[yellow]Specify --compliance and/or --well-architected.[/yellow]")
         raise typer.Exit(1)
 
     spec = ArchSpec.from_file(spec_file)
-    frameworks: list[str] = []
-
-    if compliance:
-        frameworks.extend(f.strip() for f in compliance.split(",") if f.strip())
-    if well_architected:
-        frameworks.append("well-architected")
 
     wa = "well-architected" in frameworks
     compliance_only = [f for f in frameworks if f != "well-architected"]
@@ -61,7 +58,7 @@ def validate(
                 out_path = pdf_report.parent / f"{pdf_report.stem}_{r.framework}{pdf_report.suffix}"
             else:
                 out_path = pdf_report
-            render_pdf(spec, r, str(out_path))
+            render_pdf(spec, r, str(out_path), not_covered)
             console.print(f"[green]PDF compliance report written to {out_path}[/green]")
 
     if is_json_mode(ctx):

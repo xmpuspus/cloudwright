@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import sys
+from types import SimpleNamespace
 
 import pytest
 from cloudwright.spec import ArchSpec, Component
@@ -55,6 +57,31 @@ def test_a_report_says_which_framework_it_leaves_out_and_which_checks_failed(tmp
     text = report.read_text()
     assert text.startswith("Not covered by this report: ISO27001.")
     assert "- **Result:** PARTIAL, " in text
+
+
+def test_a_pdf_report_says_which_framework_it_leaves_out(tmp_path, monkeypatch):
+    pages = []
+    html = SimpleNamespace(HTML=lambda string: SimpleNamespace(write_pdf=lambda path: pages.append(string)))
+    monkeypatch.setitem(sys.modules, "weasyprint", html)
+    monkeypatch.setitem(sys.modules, "markdown2", SimpleNamespace(markdown=lambda text, extras: text))
+    _validate(tmp_path, "--compliance", "soc2,iso27001", "--pdf", str(tmp_path / "report.pdf"))
+    assert len(pages) == 1 and "Not covered by this report: ISO27001." in pages[0]
+
+
+@pytest.mark.parametrize("names", [",", " "])
+def test_a_list_without_a_framework_does_not_pass(tmp_path, names):
+    result = _validate(tmp_path, "--compliance", names, switches=["--json"])
+    assert result.exit_code == 1
+
+
+def test_a_budget_policy_does_not_pass_with_a_placeholder_price(tmp_path):
+    spec = ArchSpec(name="Batch", components=[Component(id="job", service="custom_batch", provider="aws", label="Job")])
+    design, rules = tmp_path / "spec.yaml", tmp_path / "rules.yaml"
+    design.write_text(spec.to_yaml())
+    rules.write_text("rules:\n  - {name: cap, check: budget_monthly, value: 100, severity: deny}\n")
+    result = CliRunner().invoke(app, ["--json", "policy", str(design), "--rules", str(rules)])
+    assert result.exit_code == 1, result.output
+    assert "Budget status is unknown" in result.output
 
 
 def test_the_chat_shows_a_partial_result_and_refuses_an_uncovered_framework(capsys):

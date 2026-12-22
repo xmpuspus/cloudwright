@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 
 from cloudwright import ArchSpec
@@ -29,7 +30,7 @@ async def validate(req: ValidateRequest, request: Request):
     if err := check_rate_limit(request):
         return err
     try:
-        key_suffix = ",".join(sorted(req.compliance)) + str(req.well_architected)
+        key_suffix = json.dumps([sorted(req.compliance), req.well_architected])
         cached = cache.get_validation(req.spec, key_suffix)
         not_covered = uncovered_frameworks(req.compliance)
         if cached is not None:

@@ -70,9 +70,11 @@ def provider_block(provider: str, spec: "ArchSpec") -> str:
     if provider == "aws":
         return f'provider "aws" {{\n  region = {_hcl_quote(spec.region)}\n}}'
     if provider == "gcp":
-        project = spec.metadata.get("gcp_project", "my-gcp-project")
+        # A project here overrides GOOGLE_PROJECT, so write one only if the design has it.
+        project = spec.metadata.get("gcp_project")
+        project = f"  project = {_hcl_quote(project)}\n" if project else ""
         region = spec.metadata.get("gcp_region", spec.region)
-        return f'provider "google" {{\n  project = {_hcl_quote(project)}\n  region  = {_hcl_quote(region)}\n}}'
+        return f'provider "google" {{\n{project}  region  = {_hcl_quote(region)}\n}}'
     if provider == "azure":
         return 'provider "azurerm" {\n  features {}\n}'
     if provider == "databricks":

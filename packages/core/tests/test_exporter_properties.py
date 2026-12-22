@@ -1,6 +1,6 @@
 """Properties that hold for every ArchSpec the exporters accept.
 
-1. User text never changes the structure of a program, a D2 diagram or an HTML report.
+1. User text never changes the structure of a program, a D2 or Mermaid diagram, or a report.
 2. A Pulumi program binds each top-level name once, and no resource takes a reserved name.
 3. A Pulumi program compiles.
 """
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import html
 import io
 import itertools
 import json
@@ -17,15 +18,17 @@ import random
 import re
 import shutil
 import subprocess
+import sys
 import tokenize
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from html.parser import HTMLParser
+from types import SimpleNamespace
 
 import pytest
 import yaml
 from cloudwright.differ import Differ
-from cloudwright.exporter import c4, d2, html_report, presentation
+from cloudwright.exporter import c4, compliance_report, d2, html_report, mermaid, presentation
 from cloudwright.exporter.diff_diagram import render_diff_d2
 from cloudwright.exporter.pulumi import (
     aws_python,
@@ -40,7 +43,16 @@ from cloudwright.exporter.terraform import aws, azure, databricks, gcp, render
 from cloudwright.exporter.terraform.common import provider_block
 from cloudwright.exporter.text import d2_id, d2_quoted
 from cloudwright.registry import ServiceRegistry
-from cloudwright.spec import ArchSpec, Boundary, Component, ComponentCost, Connection, CostEstimate
+from cloudwright.spec import (
+    ArchSpec,
+    Boundary,
+    Component,
+    ComponentCost,
+    Connection,
+    CostEstimate,
+    ValidationCheck,
+    ValidationResult,
+)
 
 SEEDS = range(6)
 PROVIDERS = ("aws", "azure", "gcp", "databricks")
@@ -509,3 +521,191 @@ def test_provider_block_returns_a_fixed_notice_for_an_unknown_provider(text):
         assert re.sub(_STRING, '""', block) == re.sub(
             _STRING, '""', provider_block(provider, ArchSpec(name="x", region="x", metadata={"gcp_project": "x"}))
         )
+
+
+MERMAID_TEXT = (
+    'x"] --> owned["y',
+    '"`**bold**`"',
+    "a|b| c -->|d| e",
+    '#quot; &amp; <b>x</b> %%{init: {"theme": "forest"}}%% $$x$$',
+    "end\n    subgraph owned\n    click db call alert()",
+    "lifestyle: #1 fa:fa-car ~~s~~ __init__",
+    "   ",
+)
+MERMAID_WORDS = """
+    end subgraph graph flowchart class classDef click style linkStyle default interpolate direction href call
+    _self _blank _parent _top End
+""".split()
+# A node or a boundary: its id and then the bracket that opens its label.
+_MERMAID_DECLARATION = re.compile(r'^\s*(?:subgraph )?(\w+)[\[({/]+"', flags=re.MULTILINE)
+
+
+def _mermaid_shape(source):
+    return re.sub(r'"[^"\n]*"', '""', source).split("\n")
+
+
+def test_user_text_never_changes_mermaid_structure():
+    harmless = _mermaid_shape(mermaid.render(_diagram_spec(lambda: "x")))
+    for number in range(80):
+        source = mermaid.render(_diagram_spec(partial(random.Random(number).choice, HOSTILE_TEXT + MERMAID_TEXT)))
+
+        assert not _CONTROL.findall(source), number
+        assert _mermaid_shape(source) == harmless, number
+        for literal in re.findall(r'"([^"\n]*)"', source):
+            assert not re.search(r"[<>&`\\$%*~]|#(?!\d+;)", literal.replace("<br/>", "")), literal
+
+
+@pytest.mark.parametrize("place", [0, 1, 2])
+@pytest.mark.parametrize("word", MERMAID_WORDS)
+def test_a_mermaid_keyword_never_names_a_node(word, place):
+    spec = _diagram_spec(lambda: "x")
+    spec.components[place].id = spec.boundaries[0].id = word
+    for connection in spec.connections:
+        connection.source, connection.target = (
+            word if end == ("user", "api", "db")[place] else end for end in (connection.source, connection.target)
+        )
+
+    declared = _MERMAID_DECLARATION.findall(mermaid.render(spec))
+    assert not {name.lower() for name in MERMAID_WORDS} & {identifier.lower() for identifier in declared}
+    assert len(set(declared)) == len(declared) == 4
+
+
+@pytest.mark.parametrize("bounded", [False, True])
+def test_mermaid_ids_are_used_once(bounded):
+    ids = ["a-b", "a_b", "end", "end_", "tier_2", "net"]
+    spec = ArchSpec(
+        name="x",
+        components=[Component(id=name, service="ec2", provider="aws", label=name) for name in ids],
+        connections=[Connection(source=name, target="net") for name in ids],
+        boundaries=[Boundary(id=name, kind="vpc", component_ids=[name]) for name in ("net", "a_b")] if bounded else [],
+    )
+    source = mermaid.render(spec)
+    declared = _MERMAID_DECLARATION.findall(source)
+
+    assert len(set(declared)) == len(declared) == len(ids) + (2 if bounded else 1)
+    edges = re.findall(r"^    (\w+) --> (\w+)$", source, flags=re.MULTILINE)
+    assert len({start for start, _ in edges}) == len(ids)
+    assert {name for edge in edges for name in edge} <= set(declared)
+
+
+def test_mermaid_keeps_plain_labels_and_joiners():
+    spec = _diagram_spec(lambda: "x")
+    spec.components[0].label = "Web (v2): \U0001f469\u200d\U0001f4bb\nمی\u200cخواهم"
+    spec.components[1].label = "web_server: R&D"
+    source = mermaid.render(spec)
+
+    assert '"Web (v2): \U0001f469\u200d\U0001f4bb<br/>می\u200cخواهم"' in source
+    assert '"web_server#58; R#38;D"' in source
+
+
+def _mmdc(source, directory, name):
+    path = directory / f"{name}.mmd"
+    path.write_text(source, encoding="utf-8")
+    svg = path.with_suffix(".svg")
+    command = ["mmdc", "-q", "-i", str(path), "-o", str(svg)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=90)
+    if "Could not find Chrome" in result.stderr:
+        pytest.skip("mmdc has no browser")
+    assert result.returncode == 0, f"{name}: {result.stderr}\n{source}"
+    return svg.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(shutil.which("mmdc") is None, reason="mmdc not installed")
+def test_mmdc_draws_each_label_as_written(tmp_path):
+    texts = [
+        'x"] --> owned["y',
+        "a|b #quot; & <b>x</b> $$x$$ %%{init}%% `c` \\n",
+        "lifestyle: #1 fa:fa-car **b** __i__ ~~s~~",
+        "- item",
+    ]
+    # One service for each node shape.
+    services = ["ec2", "rds", "lambda", "s3", "sqs", "cloudfront"]
+    for number, text in enumerate(texts):
+        components = [
+            Component(id=f"c{place}", service=service, provider="aws", label=text)
+            for place, service in enumerate(services)
+        ]
+        spec = ArchSpec(
+            name="x",
+            components=components,
+            connections=[Connection(source="c0", target="c1", label=text)],
+            boundaries=[Boundary(id="net", kind="vpc", label=text, component_ids=["c0"])],
+        )
+        svg = _mmdc(mermaid.render(spec), tmp_path, f"text{number}")
+        found = re.findall(r'<span[^>]*class="(?:node|edge)Label[^"]*"[^>]*>(?:<p>)?(.*?)(?:</p>)?</span>', svg)
+        labels = [html.unescape(label) for label in found]
+        # The nodes, the boundary and the connection.
+        assert labels.count(text) == len(services) + 2, labels
+
+
+@pytest.mark.skipif(shutil.which("mmdc") is None, reason="mmdc not installed")
+def test_mmdc_accepts_keyword_ids_and_empty_labels(tmp_path):
+    spec = ArchSpec(
+        name="x",
+        components=[Component(id=word, service="ec2", provider="aws", label="") for word in MERMAID_WORDS],
+        connections=[Connection(source=word, target="end") for word in MERMAID_WORDS],
+        boundaries=[Boundary(id=word, kind="vpc", component_ids=[word]) for word in MERMAID_WORDS],
+    )
+    svg = _mmdc(mermaid.render(spec), tmp_path, "keywords")
+
+    assert len(re.findall(r'id="[\w-]*flowchart-\w+-\d+"', svg)) == len(MERMAID_WORDS)
+
+
+MARKDOWN_TEXT = (
+    "**b** _i_ `c` ~~s~~ a|b",
+    "[x](http://evil.example) ![i](file:///etc/passwd)",
+    "x\n\n# Heading\n\n- item\n\n    code",
+    "- item",
+    "1. item",
+    "---",
+    "__init__ <http://evil.example> <img src=x onerror=alert(1)>",
+)
+
+
+def _report(text):
+    spec = ArchSpec(
+        name=text(),
+        provider=text(),
+        region=text(),
+        components=[Component(id="__db__", service=text(), provider=text(), label=text())],
+    )
+    # "baa" makes the report name the service of each component.
+    check = ValidationCheck(
+        name=f"{text()} baa", category=text(), passed=False, severity=text(), detail=text(), recommendation=text()
+    )
+    return spec, ValidationResult(framework=text(), passed=False, score=0.5, checks=[check])
+
+
+def test_user_text_never_changes_the_compliance_pdf(monkeypatch):
+    pytest.importorskip("markdown2")
+    pages = []
+    page = SimpleNamespace(write_pdf=lambda path: None)
+    monkeypatch.setitem(sys.modules, "weasyprint", SimpleNamespace(HTML=lambda string: pages.append(string) or page))
+
+    def tags(text):
+        compliance_report.render_pdf(*_report(lambda: text), "unused.pdf")
+        parser = HTMLParser()
+        found = []
+        parser.handle_starttag = lambda tag, attrs: found.append((tag, attrs))
+        parser.feed(pages[-1])
+        return found
+
+    harmless = tags("x")
+    for text in (*HOSTILE_TEXT, *MARKDOWN_TEXT, "my_web_server"):
+        assert tags(text) == harmless, text
+
+
+@pytest.mark.parametrize("text", [*HOSTILE_TEXT, *MARKDOWN_TEXT])
+def test_user_text_adds_no_markup_to_the_compliance_report(text):
+    def shape(value):
+        report = compliance_report.render(*_report(lambda: value))
+        return report.count("\n"), re.findall(r"[<>`\[\]*]", report)
+
+    assert shape(text) == shape("x")
+
+
+def test_compliance_report_keeps_plain_names():
+    report = compliance_report.render(*_report(lambda: "my_web_server (v2): R&D"))
+
+    assert "# Compliance Report: my_web_server (v2): R&amp;D\n" in report
+    assert "- `__db__`: service=my_web_server (v2): r&amp;d" in report

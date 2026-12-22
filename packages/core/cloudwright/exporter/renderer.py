@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec
 
-_D2_INSTALL_HINT = "<!-- D2 binary not installed. Install: curl -fsSL https://d2lang.com/install.sh | sh -->"
+_D2_MISSING = "D2 binary not installed. Install: curl -fsSL https://d2lang.com/install.sh | sh"
 
 _THEME_MAP = {
     "dark": "200",
@@ -29,63 +29,72 @@ def _error_comment(tool: str, stderr: str) -> str:
     return f"<!-- {tool} render error: {re.sub('--+', '-', stderr.strip())} -->"
 
 
+class D2Error(RuntimeError):
+    """D2 is missing, failed or ran out of time. ``detail`` is the error text of a D2 run."""
+
+    def __init__(self, message: str, detail: str = ""):
+        super().__init__(message)
+        self.detail = detail
+
+
+def _run_d2(source: str, kind: str, theme: str, layout: str, timeout: int) -> bytes:
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "arch.d2"
+        out = Path(tmp) / f"arch.{kind}"
+        src.write_text(source)
+
+        command = ["d2", f"--theme={_THEME_MAP.get(theme, '200')}", f"--layout={layout}", str(src), str(out)]
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            detail = f"timed out after {timeout} seconds"
+            raise D2Error(f"D2 render failed: {detail}", detail) from exc
+        if result.returncode != 0:
+            detail = result.stderr.strip()
+            raise D2Error(f"D2 render failed: {detail}", detail)
+
+        return out.read_bytes()
+
+
 class DiagramRenderer:
     @staticmethod
     def is_available() -> bool:
         return shutil.which("d2") is not None
 
-    def render_svg(self, spec: ArchSpec, *, theme: str = "dark", layout: str = "dagre") -> str:
+    def render_svg(self, spec: ArchSpec, *, theme: str = "dark", layout: str = "dagre", strict: bool = False) -> str:
+        """Render SVG. A D2 failure gives a comment and the D2 source, or raises ``D2Error`` if ``strict``."""
         from cloudwright.exporter.d2 import render as d2_render
 
         d2_source = d2_render(spec)
 
-        if not DiagramRenderer.is_available():
-            return f"{_D2_INSTALL_HINT}\n{d2_source}"
+        try:
+            if not DiagramRenderer.is_available():
+                raise D2Error(_D2_MISSING)
+            try:
+                svg = _run_d2(d2_source, "svg", theme, layout, timeout=30)
+            except D2Error:
+                # D2 fetches each icon from an outside site, which can refuse the request.
+                svg = _run_d2(d2_render(spec, show_icons=False), "svg", theme, layout, timeout=30)
+        except D2Error as exc:
+            if strict:
+                raise
+            # Return D2 source with error info so callers can debug
+            comment = _error_comment("D2", exc.detail) if exc.detail else f"<!-- {exc} -->"
+            return f"{comment}\n{d2_source}"
 
-        theme_id = _THEME_MAP.get(theme, "200")
-
-        with tempfile.TemporaryDirectory() as tmp:
-            src = Path(tmp) / "arch.d2"
-            out = Path(tmp) / "arch.svg"
-            src.write_text(d2_source)
-
-            result = subprocess.run(
-                ["d2", f"--theme={theme_id}", f"--layout={layout}", str(src), str(out)],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            if result.returncode != 0:
-                # Return D2 source with error info so callers can debug
-                return f"{_error_comment('D2', result.stderr)}\n{d2_source}"
-
-            return out.read_text()
+        return svg.decode()
 
     def render_png(self, spec: ArchSpec, *, theme: str = "dark", layout: str = "dagre") -> bytes:
         from cloudwright.exporter.d2 import render as d2_render
 
         if not DiagramRenderer.is_available():
-            raise RuntimeError("D2 binary not installed. Install: curl -fsSL https://d2lang.com/install.sh | sh")
+            raise D2Error(_D2_MISSING)
 
         # Icons fetch from Terrastruct CDN which is unreliable; skip for PNG
         d2_source = d2_render(spec, show_icons=False)
-        theme_id = _THEME_MAP.get(theme, "200")
 
-        with tempfile.TemporaryDirectory() as tmp:
-            src = Path(tmp) / "arch.d2"
-            out = Path(tmp) / "arch.png"
-            src.write_text(d2_source)
-
-            result = subprocess.run(
-                ["d2", f"--theme={theme_id}", f"--layout={layout}", str(src), str(out)],
-                capture_output=True,
-                # PNG rendering downloads Chromium on first run — allow up to 5 min
-                timeout=300,
-            )
-            if result.returncode != 0:
-                raise RuntimeError(f"D2 render failed: {result.stderr.decode().strip()}")
-
-            return out.read_bytes()
+        # PNG rendering downloads Chromium on first run — allow up to 5 min
+        return _run_d2(d2_source, "png", theme, layout, timeout=300)
 
     def render_svg_fallback(self, spec: ArchSpec) -> str:
         """Fallback: render via mmdc (Mermaid CLI) when D2 is unavailable."""

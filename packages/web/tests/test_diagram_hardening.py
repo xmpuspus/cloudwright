@@ -12,6 +12,8 @@ Audit findings fixed here:
 from __future__ import annotations
 
 import inspect
+import subprocess
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -97,3 +99,38 @@ class TestDiagramBadBodyIsNotA500:
         data = resp.json()
         assert "message" in data
         assert "suggestion" in data
+
+
+def _fake_d2(returncode):
+    def run(command, **kwargs):
+        if returncode == 0:
+            Path(command[-1]).write_text("<svg>drawn</svg>")
+        return subprocess.CompletedProcess(command, returncode, "", "d2 broke")
+
+    return run
+
+
+class TestDiagramReportsAD2Failure:
+    def _post(self, client, fmt="svg"):
+        return client.post("/api/diagram", json={"spec": _spec(), "format": fmt})
+
+    def test_missing_d2_is_a_502(self, client):
+        with patch("shutil.which", return_value=None):
+            resp = self._post(client)
+        assert resp.status_code == 502
+        assert resp.json()["code"] == "render_failed"
+        assert "D2 binary not installed" in resp.json()["message"]
+
+    @pytest.mark.parametrize("fmt", ["svg", "png"])
+    def test_failed_d2_is_a_502(self, client, fmt):
+        with patch("shutil.which", return_value="/fake/d2"), patch("subprocess.run", _fake_d2(1)):
+            resp = self._post(client, fmt)
+        assert resp.status_code == 502
+        assert resp.headers.get("content-type") == "application/json"
+        assert "d2 broke" in resp.json()["message"]
+
+    def test_good_d2_returns_the_diagram(self, client):
+        with patch("shutil.which", return_value="/fake/d2"), patch("subprocess.run", _fake_d2(0)):
+            resp = self._post(client)
+        assert resp.status_code == 200
+        assert resp.text == "<svg>drawn</svg>"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from cloudwright.exporter.text import comment_text
 from cloudwright.icons import get_icon_or_default
 
 if TYPE_CHECKING:
@@ -33,8 +34,46 @@ _CLASSDEFS = """\
     classDef analytics fill:#1e293b,stroke:#a855f7,color:#f8fafc"""
 
 
+# Words that Mermaid 11 does not read as a node or subgraph id.
+_KEYWORDS = frozenset(
+    """
+    end subgraph graph flowchart class classdef click style linkstyle default interpolate direction href call
+    _self _blank _parent _top
+    """.split()
+)
+
+# What ends a quoted label or starts markup, an entity, Markdown, math or a comment.
+# An underscore inside a word starts nothing.
+_MARKUP = re.compile(r'["#&<>`\\$%*~]|(?<![^\W_])_|_(?![^\W_])')
+
+
 def _safe_id(raw: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_]", "_", raw)
+
+
+def _unique_ids(raw_ids: list[str]) -> list[str]:
+    ids: list[str] = []
+    for raw in raw_ids:
+        base = _safe_id(raw)
+        if base.lower() in _KEYWORDS:
+            base += "_"
+        candidate, number = base, 2
+        while candidate in ids:
+            candidate, number = f"{base}_{number}", number + 1
+        ids.append(candidate)
+    return ids
+
+
+def _quoted(value: str) -> str:
+    """A Mermaid label that shows ``value`` as written. A line feed stays a line break."""
+    text = "<br/>".join(
+        _MARKUP.sub(lambda match: f"#{ord(match[0])};", comment_text(line)) for line in value.split("\n")
+    )
+    # Mermaid cuts the ";" off an entity code after "style:" or "classDef:", and "fa:fa-car" draws an icon.
+    if "#" in text or re.search(r"fa[bklrs]?:fa-", text):
+        text = text.replace(":", "#58;")
+    # Mermaid refuses an empty label.
+    return f'"{text or " "}"'
 
 
 def _edge_label(conn) -> str:
@@ -53,6 +92,7 @@ def _edge_label(conn) -> str:
 
 
 def _node_syntax(node_id: str, label: str, shape: str) -> str:
+    label = _quoted(label)
     if shape == "cylinder":
         return f"{node_id}[({label})]"
     if shape == "hexagon":
@@ -71,64 +111,53 @@ def render(spec: "ArchSpec") -> str:
     ]
     lines.append(_CLASSDEFS)
 
-    use_boundaries = bool(spec.boundaries)
-
-    # category lookup for class assignment
-    category_by_id: dict[str, str] = {}
-    for c in spec.components:
-        icon = get_icon_or_default(c.provider, c.service)
-        category_by_id[c.id] = icon.category
-
-    if use_boundaries:
-        comp_to_boundary: dict[str, str] = {}
-        for b in spec.boundaries:
-            for cid in b.component_ids:
-                comp_to_boundary[cid] = b.id
-
-        unassigned = [c for c in spec.components if c.id not in comp_to_boundary]
-
-        for b in spec.boundaries:
-            label = b.label or b.id
-            lines.append(f'    subgraph "{label}"')
-            for c in spec.components:
-                if comp_to_boundary.get(c.id) == b.id:
-                    node_id = _safe_id(c.id)
-                    icon = get_icon_or_default(c.provider, c.service)
-                    lines.append(f"        {_node_syntax(node_id, c.label, icon.shape)}")
-                    lines.append(f"        class {node_id} {icon.category}")
-            lines.append("    end")
-
-        for c in unassigned:
-            node_id = _safe_id(c.id)
-            icon = get_icon_or_default(c.provider, c.service)
-            lines.append(f"    {_node_syntax(node_id, c.label, icon.shape)}")
-            lines.append(f"    class {node_id} {icon.category}")
+    # Each group is (id, label, positions of its components). A loose component is in no group.
+    if spec.boundaries:
+        owner = {cid: number for number, b in enumerate(spec.boundaries) for cid in b.component_ids}
+        groups = [
+            (b.id, b.label or b.id, [i for i, c in enumerate(spec.components) if owner.get(c.id) == number])
+            for number, b in enumerate(spec.boundaries)
+        ]
+        loose = [i for i, c in enumerate(spec.components) if c.id not in owner]
     else:
         # Tier-based grouping (fallback)
-        tiers: dict[int, list] = {}
-        for c in spec.components:
-            tiers.setdefault(c.tier, []).append(c)
+        tiers: dict[int, list[int]] = {}
+        for i, c in enumerate(spec.components):
+            tiers.setdefault(c.tier, []).append(i)
+        groups = [
+            (f"tier_{tier}", f"Tier {tier} - {_TIER_LABELS.get(tier, f'Tier {tier}')}", tiers[tier])
+            for tier in sorted(tiers)
+        ]
+        loose = []
 
-        for tier_num in sorted(tiers):
-            tier_label = _TIER_LABELS.get(tier_num, f"Tier {tier_num}")
-            header = f"Tier {tier_num} - {tier_label}"
-            lines.append(f'    subgraph "{header}"')
-            for c in tiers[tier_num]:
-                node_id = _safe_id(c.id)
-                icon = get_icon_or_default(c.provider, c.service)
-                lines.append(f"        {_node_syntax(node_id, c.label, icon.shape)}")
-                lines.append(f"        class {node_id} {icon.category}")
-            lines.append("    end")
+    # Components come first, so that a group gets the suffix when both want one id.
+    ids = _unique_ids([c.id for c in spec.components] + [group_id for group_id, _, _ in groups])
+    node_ids, group_ids = ids[: len(spec.components)], ids[len(spec.components) :]
+
+    def node_lines(position: int, indent: str) -> list[str]:
+        c, node_id = spec.components[position], node_ids[position]
+        icon = get_icon_or_default(c.provider, c.service)
+        return [f"{indent}{_node_syntax(node_id, c.label, icon.shape)}", f"{indent}class {node_id} {icon.category}"]
+
+    for group_id, (_, label, members) in zip(group_ids, groups):
+        lines.append(f"    subgraph {group_id}[{_quoted(label)}]")
+        for position in members:
+            lines += node_lines(position, "        ")
+        lines.append("    end")
+
+    for position in loose:
+        lines += node_lines(position, "    ")
 
     if spec.connections:
         lines.append("")
 
+    node_by_id = {c.id: node_id for c, node_id in zip(spec.components, node_ids)}
     for conn in spec.connections:
-        src = _safe_id(conn.source)
-        tgt = _safe_id(conn.target)
+        src = node_by_id[conn.source]
+        tgt = node_by_id[conn.target]
         label = _edge_label(conn)
         if label:
-            lines.append(f"    {src} -->|{label}| {tgt}")
+            lines.append(f"    {src} -->|{_quoted(label)}| {tgt}")
         else:
             lines.append(f"    {src} --> {tgt}")
 

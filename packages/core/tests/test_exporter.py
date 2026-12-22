@@ -76,6 +76,28 @@ class TestTerraformExporter:
         assert "web" in hcl.lower()
         assert "db" in hcl.lower() or "rds" in hcl.lower() or "postgresql" in hcl.lower()
 
+    @pytest.mark.parametrize(
+        ("provider", "service"),
+        [("aws", "s3"), ("gcp", "cloud_storage"), ("azure", "blob_storage"), ("databricks", "databricks_cluster")],
+    )
+    def test_a_provider_has_one_name_in_the_export(self, provider, service):
+        from cloudwright.exporter.terraform import render
+
+        part = Component(id="part", service=service, provider=provider, label="Part")
+        hcl = render(ArchSpec(name="x", provider="aws", region="eu-west-1", components=[part]))
+        # Terraform ignores a provider block if required_providers has that provider under another name.
+        names = re.findall(r'^provider "(\w+)"', hcl, re.M)
+        assert len(names) == 1 and names == re.findall(r"^    (\w+) = \{$", hcl, re.M)
+
+    def test_a_gcp_export_sets_a_project_only_if_the_design_has_one(self):
+        from cloudwright.exporter.terraform import render
+
+        part = Component(id="part", service="gke", provider="gcp", label="Part")
+        spec = ArchSpec(name="x", provider="gcp", region="us-central1", components=[part])
+        assert "  project = " not in render(spec)
+        spec.metadata["gcp_project"] = "web-1"
+        assert '  project = "web-1"' in render(spec)
+
     def test_writes_to_dir(self, tmp_path):
         from cloudwright.exporter.terraform import render
 

@@ -29,9 +29,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Pulumi preview uses its own temporary login and state.
 - Cloudwright does not pass on Terraform and Pulumi settings that can narrow a run.
   [Infrastructure preview](docs/infrastructure-preview.md) lists the settings that it passes.
+- **`POST /api/diagram` sends status 502 when D2 fails.** The same applies when D2 is missing. Before this change, SVG
+  got 200 and PNG got 500.
+- **A GCP Terraform export applies the region of the design, and its project if the design has one.** Before this
+  change, Terraform ignored both. To set the project, add `gcp_project` to the metadata of the design, or set
+  `GOOGLE_PROJECT`. If you already applied a GCP export, read the plan before you apply the new one.
 
 ### Fixed
 
+- **Terraform can plan an Azure export.** Earlier exports gave the provider two names, `azure` and `azurerm`, so
+  Terraform ignored its settings and stopped.
+- A Terraform export has the settings of a provider only if a component uses that provider.
+- **SVG export works without the icon site.** After a failure or timeout, D2 draws again without icons.
+- **Spec text stays text in Mermaid.** Each label has quotes and entity codes. An id such as `end` gets an underscore.
+  Each node and boundary has its own id. A connection with a label and a port now renders.
+- **Spec text stays text in compliance reports.** Markdown and HTML in a name or finding show as written.
+- **The help for the PDF report shows the right package, `cloudwright-ai[pdf]`.** `cloudwright` on PyPI is a different
+  project.
 - D2 draws a design with an empty name.
 - A D2 label drops invisible text direction marks. In 1.10.1, each mark became a space.
 

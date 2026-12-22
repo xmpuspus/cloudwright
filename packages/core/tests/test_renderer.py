@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 
 import pytest
-from cloudwright.exporter.renderer import DiagramRenderer
+from cloudwright.exporter.renderer import D2Error, DiagramRenderer
 from cloudwright.spec import ArchSpec, Component, Connection
 
 
@@ -133,3 +134,67 @@ def test_export_spec_c4_dispatches():
     # C4 L2 container diagram output
     assert "Test" in content
     assert "Container" in content or "c4" in content.lower() or "->" in content
+
+
+class _StubD2:
+    """Stands in for ``subprocess.run``. A run fails or times out as told, else it writes the output file."""
+
+    def __init__(self, *outcomes):
+        self.outcomes, self.sources = list(outcomes), []
+
+    def __call__(self, command, **kwargs):
+        self.sources.append(Path(command[-2]).read_text())
+        outcome = self.outcomes.pop(0)
+        if outcome == "timeout":
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        if outcome != "ok":
+            return subprocess.CompletedProcess(command, 1, "", outcome)
+        Path(command[-1]).write_text("<svg>drawn</svg>")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+
+def _stub_d2(monkeypatch, *outcomes):
+    stub = _StubD2(*outcomes)
+    monkeypatch.setattr("shutil.which", lambda tool: f"/fake/{tool}")
+    monkeypatch.setattr("subprocess.run", stub)
+    return stub
+
+
+@pytest.mark.parametrize("first", ["icon site answered 403", "timeout"])
+def test_render_svg_tries_again_without_icons(monkeypatch, first):
+    stub = _stub_d2(monkeypatch, first, "ok")
+
+    assert DiagramRenderer().render_svg(_sample_spec()) == "<svg>drawn</svg>"
+    assert ["icon:" in source for source in stub.sources] == [True, False]
+
+
+@pytest.mark.parametrize(("second", "reason"), [("still broken", "still broken"), ("timeout", "timed out after 30")])
+def test_render_svg_reports_the_second_error(monkeypatch, second, reason):
+    stub = _stub_d2(monkeypatch, "icon site answered 403", second)
+
+    comment, source = DiagramRenderer().render_svg(_sample_spec()).split("\n", 1)
+    assert comment.startswith("<!-- D2 render error: ") and reason in comment
+    assert "403" not in comment
+    assert source == stub.sources[0]
+
+
+def test_render_svg_strict_raises_when_d2_fails(monkeypatch):
+    _stub_d2(monkeypatch, "first", "second")
+
+    with pytest.raises(D2Error, match="D2 render failed: second"):
+        DiagramRenderer().render_svg(_sample_spec(), strict=True)
+
+
+def test_render_svg_strict_raises_without_d2(monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda x: None)
+
+    with pytest.raises(D2Error, match="D2 binary not installed"):
+        DiagramRenderer().render_svg(_sample_spec(), strict=True)
+
+
+@pytest.mark.parametrize("outcome", ["bad source", "timeout"])
+def test_render_png_raises_a_d2_error(monkeypatch, outcome):
+    _stub_d2(monkeypatch, outcome)
+
+    with pytest.raises(D2Error, match="D2 render failed: "):
+        DiagramRenderer().render_png(_sample_spec())

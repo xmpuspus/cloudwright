@@ -3,28 +3,42 @@
 from __future__ import annotations
 
 import datetime
+import html
+import re
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
+from cloudwright.exporter.text import comment_text
+
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, ValidationResult
+
+# What starts Markdown: an inline mark anywhere, or a list or a rule at the start of a line.
+# An underscore inside a word starts nothing, see ``render_pdf``.
+_MARKDOWN = re.compile(r"[\\`*\[\]|~#]|(?<![^\W_])_|_(?![^\W_])|^[-+=]|(?<=^\d)\.|(?<=^\d\d)\.")
+
+
+def _text(value: str) -> str:
+    """User text that Markdown and HTML show as written, on one line."""
+    line = html.escape(comment_text(value).strip(), quote=False)
+    return _MARKDOWN.sub(lambda match: f"&#{ord(match[0])};", line)
 
 
 def render(spec: "ArchSpec", validation: "ValidationResult") -> str:
     """Generate a markdown compliance report with control-to-component mapping."""
     lines = []
-    lines.append(f"# Compliance Report: {spec.name}")
+    lines.append(f"# Compliance Report: {_text(spec.name)}")
     lines.append("")
     lines.append(f"**Date:** {datetime.date.today().isoformat()}")
-    lines.append(f"**Provider:** {spec.provider}")
-    lines.append(f"**Region:** {spec.region}")
+    lines.append(f"**Provider:** {_text(spec.provider)}")
+    lines.append(f"**Region:** {_text(spec.region)}")
     lines.append(f"**Components:** {len(spec.components)}")
     lines.append("")
 
     # Summary
     lines.append("## Summary")
     lines.append("")
-    lines.append(f"- **Framework:** {validation.framework}")
+    lines.append(f"- **Framework:** {_text(validation.framework)}")
     lines.append(f"- **Overall Score:** {validation.score:.0%}")
     lines.append(f"- **Result:** {'PASS' if validation.passed else 'FAIL'}")
     passed_count = sum(1 for c in validation.checks if c.passed)
@@ -37,7 +51,7 @@ def render(spec: "ArchSpec", validation: "ValidationResult") -> str:
         by_category[check.category].append(check)
 
     for category, checks in sorted(by_category.items()):
-        lines.append(f"## {category.replace('_', ' ').title()}")
+        lines.append(f"## {_text(category.replace('_', ' ').title())}")
         lines.append("")
         cat_passed = sum(1 for c in checks if c.passed)
         lines.append(f"**{cat_passed}/{len(checks)} controls satisfied**")
@@ -46,20 +60,21 @@ def render(spec: "ArchSpec", validation: "ValidationResult") -> str:
         for check in checks:
             status = "PASS" if check.passed else "FAIL"
             severity = check.severity.upper()
-            lines.append(f"### [{status}] {check.name.replace('_', ' ').title()} ({severity})")
+            lines.append(f"### [{status}] {_text(check.name.replace('_', ' ').title())} ({_text(severity)})")
             lines.append("")
-            lines.append(check.detail)
+            lines.append(_text(check.detail))
             lines.append("")
 
             if not check.passed and check.recommendation:
-                lines.append(f"**Recommendation:** {check.recommendation}")
+                lines.append(f"**Recommendation:** {_text(check.recommendation)}")
                 lines.append("")
 
             relevant = _find_relevant_components(spec, check)
             if relevant:
                 lines.append("**Relevant Components:**")
                 for comp_id, reason in relevant:
-                    lines.append(f"- `{comp_id}`: {reason}")
+                    # The spec limits an id to letters, digits, "_" and "-", so it cannot end the code span.
+                    lines.append(f"- `{comp_id}`: {_text(reason)}")
                 lines.append("")
 
     # Component inventory
@@ -69,7 +84,7 @@ def render(spec: "ArchSpec", validation: "ValidationResult") -> str:
     lines.append("|---|---|---|---|---|")
     for c in spec.components:
         encrypted = "Yes" if c.config.get("encryption") else "No"
-        lines.append(f"| {c.id} | {c.service} | {c.provider} | {c.tier} | {encrypted} |")
+        lines.append(f"| {_text(c.id)} | {_text(c.service)} | {_text(c.provider)} | {c.tier} | {encrypted} |")
     lines.append("")
 
     # Evidence checklist
@@ -85,14 +100,15 @@ def render(spec: "ArchSpec", validation: "ValidationResult") -> str:
 
 
 def render_pdf(spec: "ArchSpec", validation: "ValidationResult", output_path: str) -> None:
-    """Generate a PDF compliance report. Requires weasyprint: pip install cloudwright[pdf]."""
+    """Generate a PDF compliance report. Requires weasyprint: pip install 'cloudwright-ai[pdf]'."""
     md_content = render(spec, validation)
 
     try:
         import markdown2
         from weasyprint import HTML
 
-        html = markdown2.markdown(md_content, extras=["tables", "fenced-code-blocks"])
+        # "code-friendly" keeps "_" in a name from starting emphasis.
+        body = markdown2.markdown(md_content, extras=["tables", "fenced-code-blocks", "code-friendly"])
         styled = f"""<!DOCTYPE html>
 <html><head><style>
 body {{ font-family: Helvetica, Arial, sans-serif; margin: 40px; font-size: 12px; line-height: 1.5; }}
@@ -102,11 +118,11 @@ h3 {{ color: #0f3460; }}
 table {{ border-collapse: collapse; width: 100%; margin: 12px 0; }}
 th, td {{ border: 1px solid #ddd; padding: 6px 10px; text-align: left; }}
 th {{ background-color: #f4f4f4; }}
-</style></head><body>{html}</body></html>"""
+</style></head><body>{body}</body></html>"""
         HTML(string=styled).write_pdf(output_path)
     except ImportError as exc:
         raise ImportError(
-            "PDF export requires weasyprint and markdown2. Install with: pip install cloudwright[pdf]"
+            "PDF export requires weasyprint and markdown2. Install with: pip install 'cloudwright-ai[pdf]'"
         ) from exc
 
 

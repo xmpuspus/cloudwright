@@ -6,7 +6,7 @@ import re
 from typing import TYPE_CHECKING
 
 from cloudwright.exporter.terraform import aws, azure, databricks, gcp
-from cloudwright.exporter.terraform.common import _REQUIRED_PROVIDERS, _hcl_quote
+from cloudwright.exporter.terraform.common import _REQUIRED_PROVIDERS, _hcl_quote, provider_block
 from cloudwright.exporter.text import comment_text
 
 if TYPE_CHECKING:
@@ -29,9 +29,7 @@ def _render_resource(c: "Component", spec: "ArchSpec") -> str:
 
 
 def _providers_in_spec(spec: "ArchSpec") -> set[str]:
-    providers = {spec.provider.lower()}
-    for c in spec.components:
-        providers.add(c.provider.lower())
+    providers = {c.provider.lower() for c in spec.components} or {spec.provider.lower()}
     return providers & _REQUIRED_PROVIDERS.keys()
 
 
@@ -120,7 +118,7 @@ def render(spec: "ArchSpec") -> str:
     req_providers_lines = ["terraform {", "  required_providers {"]
     for p in sorted(providers):
         rp = _REQUIRED_PROVIDERS[p]
-        req_providers_lines.append(f"    {p} = {{")
+        req_providers_lines.append(f"    {rp['source'].partition('/')[2]} = {{")
         req_providers_lines.append(f'      source  = "{rp["source"]}"')
         req_providers_lines.append(f'      version = "{rp["version"]}"')
         req_providers_lines.append("    }")
@@ -129,18 +127,7 @@ def render(spec: "ArchSpec") -> str:
     parts.append("")
 
     for p in sorted(providers):
-        if p == "aws":
-            parts.append(f'provider "aws" {{\n  region = {_hcl_quote(spec.region)}\n}}')
-        elif p == "gcp":
-            project = spec.metadata.get("gcp_project", "my-gcp-project")
-            region = spec.metadata.get("gcp_region", spec.region)
-            parts.append(
-                f'provider "google" {{\n  project = {_hcl_quote(project)}\n  region  = {_hcl_quote(region)}\n}}'
-            )
-        elif p == "azure":
-            parts.append('provider "azurerm" {\n  features {}\n}')
-        elif p == "databricks":
-            parts.append('provider "databricks" {\n  host  = var.databricks_host\n  token = var.databricks_token\n}')
+        parts.append(provider_block(p, spec))
         parts.append("")
 
     aws_services = {service for provider, service in standalone_services if provider == "aws"}

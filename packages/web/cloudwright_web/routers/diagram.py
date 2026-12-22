@@ -34,7 +34,7 @@ async def render_diagram(req: DiagramRequest, request: Request):
     if err := check_component_limit(spec):
         return err
 
-    from cloudwright.exporter.renderer import DiagramRenderer
+    from cloudwright.exporter.renderer import D2Error, DiagramRenderer
 
     renderer = DiagramRenderer()
     try:
@@ -45,8 +45,9 @@ async def render_diagram(req: DiagramRequest, request: Request):
         if req.format == "png":
             png_data = await asyncio.to_thread(renderer.render_png, spec)
             return Response(content=png_data, media_type="image/png")
-        svg = await asyncio.to_thread(renderer.render_svg, spec)
+        svg = await asyncio.to_thread(renderer.render_svg, spec, strict=True)
         return Response(content=svg, media_type="image/svg+xml")
     except Exception as e:
         log.exception("Diagram render failed")
-        return error_response("render_failed", str(e), "Check the D2 binary is installed and the spec is valid", 500)
+        status = 502 if isinstance(e, D2Error) else 500
+        return error_response("render_failed", str(e), "Check the D2 binary is installed and the spec is valid", status)

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import itertools
 import re
 from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from cloudwright.errors import SpecValueError
 from cloudwright.exporter.text import db_identifier
+from cloudwright.providers import vm_count
+from cloudwright.providers.aws import ec2_instance_type, rds_storage_gb
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -31,6 +35,13 @@ _CFN_TYPES: dict[str, str] = {
     "eks": "AWS::EKS::Cluster",
     "cognito": "AWS::Cognito::UserPool",
 }
+# https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cloudformation-limits.html
+_MAX_RESOURCES = 500
+_MAX_BYTES = 1_000_000
+_TOO_LARGE = (
+    f"A CloudFormation template holds at most {_MAX_RESOURCES} resources and 1 MB. "
+    "Lower the VM counts or shorten the texts, or export the design to Terraform."
+)
 
 
 def _to_pascal(s: str) -> str:
@@ -63,7 +74,7 @@ def _build_properties(c: "Component", components: list["Component"]) -> dict[str
 
     if svc == "ec2":
         return {
-            "InstanceType": cfg.get("instance_type", "t3.medium"),
+            "InstanceType": ec2_instance_type(cfg),
             "ImageId": "ami-0c55b159cbfafe1f0",
             "Tags": tags,
         }
@@ -73,7 +84,7 @@ def _build_properties(c: "Component", components: list["Component"]) -> dict[str
             "DBInstanceIdentifier": db_identifier(c, components, lower=False),
             "DBInstanceClass": cfg.get("instance_class", "db.t3.medium"),
             "Engine": cfg.get("engine", "mysql"),
-            "AllocatedStorage": str(cfg.get("allocated_storage", 20)),
+            "AllocatedStorage": str(rds_storage_gb(cfg)),
             "MasterUsername": {"Ref": "DBUsername"},
             "MasterUserPassword": {"Ref": "DBPassword"},
             "Tags": tags,
@@ -204,11 +215,25 @@ def render(spec: "ArchSpec") -> str:
 
     resources: dict[str, Any] = {}
     supported = [c for c in aws_components if c.service in _CFN_TYPES]
-    for resource_id, c in zip(_resource_keys(supported), supported):
-        resources[resource_id] = {
-            "Type": _CFN_TYPES[c.service],
-            "Properties": _build_properties(c, spec.components),
-        }
+    counts = [vm_count(c.config) if c.service == "ec2" else 1 for c in supported]
+    if supported and not sum(counts):
+        raise SpecValueError(
+            "A CloudFormation template needs a resource. This design gives it only VMs with a count of zero."
+        )
+    keys = _resource_keys(supported)
+    # Each copy of a VM repeats its name and label, so check the size before the copies fill the memory.
+    sizes = (len(f"{key}{_build_properties(c, supported)}") for key, c in zip(keys, supported))
+    copied = sum(n * size for n, size in zip(counts, sizes) if n > 1)
+    if sum(counts) > _MAX_RESOURCES or copied > _MAX_BYTES:
+        raise SpecValueError(_TOO_LARGE)
+    for key, count, c in zip(keys, counts, supported):
+        # The first machine keeps the key of the component, so an existing stack keeps that machine.
+        replicas = (name for number in itertools.count(2) if (name := f"{key}Replica{number}") not in keys)
+        for resource_id in itertools.islice(itertools.chain([key], replicas), count):
+            resources[resource_id] = {
+                "Type": _CFN_TYPES[c.service],
+                "Properties": _build_properties(c, spec.components),
+            }
 
     template: dict[str, Any] = {
         "AWSTemplateFormatVersion": "2010-09-09",
@@ -237,4 +262,7 @@ def render(spec: "ArchSpec") -> str:
         },
     }
 
-    return yaml.dump(template, default_flow_style=False, sort_keys=False, allow_unicode=True)
+    text = yaml.dump(template, default_flow_style=False, sort_keys=False, allow_unicode=True)
+    if len(text.encode("utf-8", "replace")) > _MAX_BYTES:
+        raise SpecValueError(_TOO_LARGE)
+    return text

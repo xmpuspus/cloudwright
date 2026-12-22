@@ -522,6 +522,92 @@ def test_pulumi_typescript_program_passes_node_check(tmp_path):
     assert not failures, f"{len(failures)} of {len(files)} failed\n{failures[0]}"
 
 
+VM_PROVIDERS = {"aws": "ec2", "azure": "virtual_machines", "gcp": "compute_engine"}
+# Above one, zero, and both next to a single instance.
+REPLICA_COUNTS = ((2,), (0,), (3, 0, 1))
+# Each of these ids equals a name that a replica of "web" can make.
+REPLICA_TWINS = ["web", "web_replica", "web-replica", "web_nic", "web-replica-2", "web_nic_replica", "_cw_web_replica"]
+
+
+def _replica_cases():
+    cases = []
+    for provider, service in VM_PROVIDERS.items():
+        for identifiers in (HOSTILE_IDS, REPLICA_TWINS, REPLICA_TWINS[::-1]):
+            cases.append([(provider, service, identifier) for identifier in identifiers])
+    mixed = [
+        (provider, service, identifier) for identifier in REPLICA_TWINS for provider, service in VM_PROVIDERS.items()
+    ]
+    return [*cases, mixed]
+
+
+def _replica_spec(parts, counts, text=None):
+    spec = _build(parts, text)
+    for component, count in zip(spec.components, itertools.cycle(counts)):
+        component.config["count"] = count
+    return spec
+
+
+@pytest.mark.parametrize("counts", REPLICA_COUNTS)
+@pytest.mark.parametrize("target", RENDERERS)
+def test_user_text_never_changes_a_program_with_replicas(target, counts):
+    for number, parts in enumerate(_replica_cases()):
+        hostile = RENDERERS[target](_replica_spec(parts, counts, _hostile(number)))
+        harmless = RENDERERS[target](_replica_spec(parts, counts, lambda: "x"))
+
+        assert not _CONTROL.findall(hostile), number
+        assert _blank(hostile, target) == _blank(harmless, target), number
+
+
+@pytest.mark.parametrize("counts", REPLICA_COUNTS)
+@pytest.mark.parametrize("hostile", [False, True])
+def test_pulumi_python_replicas_give_each_variable_its_own_name(hostile, counts):
+    for number, parts in enumerate(_replica_cases()):
+        source = render_pulumi_python(_replica_spec(parts, counts, _hostile(number) if hostile else None))
+        data = source.encode(errors="replace")
+        compile(data, f"case{number}", "exec")
+        nodes = list(ast.walk(ast.parse(data)))
+        imported = [
+            alias.asname or alias.name for node in nodes if isinstance(node, ast.Import) for alias in node.names
+        ]
+        assigned = [target.id for node in nodes if isinstance(node, ast.Assign) for target in node.targets]
+        names = imported + assigned
+        loaded = {node.id for node in nodes if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
+
+        assert sorted(names) == sorted(set(names)), number
+        assert not loaded - set(names) - set(dir(builtins)), number
+
+
+@pytest.mark.parametrize("counts", REPLICA_COUNTS)
+def test_pulumi_typescript_replicas_give_each_variable_its_own_name(counts):
+    for number, parts in enumerate(_replica_cases()):
+        source = render_pulumi_ts(_replica_spec(parts, counts, _hostile(number)))
+        names = re.findall(r"^ *(?:for \()?(?:export )?(?:const|let|import \* as) (\w+)", source, flags=re.MULTILINE)
+
+        assert sorted(names) == sorted(set(names)), number
+        assert not JS_RESERVED & set(names) - JS_SHARED - {"architectureName"}, number
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_pulumi_typescript_replicas_pass_node_check(tmp_path):
+    for number, parts in enumerate(_replica_cases()):
+        path = tmp_path / f"replicas{number}.mjs"
+        source = render_pulumi_ts(_replica_spec(parts, (3, 0, 1), _hostile(number)))
+        path.write_text(source, encoding="utf-8", errors="replace")
+        result = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("counts", REPLICA_COUNTS)
+def test_terraform_replicas_keep_one_block_header_and_one_count(counts):
+    for number, parts in enumerate(_replica_cases()):
+        source = render(_replica_spec(parts, counts, _hostile(number)))
+        blocks = [block for block in source.split("\n\n") if block.startswith("resource ")]
+        for block in blocks:
+            assert re.match(r'resource "\w+" "[\w-]+" \{\n', block), number
+            assert len(re.findall(r"^  count +=", block, flags=re.MULTILINE)) <= 1, number
+            assert ("count.index" in block) <= bool(re.search(r"^  count +=", block, flags=re.MULTILINE)), number
+
+
 @pytest.mark.parametrize("text", HOSTILE_TEXT)
 def test_provider_block_returns_a_fixed_notice_for_an_unknown_provider(text):
     spec = ArchSpec(name=text, region=text, metadata={"gcp_project": text})

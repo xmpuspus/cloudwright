@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -33,6 +35,145 @@ def _demo_spec() -> ArchSpec:
 
 def test_pulumi_ts_in_supported_formats():
     assert "pulumi-ts" in FORMATS
+
+
+@pytest.mark.parametrize(
+    ("provider", "service"), [("aws", "ec2"), ("gcp", "compute_engine"), ("azure", "virtual_machines")]
+)
+def test_vm_scaling_preserves_primary_names_and_reserves_new_replica_names(provider, service):
+    spec = _demo_spec()
+    spec.provider = provider
+    spec.components = [
+        Component(id=name, service=service, provider=provider, label=name, config={"count": count})
+        for name, count in (
+            ("range", 1),
+            ("str", 1),
+            ("web", 3),
+            ("web-1", 1),
+            ("web-replica-2", 1),
+            ("worker-replica-1-2", 1),
+        )
+    ]
+
+    program = ast.parse(export_spec(spec, "pulumi-python"))
+    assert (
+        sum(
+            name.name == "pulumi"
+            for statement in program.body
+            if isinstance(statement, ast.Import)
+            for name in statement.names
+        )
+        == 1
+    )
+    loop = next(statement for statement in program.body if isinstance(statement, ast.While))
+    instance = loop.body[-2].value
+    existing_instances = [
+        statement.value.args[0].value
+        for statement in program.body
+        if isinstance(statement, (ast.Assign, ast.Expr))
+        and isinstance(statement.value, ast.Call)
+        and isinstance(statement.value.func, ast.Attribute)
+        and statement.value.func.attr == instance.func.attr
+    ]
+    assert ast.unparse(instance.args[0]) == (
+        "'web' if web_replica == 0 else 'web-replica-1-' + '{}'.format(web_replica + 1)"
+    )
+    assert existing_instances == ["range", "str", "web-1", "web-replica-2", "worker-replica-1-2"]
+    if provider == "azure":
+        nic = loop.body[0].value
+        assert ast.unparse(nic.args[0]) == (
+            "'web-nic' if web_replica == 0 else 'web-nic-replica-' + '{}'.format(web_replica + 1)"
+        )
+        os_profile = next(keyword.value for keyword in instance.keywords if keyword.arg == "os_profile")
+        computer_name = next(keyword.value for keyword in os_profile.keywords if keyword.arg == "computer_name")
+        assert ast.unparse(computer_name) == (
+            "'web' if web_replica == 0 else 'web-replica-1-' + '{}'.format(web_replica + 1)"
+        )
+
+    typescript = export_spec(spec, "pulumi-ts")
+    name = 'web_replica === 0 ? "web" : "web-replica-1-" + (web_replica + 1)'
+    assert f"Instance({name}," in typescript or f"VirtualMachine({name}," in typescript
+    if provider == "azure":
+        assert 'web_replica === 0 ? "web-nic" : "web-nic-replica-" + (web_replica + 1)' in typescript
+        assert f"computerName: {name}" in typescript
+    if provider != "aws":
+        terraform = export_spec(spec, "terraform")
+        assert 'count.index == 0 ? "web" : format("%s%d", "web-replica-1-", count.index + 1)' in terraform
+        if provider == "azure":
+            assert 'count.index == 0 ? "web-nic" : format("%s%d", "web-nic-replica-", count.index + 1)' in terraform
+
+
+def test_gcp_long_vm_replica_names_are_bounded_and_unique_across_exporters():
+    names = ["a" * 63, "a" * 62 + "b"]
+    spec = ArchSpec(
+        name="Long Compute Engine names",
+        provider="gcp",
+        region="us-central1",
+        components=[
+            Component(id=name, provider="gcp", service="compute_engine", label=name, config={"count": 3})
+            for name in names
+        ],
+    )
+
+    def emitted_names():
+        hcl = export_spec(spec, "terraform")
+        pairs = re.findall(r'name\s*= count.index == 0 \? "([a-z-]+)" : format\("%s%d", "([a-z0-9-]+)",', hcl)
+        assert [name for name, _ in pairs] == names
+        python = export_spec(spec, "pulumi-python")
+        ts = export_spec(spec, "pulumi-ts")
+        for name, prefix in pairs:
+            assert f'name="{name}" if {name}_replica == 0 else "{prefix}"' in python
+            assert f'name: {name}_replica === 0 ? "{name}" : "{prefix}"' in ts
+        replicas = [f"{prefix}{index}" for _, prefix in pairs for index in (2, 3)]
+        assert len(set(replicas)) == len(replicas)
+        assert not set(replicas).intersection(names)
+        assert all(re.fullmatch(r"[a-z][a-z0-9-]{0,61}[a-z0-9]", name) for name in replicas)
+        return replicas
+
+    replicas = emitted_names()
+    spec.components.append(Component(id=replicas[0], provider="gcp", service="compute_engine", label="Existing VM"))
+    renamed = emitted_names()
+    assert replicas[0] not in renamed
+    assert renamed[2:] == replicas[2:]
+
+
+def test_an_azure_vm_name_stays_within_the_limit_of_azure():
+    vm = Component(id="a" * 60, provider="azure", service="virtual_machines", label="VM", config={"count": 3})
+    hcl = export_spec(ArchSpec(name="Long names", provider="azure", components=[vm]), "terraform")
+    machine = hcl.partition('"azurerm_linux_virtual_machine"')[2]
+    [prefix] = re.findall(r'name\s*= count.index == 0 \? "a{60}" : format\("%s%d", "([a-z0-9-]+)",', machine)
+    assert len(f"{prefix}100") <= 64
+
+
+@pytest.mark.parametrize("component_id", ["aws", "amazon_linux_ami"])
+def test_scaled_aws_components_do_not_rebind_shared_lookups(component_id):
+    spec = ArchSpec(
+        name="AWS Python names",
+        provider="aws",
+        region="us-east-1",
+        components=[
+            Component(id=component_id, provider="aws", service="ec2", label="First VM", config={"count": 2}),
+            Component(id="after", provider="aws", service="ec2", label="Later VM"),
+        ],
+    )
+    program = ast.parse(export_spec(spec, "pulumi-python"))
+    loop_index = next(index for index, statement in enumerate(program.body) if isinstance(statement, ast.While))
+    constructed = []
+
+    def instance(name, **kwargs):
+        constructed.append(name)
+        return object()
+
+    ec2 = SimpleNamespace(
+        Instance=instance,
+        InstanceMetadataOptionsArgs=dict,
+        InstanceRootBlockDeviceArgs=dict,
+    )
+    resources = ast.Module(body=program.body[loop_index - 1 : loop_index + 2], type_ignores=[])
+    scope = {"aws": SimpleNamespace(ec2=ec2), "amazon_linux_ami": SimpleNamespace(value="mock-ami")}
+    exec(compile(resources, "<aws resource declarations>", "exec"), scope)
+    assert constructed == [component_id, f"{component_id}-replica-2", "after"]
+    assert "new aws.ec2.Instance(" in export_spec(spec, "pulumi-ts")
 
 
 def test_pulumi_python_in_supported_formats():
@@ -215,6 +356,8 @@ def test_pulumi_preview_support_matches_the_exported_catalog(target, typescript,
     [
         ("s3", {}, False),
         ("ec2", {}, False),
+        ("ec2", {"count": 0}, False),
+        ("ec2", {"count": 3}, False),
         ("alb", {}, True),
         ("nlb", {}, True),
         ("eks", {}, True),
@@ -235,9 +378,10 @@ def test_aws_pulumi_only_emits_lookups_used_by_resources(
     assert (subnet_reference in output) == needs_subnets
     if needs_subnets:
         assert output.index(subnet_lookup) < output.index(subnet_reference)
-    assert (ami_lookup in output) == (service == "ec2")
-    assert (ami_reference in output) == (service == "ec2")
-    if service == "ec2":
+    needs_ami = service == "ec2" and config.get("count") != 0
+    assert (ami_lookup in output) == needs_ami
+    assert (ami_reference in output) == needs_ami
+    if needs_ami:
         assert output.index(ami_lookup) < output.index(ami_reference)
 
 

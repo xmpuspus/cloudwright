@@ -14,6 +14,8 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from cloudwright.quantities import read_settings
+
 # Connection kinds — describes the shape of the interaction, not just protocol/port.
 # Used by exporters to choose between sync HTTP, queue-based async, streaming, etc.
 ConnectionKind = Literal["sync_request", "async_event", "stream", "replication", "batch"]
@@ -51,6 +53,11 @@ class Component(BaseModel):
             raise ValueError(f"Component id {v!r} is not IaC-safe (must match [a-zA-Z_][a-zA-Z0-9_-]*)")
         return v
 
+    @field_validator("config")
+    @classmethod
+    def read_config(cls, v: dict[str, Any]) -> dict[str, Any]:
+        return read_settings(v)
+
 
 class Connection(BaseModel):
     source: str
@@ -58,7 +65,7 @@ class Connection(BaseModel):
     label: str = ""
     protocol: str | None = None
     port: int | None = None
-    estimated_monthly_gb: float | None = None
+    estimated_monthly_gb: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     # Interaction shape (audit finding #18). Optional for back-compat with
     # specs created before v1.4 — None means "unspecified, treat as sync".
     kind: ConnectionKind | None = None
@@ -99,6 +106,7 @@ class ComponentCost(BaseModel):
     # region; "low" = formula/fallback, not catalog data at all.
     confidence: str = "high"
     estimated: bool = False  # True when price comes from a fallback, not catalog data
+    region: str | None = None  # The region of the export, which a component can choose for itself
 
 
 class CostEstimate(BaseModel):
@@ -106,6 +114,8 @@ class CostEstimate(BaseModel):
     breakdown: list[ComponentCost] = Field(default_factory=list)
     data_transfer_monthly: float = 0.0
     currency: str = "USD"
+    pricing_tier: str | None = None
+    workload_profile: str | None = None
     # Historically stamped with date.today(), which claimed same-day freshness
     # for pricing data that may be months stale. Now set from the catalog's own
     # refresh timestamp when available (see CostEngine.estimate), falling back
@@ -117,11 +127,16 @@ class CostEstimate(BaseModel):
     pricing_confidence_detail: str = ""  # e.g. "17/20 line items catalog-backed"
     region: str = "us-east-1"
     region_multiplier: float = 1.0  # multiplier applied relative to us-east-1 baseline
+    unpriced_components: list[str] = Field(default_factory=list)
+    omitted_transfer_connections: list[int] = Field(default_factory=list)
+    defaulted_transfer_connections: list[int] = Field(default_factory=list)
 
 
 class Alternative(BaseModel):
     provider: str
-    monthly_total: float
+    monthly_total: float | None = None
+    total_complete: bool = True
+    priced_subtotal: float | None = None
     spec: ArchSpec | None = None
     key_differences: list[str] = Field(default_factory=list)
     # Propagated from the alternative's own CostEstimate so cross-provider

@@ -117,7 +117,7 @@ class TestTerraformExporter:
             ("northamerica-northeast1", {}, ["northamerica-northeast1"]),
             ("eastus", {}, []),
             ("westus2", {}, []),
-            ("us-central1-a", {}, []),
+            ("us-central1-a", {}, ["us-central1"]),
         ],
     )
     def test_the_google_provider_gets_only_a_gcp_region(self, region, metadata, expected):
@@ -279,6 +279,67 @@ def test_a_cloudformation_component_keeps_the_key_that_it_had():
     resources = yaml.safe_load(render(ArchSpec(name="x", components=parts)))["Resources"]
     named = {key: resource["Properties"]["Tags"][0]["Value"] for key, resource in resources.items()}
     assert named == {"OrdersDb": "orders-db", "OrdersDb3": "orders_db", "OrdersDb2": "orders_db2"}
+
+
+def test_cloudformation_creates_each_machine_of_a_vm_count():
+    from cloudwright.exporter.cloudformation import render
+
+    def machines(label="VM", **counts):
+        config = {"machine_type": "m5.large"}
+        parts = [
+            Component(id=i, service="ec2", provider="aws", label=label, config={**config, "count": count})
+            for i, count in counts.items()
+        ]
+        text = render(ArchSpec(name="x", components=parts))
+        assert "&id" not in text
+        resources = yaml.safe_load(text)["Resources"]
+        assert all(resource["Properties"]["InstanceType"] == "m5.large" for resource in resources.values())
+        return list(resources)
+
+    assert machines(web=3) == ["Web", "WebReplica2", "WebReplica3"]
+    assert machines(web=0, api=1) == ["Api"]
+    assert machines(web=2, web_replica2=1) == ["Web", "WebReplica3", "WebReplica2"]
+    assert len(machines(web=500)) == 500
+    with pytest.raises(ValueError, match="at most 500 resources and 1 MB"):
+        machines(web=10**9)
+    with pytest.raises(ValueError, match="only VMs with a count of zero"):
+        machines(web=0)
+
+
+def test_a_cloudformation_template_is_not_refused_for_a_setting_that_it_does_not_hold():
+    from cloudwright.exporter.cloudformation import render
+
+    config = {"count": 100, "user_data": "x" * 12_000}
+    part = Component(id="web", service="ec2", provider="aws", label="Web", config=config)
+    assert len(render(ArchSpec(name="x", components=[part]))) < 50_000
+
+
+@pytest.mark.parametrize(
+    ("name", "component_id", "label", "count"),
+    [
+        ("x", "web", "x" * 100_000, 400),
+        ("x", "w" * 100_000, "Web", 400),
+        # The copies have fewer characters than the limit, and more bytes.
+        ("x", "web", "é" * 60_000, 9),
+        ("x" * 560_000, "web", "Web", 1),
+    ],
+    ids=["label", "id", "bytes", "name"],
+)
+def test_a_cloudformation_template_stays_within_one_megabyte(monkeypatch, name, component_id, label, count):
+    from cloudwright.exporter import cloudformation
+
+    def export(count, label=label):
+        config = {"count": count}
+        part = Component(id=component_id, service="ec2", provider="aws", label=label, config=config)
+        return cloudformation.render(ArchSpec(name=name, components=[part]))
+
+    if count > 1:
+        assert len(export(1)) < 1_000_000
+    if count == 400:
+        # The refusal comes before the copies fill the memory.
+        monkeypatch.setattr(cloudformation.yaml, "dump", None)
+    with pytest.raises(ValueError, match="at most 500 resources and 1 MB"):
+        export(count)
 
 
 class TestMermaidExporter:

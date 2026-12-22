@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade warning for exports over existing resources
+
+Read the plan before you apply a new export over old resources.
+A cloud resource cannot move to another region. Terraform and Pulumi replace it.
+A replaced database or bucket can lose its data.
+
+- **An Azure export can move its resource group.** Before, it always used East US. An Azure design now exports
+  its own region, such as `northeurope`, `eastus2` or `westeurope`. A region name without the Azure form, such as
+  `us-east-1` or `North Europe`, still gives East US.
+- **A Google Cloud export can move resources to the region of the design.** Before, Compute Engine, GKE, Cloud Run,
+  Cloud Functions and Memorystore always used `us-central1` if the component did not set a place. They now follow a
+  Google Cloud region in the design, such as `europe-west4`. Cloud Storage and BigQuery also follow it outside the
+  United States, and use `US` inside.
+- **To keep one of these seven resources in its old place, set `region: us-central1` in its config.** A bucket or a
+  dataset then stays in `US`. Do not add the key to a Cloud SQL instance, because it already used the region of the
+  design. Before, only Memorystore read `region`. If another service in your design has this key, its resource can
+  also move.
+- **An RDS export now reads `storage_gb`, so an existing disk can grow.** Before, it read only `allocated_storage` and
+  used 20 GB without it. AWS cannot make the disk smaller again. To keep the old disk, set `allocated_storage: 20`.
+- **An ECS export now reads `count` if the design does not have `desired_count`.** Before, it started one task. To keep
+  one task, set `desired_count: 1`.
+- With an AWS or Azure region name in the design, such as `us-east-1`, these resources stay in `us-central1`. The
+  Terraform provider then uses `GOOGLE_REGION`, and a Pulumi export uses `us-central1`.
+- A Pulumi export now sets the region of each Cloud SQL instance. Before, the stack configuration set it.
+  If the two differ, Pulumi replaces the instance.
+- A Terraform export now puts a Cloud Storage bucket in its `location`. Before, it always used `US`.
+- A GKE export now reads `node_count` and `num_nodes`. A new node count can replace the cluster.
+- A CloudFormation export now creates one instance for each unit of an EC2 `count`. The first keeps its logical ID.
+- VM exports now read the size from older key names, and Cloud SQL exports read `instance_class` as the tier.
+  Both can change the size of an existing resource.
+- A Cloud SQL instance with `multi_az` now exports as regional, with backups.
+
 ### Web canvas
 
 - **The chat and Plan tab ask for the server key.** The browser tab keeps it. The canvas ignores
@@ -28,6 +60,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The server log replaces a model key, the server key and a proxy password with `[removed]`.** Earlier versions could
   write them to the log when a model request failed. Two examples are a key with a newline at its end, and a proxy
   password with an unescaped `#`. If you share or store server logs, look for these values and replace each one there.
+
+### Counts, regions and prices
+
+- **A VM `count` sets the number of instances.** This applies to EC2, Compute Engine and Azure virtual machines.
+  Before, an export created one. A count of zero creates none, so it removes an existing instance.
+- **A preview stops if the design has more than 200 VM instances.**
+- **A GKE export starts the nodes that the estimate prices.** Google starts the same number of nodes in each of the
+  three zones of a region. `node_count: 3` now gives one node in each zone, and `node_count: 4` gives six nodes in
+  both the export and the price. In a cluster with a zone as `location`, the number stays as written.
+  `initial_node_count` is the number in each zone.
+- **A Cloud SQL disk has 20 GB by default, and 10 GB at least.** Terraform and Pulumi ignore later size changes.
+- **An RDS disk and an ECS task count are the same in the price and the export.** An RDS disk has 20 GB at least, unless
+  the design sets `allocated_storage`. An ECS price without a count now covers one task. Before, it covered three. A
+  CloudFormation export creates only the ECS cluster, so it does not start a task.
+- **Pricing and exports say which value they refuse, and in which component.** VM, GKE node and ECS task counts must be
+  whole numbers. The same applies to the disk size of Cloud SQL and RDS. `availability_type` must be `ZONAL` or
+  `REGIONAL`. An export also refuses config text with a character such as `&` or `;`. The CLI and the MCP tools show
+  the reason. The web API returns 422 with it. The MCP cost tools now refuse a negative or non-numeric quantity, as the
+  CLI and the web API do.
+- **Cloudwright reads a count or a size in quotes as a number when it loads a design.** An example is `count: "3"`. A
+  null or blank value counts as a missing one, so an export and a price use the default. A list of WAF rules counts its
+  entries.
+- **A CloudFormation export stops at 500 resources or 1 MB, which are the limits of AWS.** It also stops if the only
+  parts that it can create are VMs with a count of zero, because a template needs a resource.
+- **A price covers the machines that the export creates.** A `workload_profile` name in the metadata does not change
+  the counts by itself. Use `--workload-profile` to see the price for another size.
+- **A comparison stays in the same part of the world.** A design in `europe-west4` compares with `eu-west-1`, not with
+  `us-east-1`. South America and Canada compare with the United States. `compare` shows the region of each provider.
+  `cost --compare` does not show it.
+- **A comparison with another cloud keeps the node count and the disk size of the design.** If GKE must start more
+  nodes, the list of differences shows both numbers. The MCP tool `compare_providers` no longer needs a model key.
+- A list or a mapping as a size or database class no longer stops an estimate. The estimate lists that
+  component as unpriced.
+- **`cloudwright cost` calculates the price again by default.** Use `--saved` to see the price in the file.
+- **A total with an unknown price says so.** The `cost` and `compare` commands show `Unknown` or a subtotal.
+  The web API and the MCP tool `estimate_cost` keep a numeric total. With `require_known`, they leave out a part without
+  a real price and list it in `unpriced_components`. Without it, that part has a placeholder price with low confidence.
+- **A price for a Google Cloud or Azure region without catalog prices has low confidence.** The estimate shows
+  the region. An AWS price for such a region has medium confidence at most.
+- **A typical price for a database or a cache has low confidence.** The estimate uses one if the design does not have a
+  class, or if the catalog does not have the class. Before, it looked like a catalog price. Cloud SQL without a tier has
+  the price of `db-f1-micro`, because the export creates that tier.
+- **`cost --focus` writes the region of each component.** It warns about each part without a price, because the CSV
+  does not have a row for it.
 
 ### Added
 
@@ -56,9 +132,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A GCP Terraform export applies the GCP region of the design, and its project if the design has one.** Before this
   change, Terraform ignored both. The export uses `gcp_region` from the metadata of the design. Without it, the export
   uses the region of the design if it has the form of a GCP region, such as `europe-west4`. With an AWS or Azure region,
-  `GOOGLE_REGION` applies. To set the project, add `gcp_project` to the metadata, or set `GOOGLE_PROJECT`. Compute Engine,
-  GKE, Cloud Run, Cloud Functions and Memorystore do not use this region. They use the location of the component, or
-  `us-central1`. Cloud Storage and BigQuery use `US`. If you already applied a GCP export, read the plan before you apply the new one.
+  `GOOGLE_REGION` applies. To set the project, add `gcp_project` to the metadata, or set `GOOGLE_PROJECT`. If you already
+  applied a GCP export, read the plan before you apply the new one.
 
 ### Fixed
 

@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING
 
 from cloudwright.exporter.terraform.common import _hcl_num, _hcl_quote
 from cloudwright.exporter.text import db_identifier
+from cloudwright.providers import vm_count
+from cloudwright.providers.aws import ec2_instance_type, ecs_task_count, rds_storage_gb
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -61,9 +63,11 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
     lines: list[str] = []
 
     if svc == "ec2":
-        instance_type = cfg.get("instance_type", "t3.medium")
+        instance_type = ec2_instance_type(cfg)
+        count = vm_count(cfg)
         lines += [
             f'resource "aws_instance" "{c.id}" {{',
+            *([f"  count         = {count}"] if count != 1 else []),
             "  ami           = data.aws_ssm_parameter.amazon_linux.value",
             f"  instance_type = {_hcl_quote(instance_type)}",
             "  subnet_id     = tolist(data.aws_subnets.default.ids)[0]",
@@ -93,7 +97,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             f"  identifier              = {_hcl_quote(db_identifier(c, spec.components, lower=True))}",
             f"  engine                  = {_hcl_quote(engine)}",
             f"  instance_class          = {_hcl_quote(instance_class)}",
-            f"  allocated_storage       = {_hcl_num(cfg.get('allocated_storage', 20), 20)}",
+            f"  allocated_storage       = {rds_storage_gb(cfg)}",
             "  username                = var.db_username",
             "  password                = var.db_password",
             # Safe-by-default hardening for FedRAMP / HIPAA / PCI baselines.
@@ -330,7 +334,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             f'resource "aws_ecs_service" "{c.id}_service" {{',
             f"  name            = {_hcl_quote(c.id + '-service')}",
             f"  cluster         = aws_ecs_cluster.{c.id}.id",
-            f"  desired_count   = {_hcl_num(cfg.get('desired_count', 1), 1)}",
+            f"  desired_count   = {ecs_task_count(cfg)}",
             f"  launch_type     = {_hcl_quote(launch_type)}",
             "  task_definition = var.task_definition_arn",
         ]

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
+from cloudwright.cost import MAX_COMPARISON_PROVIDERS, ProviderComparisonTarget
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
@@ -30,12 +31,25 @@ def register(mcp: FastMCP) -> None:
                 examples=["on_demand", "reserved_1yr", "reserved_3yr", "spot"],
             ),
         ] = "on_demand",
+        require_known: Annotated[
+            bool,
+            Field(
+                description=(
+                    "Leave a part without a real price out of the total, and list it in "
+                    "'unpriced_components'. Without this, such a part gets a placeholder price. "
+                    "A VM or a database on the wrong provider, or with an unreadable size, never has a price."
+                )
+            ),
+        ] = False,
     ) -> dict:
         """Estimate the monthly cloud bill for an architecture spec.
 
         Returns a structured estimate with per-component breakdown, total
         monthly cost, data-transfer costs, and currency. Deterministic: same
         spec + tier yields same result.
+
+        The total covers only the parts in `breakdown`. Tell the user about each
+        part in `unpriced_components`, and about each line with low `confidence`.
 
         When to use: You need the numeric bill for one architecture on one
         provider+tier combination. For multi-provider comparison of just the
@@ -45,11 +59,12 @@ def register(mcp: FastMCP) -> None:
         Behavior: Pure computation — no LLM, no network, no API costs. Works
         offline. Does not deploy or touch cloud resources.
         """
-        from cloudwright.cost import CostEngine
+        from cloudwright.cost import CostEngine, check_pricing_quantities
         from cloudwright.spec import ArchSpec
 
         spec = ArchSpec.model_validate(spec_json)
-        estimate = CostEngine().estimate(spec, pricing_tier=pricing_tier)
+        check_pricing_quantities(spec)
+        estimate = CostEngine().estimate(spec, pricing_tier=pricing_tier, require_known=require_known)
         return estimate.model_dump(exclude_none=True)
 
     @mcp.tool()
@@ -64,19 +79,26 @@ def register(mcp: FastMCP) -> None:
             ),
         ],
         providers: Annotated[
-            list[str],
+            list[ProviderComparisonTarget],
             Field(
+                max_length=MAX_COMPARISON_PROVIDERS,
                 description=(
                     "List of cloud providers to compare pricing across. Values: 'aws', 'gcp', 'azure', 'databricks'."
                 ),
                 examples=[["aws", "gcp", "azure"], ["aws", "gcp"]],
             ),
         ],
+        require_known: Annotated[
+            bool, Field(description="Return an unknown total when pricing is incomplete.")
+        ] = False,
     ) -> list[dict]:
         """Compare the monthly **cost totals** of an architecture across cloud providers.
 
-        Returns one numeric cost summary per provider (monthly total, per-component
-        breakdown, currency). Use this for cost-focused provider selection.
+        Returns one cost summary per provider. Incomplete prices retain a
+        priced subtotal. Require known prices to return an unknown monthly total
+        instead of the permissive numeric estimate, which can hold placeholder
+        prices. Tell the user about a low `pricing_confidence`, and about each
+        size or region change in `key_differences`.
 
         When to use vs `compare_providers`: This tool returns only **cost numbers**.
         `compare_providers` returns full alternative **architectures** (components,
@@ -87,9 +109,10 @@ def register(mcp: FastMCP) -> None:
         Behavior: Pure computation — no LLM, no network, no API costs. Uses the
         same offline catalog as `estimate_cost`. Does not deploy.
         """
-        from cloudwright.cost import CostEngine
+        from cloudwright.cost import CostEngine, check_pricing_quantities
         from cloudwright.spec import ArchSpec
 
         spec = ArchSpec.model_validate(spec_json)
-        comparisons = CostEngine().compare_providers(spec, providers)
-        return [c.model_dump(exclude_none=True) for c in comparisons]
+        check_pricing_quantities(spec)
+        comparisons = CostEngine().compare_providers(spec, providers, require_known=require_known)
+        return [c.model_dump(exclude_none=True) | {"monthly_total": c.monthly_total} for c in comparisons]

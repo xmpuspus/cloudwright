@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from cloudwright.providers.gcp import gke_node_count
+
 log = logging.getLogger(__name__)
 
 
@@ -51,11 +53,18 @@ def per_zone(config: dict[str, Any], base_rate: float = 0.50) -> float:
     return round(zone_cost + query_cost, 2)
 
 
+def rule_count(config: dict[str, Any]) -> float:
+    """Count the rules of a firewall. A design can hold their number, their names or one name."""
+    rules = config.get("rules", config.get("policies", 1))
+    if isinstance(rules, (list, dict)):
+        return len(rules)
+    return rules if type(rules) in (int, float) else 1
+
+
 def fixed_plus_request(config: dict[str, Any], base_rate: float = 5.0) -> float:
     """Fixed monthly + per-request (WAF, etc.)."""
-    rules = config.get("rules", config.get("policies", 1))
     monthly_requests = config.get("monthly_requests", 10_000_000)
-    fixed = rules * base_rate
+    fixed = rule_count(config) * base_rate
     request_cost = (monthly_requests / 1_000_000) * 0.60
     return round(fixed + request_cost, 2)
 
@@ -268,6 +277,10 @@ _FALLBACK_PRICES: dict[str, float] = {
 }
 
 
+def has_managed_fallback(service: str) -> bool:
+    return service in _FALLBACK_PRICES
+
+
 def default_managed_price(service: str, config: dict) -> float:
     """Fallback pricing when catalog doesn't have specific data."""
     base = _FALLBACK_PRICES.get(service, 10.0)
@@ -291,12 +304,12 @@ def default_managed_price(service: str, config: dict) -> float:
             count = int(count)
         except ValueError:
             count = 1
-    if count > 1:
+    if service != "gke" and count > 1:
         base = base * count
     storage_gb = config.get("storage_gb", 0)
     if storage_gb > 0:
         base += storage_gb * 0.10
-    node_count = config.get("node_count", config.get("num_nodes", 0))
-    if node_count > 1:
+    node_count = gke_node_count(config) if service == "gke" else config.get("node_count", config.get("num_nodes", 0))
+    if service == "gke" or node_count > 1:
         base = base * node_count
     return round(base, 2)

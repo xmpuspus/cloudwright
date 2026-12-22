@@ -1,9 +1,18 @@
 """Cloud provider service definitions and mappings."""
 
-from cloudwright.providers.aws import AWS_SERVICES
+from typing import TYPE_CHECKING
+
+from cloudwright.errors import SpecValueError
+from cloudwright.prompts import PROVIDER_SERVICES
+from cloudwright.providers.aws import AWS_SERVICES, ecs_task_count, rds_storage_gb
 from cloudwright.providers.azure import AZURE_SERVICES
 from cloudwright.providers.databricks import DATABRICKS_SERVICES
-from cloudwright.providers.gcp import GCP_SERVICES
+from cloudwright.providers.gcp import GCP_SERVICES, cloud_sql_availability, cloud_sql_storage_gb, gke_node_count
+from cloudwright.quantities import whole_number
+
+if TYPE_CHECKING:
+    from cloudwright.registry import ServiceRegistry
+    from cloudwright.spec import ArchSpec
 
 PROVIDERS = {
     "aws": AWS_SERVICES,
@@ -11,6 +20,22 @@ PROVIDERS = {
     "azure": AZURE_SERVICES,
     "databricks": DATABRICKS_SERVICES,
 }
+
+VM_SERVICES = {"aws": "ec2", "gcp": "compute_engine", "azure": "virtual_machines"}
+OBJECT_STORAGE_PROVIDERS = {"s3": "aws", "cloud_storage": "gcp", "blob_storage": "azure"}
+_EXTERNAL_ACTORS = {"users", "internet", "external", "client", "browser", "mobile"}
+
+
+def supports_service(provider: str, service: str, registry: "ServiceRegistry") -> bool:
+    """Accept native services, legacy architecture keys, and external actors."""
+    provider = provider.lower()
+    return (
+        registry.get(provider, service) is not None
+        or service in PROVIDERS.get(provider, {})
+        or service in PROVIDER_SERVICES.get(provider, set())
+        or service in _EXTERNAL_ACTORS
+    )
+
 
 # Cross-cloud service equivalence map: aws_key -> {gcp: key, azure: key}
 EQUIVALENCES = {
@@ -62,6 +87,31 @@ def get_equivalent(service: str, from_provider: str, to_provider: str) -> str | 
             return all_services.get(to_provider)
 
     return None
+
+
+def vm_count(config: dict) -> int:
+    """Read the number of VM instances, including an explicit zero."""
+    return whole_number(config.get("count", 1), "VM count")
+
+
+_EXPORTED_SIZES = {
+    **{part: (vm_count,) for part in VM_SERVICES.items()},
+    ("aws", "ecs"): (ecs_task_count,),
+    ("aws", "rds"): (rds_storage_gb,),
+    ("gcp", "cloud_sql"): (cloud_sql_storage_gb, cloud_sql_availability),
+    ("gcp", "gke"): (gke_node_count,),
+}
+
+
+def check_exported_sizes(spec: "ArchSpec") -> None:
+    """Refuse a count, a disk or a mode that an export cannot write, and show which component has it."""
+    for component in spec.components:
+        provider = (component.provider or spec.provider).lower()
+        try:
+            for read in _EXPORTED_SIZES.get((provider, component.service), ()):
+                read(component.config)
+        except SpecValueError as exc:
+            raise SpecValueError(f"{exc} Check {component.id}.") from None
 
 
 __all__ = [

@@ -8,8 +8,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.pulumi.common import _dns_name, _py_string, _var_name
+from cloudwright.exporter.pulumi.common import _dns_name, _py_string, _var_name, python_replica_name, python_replicas
+from cloudwright.exporter.replicas import ReplicaNames
 from cloudwright.exporter.text import db_identifier
+from cloudwright.providers import vm_count
+from cloudwright.providers.aws import ec2_instance_type, ecs_task_count, rds_storage_gb
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -35,7 +38,7 @@ SUPPORTED: set[str] = {
 }
 
 
-def render_resource(c: "Component", spec: "ArchSpec") -> str:
+def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | None = None) -> str:
     svc = c.service
     cfg = c.config
     var = _var_name(c, spec, typescript=False)
@@ -56,10 +59,16 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         ]
 
     elif svc == "ec2":
-        instance_type = cfg.get("instance_type", "t3.medium")
+        count = vm_count(cfg)
+        if count == 0:
+            # No instance means no AMI lookup either, so the program needs no AWS access for it.
+            return ""
+        instance_type = ec2_instance_type(cfg)
+        replicas = replicas or ReplicaNames(spec)
+        index = f"{var}_replica"
         lines += [
             f"{var} = aws.ec2.Instance(",
-            f"    {_py_string(c.id)},",
+            f"    {python_replica_name(c.id, count, index, replicas)},",
             f"    instance_type={_py_string(instance_type)},",
             "    ami=amazon_linux_ami.value,",
             "    metadata_options=aws.ec2.InstanceMetadataOptionsArgs(",
@@ -73,6 +82,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             f'    tags={{"Name": {_py_string(label)}}},',
             ")",
         ]
+        lines = python_replicas(lines, count, index)
 
     elif svc == "rds":
         engine = cfg.get("engine", "mysql")
@@ -84,7 +94,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             f"    identifier={_py_string(db_identifier(c, spec.components, lower=True))},",
             f"    engine={_py_string(engine)},",
             f"    instance_class={_py_string(instance_class)},",
-            f"    allocated_storage={int(cfg.get('allocated_storage', 20))},",
+            f"    allocated_storage={rds_storage_gb(cfg)},",
             "    username=db_username,",
             '    password=pulumi.Config().require_secret("dbPassword"),',
             "    storage_encrypted=True,",
@@ -275,7 +285,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
             f"    {_py_string(c.id + '-service')},",
             f"    name={_py_string(c.id + '-service')},",
             f"    cluster={var}_cluster.id,",
-            f"    desired_count={int(cfg.get('desired_count', 1))},",
+            f"    desired_count={ecs_task_count(cfg)},",
             f"    launch_type={_py_string(launch_type)},",
             "    task_definition=task_definition_arn,",
         ]

@@ -79,6 +79,72 @@ class TestCostEngine:
         estimate = engine.estimate(spec)
         assert estimate.monthly_total == 0.0
 
+    @pytest.mark.parametrize("selector", [42, ["m5.large"]])
+    @pytest.mark.parametrize(
+        ("provider", "service", "key"),
+        [
+            ("aws", "ec2", "instance_type"),
+            ("gcp", "compute_engine", "machine_type"),
+            ("azure", "virtual_machines", "size"),
+        ],
+    )
+    def test_strict_vm_pricing_leaves_an_explicit_invalid_selector_unpriced(self, provider, service, key, selector):
+        from cloudwright.cost import CostEngine
+
+        spec = ArchSpec(
+            name="Invalid VM size",
+            provider=provider,
+            components=[Component(id="web", provider=provider, service=service, label="Web", config={key: selector})],
+        )
+        estimate = CostEngine().estimate(spec, require_known=True)
+        assert estimate.unpriced_components == ["web"]
+        assert not estimate.breakdown
+
+    def test_case_insensitive_provider_preserves_vm_prices_and_transfer_classification(self):
+        from cloudwright.cost import CostEngine
+        from cloudwright.exporter.terraform import render
+
+        engine = CostEngine()
+        spec = _sample_spec()
+        spec.components[0].config["count"] = 2
+        spec.connections[0].estimated_monthly_gb = 100
+        lower = engine.estimate(spec, require_known=True)
+        spec.provider = "AWS"
+        spec.components[0].provider = "aWs"
+        upper = engine.estimate(spec, require_known=True)
+        assert upper.breakdown == lower.breakdown
+        assert upper.data_transfer_monthly == pytest.approx(lower.data_transfer_monthly)
+        assert upper.unpriced_components == []
+        assert 'resource "aws_instance" "web"' in render(spec)
+        spec.region = "eu-west-1"
+        [alternative] = engine.compare_providers(spec, ["AWS", "GCP", "gcp"], require_known=True)
+        assert alternative.provider == "gcp"
+        assert alternative.spec.region == "europe-west1"
+
+    def test_price_materializes_profile_defaults_in_the_saved_architecture(self):
+        from cloudwright.cost import CostEngine
+        from cloudwright.exporter.pulumi import render_pulumi_python, render_pulumi_ts
+        from cloudwright.exporter.terraform import render
+
+        source = _sample_spec()
+        source.components[2].config["storage_gb"] = 0
+        source.connections[1].estimated_monthly_gb = 0
+        snapshot = source.model_dump()
+        engine = CostEngine()
+        priced = engine.price(source, workload_profile="large", require_known=True)
+        assert source.model_dump() == snapshot
+        assert priced.components[0].config["count"] == 6
+        assert priced.components[2].config["storage_gb"] == 0
+        assert priced.connections[0].estimated_monthly_gb == 1000
+        assert priced.connections[1].estimated_monthly_gb == 0
+        assert priced.cost_estimate.defaulted_transfer_connections == [0]
+        assert priced.cost_estimate.workload_profile == "large"
+        assert "count=6" in render(priced).replace(" ", "")
+        assert "while web_replica < 6:" in render_pulumi_python(priced)
+        assert "web_replica < 6;" in render_pulumi_ts(priced)
+        reloaded = ArchSpec.model_validate_json(priced.model_dump_json())
+        assert engine.estimate(reloaded, require_known=True).monthly_total == priced.cost_estimate.monthly_total
+
 
 class TestPricingTiers:
     def test_on_demand_is_default(self):

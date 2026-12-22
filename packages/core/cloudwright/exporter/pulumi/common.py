@@ -26,7 +26,9 @@ from typing import TYPE_CHECKING
 
 import yaml
 
+from cloudwright.exporter.replicas import ReplicaNames
 from cloudwright.exporter.text import comment_text, quoted
+from cloudwright.providers import VM_SERVICES, vm_count
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -83,7 +85,7 @@ def _reserved_names(typescript: bool) -> frozenset[str]:
             *header(""),
             *aws.render_aws_preamble(needs_default_subnets=True, needs_default_ami=True),
             *gcp.render_gcp_preamble(spec),
-            *azure.render_azure_preamble(),
+            *azure.render_azure_preamble(spec),
         ]
     )
     if typescript:
@@ -94,8 +96,8 @@ def _reserved_names(typescript: bool) -> frozenset[str]:
 
 
 @lru_cache(maxsize=4)
-def _var_names(components: tuple[tuple[str, str, str], ...], typescript: bool) -> list[str]:
-    """One free variable name for each (provider, service, id) of a whole program.
+def _var_names(components: tuple[tuple[str, str, str, bool], ...], typescript: bool) -> list[str]:
+    """One free variable name for each (provider, service, id, looped) of a whole program.
 
     Components claim names in spec order. A component keeps its id as its name
     unless that name, or a name derived from it, is reserved or already claimed.
@@ -104,18 +106,21 @@ def _var_names(components: tuple[tuple[str, str, str], ...], typescript: bool) -
     """
     taken = set(_reserved_names(typescript))
     # The number of prefixes already tried for an id, so that equal ids do not try them again.
-    tried: Counter[tuple[str, tuple[str, ...]]] = Counter()
+    tried: Counter[tuple[str, tuple[str, ...], bool]] = Counter()
     names = []
-    for provider, service, identifier in components:
+    for provider, service, identifier, looped in components:
         plain = _TS_PY_VAR.sub("_", identifier)
         parts = _DERIVED_PARTS.get((provider, service), ())
         while True:
-            count = tried[plain, parts]
+            count = tried[plain, parts, looped]
             name = plain if count == 0 else f"_cw{count if count > 1 else ''}_{plain}"
             claimed = {name, *(name + part.capitalize() if typescript else f"{name}_{part}" for part in parts)}
+            if looped:
+                # The loop index has this form in both languages.
+                claimed.add(f"{name}_replica")
             if not claimed & taken and not name.startswith("__"):
                 break
-            tried[plain, parts] += 1
+            tried[plain, parts, looped] += 1
         names.append(name)
         taken |= claimed
     return names
@@ -123,8 +128,49 @@ def _var_names(components: tuple[tuple[str, str, str], ...], typescript: bool) -
 
 def _var_name(component: Component, spec: ArchSpec, *, typescript: bool) -> str:
     """The variable name for ``component``, free in the whole program that ``spec`` renders to."""
-    names = _var_names(tuple((c.provider.lower(), c.service, c.id) for c in spec.components), typescript)
+    keys = []
+    for c in spec.components:
+        provider = c.provider.lower()
+        keys.append((provider, c.service, c.id, VM_SERVICES.get(provider) == c.service and vm_count(c.config) != 1))
+    names = _var_names(tuple(keys), typescript)
     return next(name for other, name in zip(spec.components, names, strict=True) if other is component)
+
+
+def python_replica_name(name: str, count: int, index: str, replicas: ReplicaNames) -> str:
+    primary = _py_string(name)
+    if count == 1:
+        return primary
+    prefix = _py_string(replicas.prefix(name))
+    return f'{primary} if {index} == 0 else {prefix} + "{{}}".format({index} + 1)'
+
+
+def ts_replica_name(name: str, count: int, index: str, replicas: ReplicaNames) -> str:
+    primary = _ts_string(name)
+    if count == 1:
+        return primary
+    prefix = _ts_string(replicas.prefix(name))
+    return f"{index} === 0 ? {primary} : {prefix} + ({index} + 1)"
+
+
+def python_replicas(lines: list[str], count: int, index: str) -> list[str]:
+    if count == 1:
+        return lines
+    return [
+        f"{index} = 0",
+        f"while {index} < {count}:",
+        *(f"    {line}" if line else "" for line in lines),
+        f"    {index} += 1",
+    ]
+
+
+def ts_replicas(lines: list[str], count: int, index: str) -> list[str]:
+    if count == 1:
+        return lines
+    return [
+        f"for (let {index} = 0; {index} < {count}; {index}++) {{",
+        *(f"  {line}" if line else "" for line in lines),
+        "}",
+    ]
 
 
 def _dns_name(component_id: str) -> str:
@@ -140,7 +186,7 @@ def aws_preamble_lookups(spec: ArchSpec) -> tuple[bool, bool]:
         or (component.service == "ecs" and component.config.get("launch_type", "FARGATE") == "FARGATE")
         for component in components
     )
-    needs_default_ami = any(component.service == "ec2" for component in components)
+    needs_default_ami = any(component.service == "ec2" and vm_count(component.config) > 0 for component in components)
     return needs_default_subnets, needs_default_ami
 
 

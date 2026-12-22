@@ -106,6 +106,30 @@ def test_component_defaults():
     assert comp.description == ""
 
 
+def test_a_component_reads_its_settings_when_the_design_loads():
+    written = {
+        "count": "3",
+        "storage_gb": " 2.5 ",
+        "node_count": "3 nodes",
+        "engine_version": "15",
+        "tier": None,
+        "instance_type": " ",
+        "multi_az": False,
+        "min_instances": 0,
+    }
+    comp = Component(id="part", service="ec2", provider="aws", label="Part", config=written)
+    assert comp.config == {
+        "count": 3,
+        "storage_gb": 2.5,
+        "node_count": "3 nodes",
+        "engine_version": "15",
+        "multi_az": False,
+        "min_instances": 0,
+    }
+    assert type(comp.config["count"]) is int
+    assert ArchSpec.from_yaml(ArchSpec(name="x", components=[comp]).to_yaml()).components[0] == comp
+
+
 def test_connection_optional_fields():
     conn = Connection(source="a", target="b")
     assert conn.label == ""
@@ -129,6 +153,13 @@ def test_alternative():
     alt = Alternative(provider="gcp", monthly_total=450.0, key_differences=["Cloud SQL instead of RDS"])
     assert alt.provider == "gcp"
     assert len(alt.key_differences) == 1
+
+
+def test_partial_alternative_round_trips_when_the_monthly_total_is_unknown():
+    partial = Alternative(provider="gcp", total_complete=False, priced_subtotal=42)
+    spec = ArchSpec(name="Comparison", alternatives=[partial])
+    assert ArchSpec.model_validate_json(spec.to_json()).alternatives == [partial]
+    assert ArchSpec.from_yaml(spec.to_yaml()).alternatives == [partial]
 
 
 def test_diff_result():

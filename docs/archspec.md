@@ -157,6 +157,47 @@ When an architecture is generated from a pre-computed template (instead of a ful
 
 Threshold behavior: >= 0.7 uses template directly, 0.5-0.7 uses template as seed with LLM refinement, < 0.5 full LLM design.
 
+## Saved workload profiles
+
+Cloudwright records the values a workload profile adds in `metadata.workload_defaults`.
+Keep this metadata with a saved architecture so an explicit profile change can replace earlier
+defaults. Repricing preserves authored quantities, including zero, and edits to the recorded values.
+
+## Cloud SQL storage
+
+A positive whole-number `config.storage_gb` sets the disk size for new instances in the Terraform and
+Pulumi exports and the storage quantity in the estimate. The default is 20 GB, and the smallest disk
+is 10 GB. Zero requests a compute-only estimate and leaves storage allocation to the provider. The
+exports keep automatic growth and ignore later disk-size differences on existing instances. Resize an
+existing disk using your database change process.
+
+## RDS storage and ECS tasks
+
+For `rds`, `config.storage_gb` sets the disk size in the exports and the estimate. The default is 20 GB, and the
+exports use 20 GB for a smaller value. `config.allocated_storage` sets the exact size and comes first. AWS can make a
+disk larger, but not smaller.
+
+For `ecs`, `config.desired_count` sets the number of tasks. Without it, `config.count` sets the number. The default is
+one task. A CloudFormation export creates only the cluster.
+
+## Google Cloud places and GKE nodes
+
+A Google Cloud resource follows the region of the design. With an AWS or Azure region name, such as `us-east-1`, it
+goes to `us-central1`. To put one resource in another region, set `config.region`. These services also read the setting
+that Google uses:
+
+| Service | Setting |
+|---|---|
+| `compute_engine` | `zone` |
+| `gke`, `cloud_run`, `cloud_functions`, `cloud_storage`, `bigquery` | `location` |
+
+For a region in the United States, `cloud_storage` and `bigquery` use `US`. Set `location` to choose one
+region there.
+
+For `gke`, `node_count` is the total that you want. A cluster in a region has the same number of nodes
+in each of three zones, so the export and the estimate round the total up to a multiple of three.
+`initial_node_count` is the number of nodes in each zone.
+
 ## Export Formats
 
 - **Terraform** — Valid HCL with provider blocks, resources, variables, outputs

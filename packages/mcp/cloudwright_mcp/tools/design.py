@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
+from cloudwright.cost import MAX_COMPARISON_PROVIDERS, ProviderComparisonTarget
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
@@ -152,8 +153,9 @@ def register(mcp: FastMCP) -> None:
             ),
         ],
         providers: Annotated[
-            list[str],
+            list[ProviderComparisonTarget],
             Field(
+                max_length=MAX_COMPARISON_PROVIDERS,
                 description=(
                     "List of target provider slugs to compare against. Values: 'aws', "
                     "'gcp', 'azure', 'databricks'. Returns one result per target."
@@ -173,12 +175,17 @@ def register(mcp: FastMCP) -> None:
         `compare_provider_costs` returns only numeric **cost totals** per
         provider — use that when you only care about the bill, not the shape.
 
-        Behavior: Calls an LLM to resolve ambiguous service mappings where the
-        static equivalence table is insufficient. Does not deploy.
+        The totals can hold placeholder prices. Tell the user about a low
+        `pricing_confidence`, and about each service without an equivalent and
+        each size or region change in `key_differences`.
+
+        Behavior: Pure computation — no LLM, no network, no API costs. Uses the
+        static equivalence table. Does not deploy.
         """
-        from cloudwright.architect import Architect
+        from cloudwright.cost import CostEngine, check_pricing_quantities
         from cloudwright.spec import ArchSpec
 
         spec = ArchSpec.model_validate(spec_json)
-        alternatives = Architect().compare(spec, providers)
+        check_pricing_quantities(spec)
+        alternatives = CostEngine().compare_providers(spec, providers)
         return [a.model_dump(exclude_none=True) for a in alternatives]

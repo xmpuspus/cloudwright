@@ -9,8 +9,12 @@ import logging
 import time
 
 from cloudwright import ArchSpec
+from cloudwright.catalog import _PRICING_MULTIPLIERS
+from cloudwright.cost import MAX_COMPARISON_PROVIDERS, VALID_WORKLOAD_PROFILES, check_pricing_quantities
+from cloudwright.errors import SpecValueError
+from cloudwright.providers import PROVIDERS
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 import cloudwright_web.singletons as _singletons
 from cloudwright_web.middleware import check_api_key, check_component_limit, check_rate_limit
@@ -24,15 +28,22 @@ class _SpecCache:
 
     def __init__(self, ttl_seconds: int = 3600):
         self._ttl = ttl_seconds
-        self._cost_cache: dict[str, tuple[float, object]] = {}
+        self._cost_cache: dict[tuple[str, bool, str, str | None], tuple[float, object]] = {}
         self._validate_cache: dict[str, tuple[float, object]] = {}
 
     def _hash(self, spec_dict: dict) -> str:
-        key_data = {k: v for k, v in spec_dict.items() if k not in ("cost_estimate", "metadata")}
+        key_data = {k: v for k, v in spec_dict.items() if k != "cost_estimate"}
         return hashlib.sha256(json.dumps(key_data, sort_keys=True).encode()).hexdigest()[:16]
 
-    def get_cost(self, spec_dict: dict):
-        h = self._hash(spec_dict)
+    def get_cost(
+        self,
+        spec_dict: dict,
+        *,
+        require_known: bool = False,
+        pricing_tier: str = "on_demand",
+        workload_profile: str | None = None,
+    ):
+        h = (self._hash(spec_dict), require_known, pricing_tier, workload_profile)
         if h in self._cost_cache:
             ts, result = self._cost_cache[h]
             if time.time() - ts < self._ttl:
@@ -40,8 +51,16 @@ class _SpecCache:
             del self._cost_cache[h]
         return None
 
-    def set_cost(self, spec_dict: dict, result):
-        h = self._hash(spec_dict)
+    def set_cost(
+        self,
+        spec_dict: dict,
+        result,
+        *,
+        require_known: bool = False,
+        pricing_tier: str = "on_demand",
+        workload_profile: str | None = None,
+    ):
+        h = (self._hash(spec_dict), require_known, pricing_tier, workload_profile)
         self._cost_cache[h] = (time.time(), result)
         if len(self._cost_cache) > 100:
             oldest = min(self._cost_cache, key=lambda k: self._cost_cache[k][0])
@@ -69,7 +88,32 @@ cache = _SpecCache()
 
 class CostRequest(BaseModel):
     spec: dict
-    compare_providers: list[str] = Field(default_factory=list)
+    compare_providers: list[str] = Field(default_factory=list, max_length=MAX_COMPARISON_PROVIDERS)
+    require_known: bool = False
+    pricing_tier: str = "on_demand"
+    workload_profile: str | None = None
+
+    @field_validator("compare_providers")
+    @classmethod
+    def validate_compare_providers(cls, values: list[str]) -> list[str]:
+        providers = [value.strip().lower() for value in values]
+        if any(provider not in PROVIDERS for provider in providers):
+            raise ValueError("Unsupported comparison provider")
+        return providers
+
+    @field_validator("pricing_tier")
+    @classmethod
+    def validate_pricing_tier(cls, value: str) -> str:
+        if value not in _PRICING_MULTIPLIERS:
+            raise ValueError("Unsupported pricing tier")
+        return value
+
+    @field_validator("workload_profile")
+    @classmethod
+    def validate_workload_profile(cls, value: str | None) -> str | None:
+        if value is not None and value not in VALID_WORKLOAD_PROFILES:
+            raise ValueError("Unsupported workload profile")
+        return value
 
 
 @router.post("/cost")
@@ -79,33 +123,36 @@ async def cost(req: CostRequest, request: Request):
         return err
     try:
         spec_dict = req.spec
-        cached = cache.get_cost(spec_dict)
-        if cached is not None:
-            result: dict = {"estimate": cached}
-            if req.compare_providers:
-                spec = ArchSpec.model_validate(spec_dict)
-                if err := check_component_limit(spec):
-                    return err
-                architect = _singletons.get_architect()
-                alternatives = await asyncio.to_thread(architect.compare, spec, req.compare_providers)
-                result["alternatives"] = [a.model_dump(exclude_none=True) for a in alternatives]
-            return result
-
-        engine = _singletons.get_cost_engine()
         spec = ArchSpec.model_validate(spec_dict)
         if err := check_component_limit(spec):
             return err
-        estimate = await asyncio.to_thread(engine.estimate, spec)
-        cache.set_cost(spec_dict, estimate.model_dump())
-
-        result = {"estimate": estimate.model_dump()}
-
+        check_pricing_quantities(spec)
+        pricing = {
+            "require_known": req.require_known,
+            "pricing_tier": req.pricing_tier,
+            "workload_profile": req.workload_profile,
+        }
+        cached = cache.get_cost(spec_dict, **pricing)
+        if cached is None:
+            estimate = await asyncio.to_thread(_singletons.get_cost_engine().estimate, spec, **pricing)
+            cached = estimate.model_dump()
+            cache.set_cost(spec_dict, cached, **pricing)
+        result = {"estimate": cached}
         if req.compare_providers:
-            architect = _singletons.get_architect()
-            alternatives = await asyncio.to_thread(architect.compare, spec, req.compare_providers)
-            result["alternatives"] = [a.model_dump(exclude_none=True) for a in alternatives]
+            alternatives = await asyncio.to_thread(
+                _singletons.get_cost_engine().compare_providers, spec, req.compare_providers, **pricing
+            )
+            result["alternatives"] = [
+                {**alt.model_dump(exclude_none=True), "monthly_total": alt.monthly_total} for alt in alternatives
+            ]
 
         return result
+    except HTTPException:
+        raise
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail="Invalid ArchSpec for pricing.") from exc
+    except SpecValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as e:
         log.exception("Cost endpoint failed")
         raise HTTPException(status_code=500, detail="Internal server error") from e

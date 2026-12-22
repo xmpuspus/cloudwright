@@ -1,5 +1,8 @@
 """GCP service definitions."""
 
+from cloudwright.errors import SpecValueError
+from cloudwright.quantities import whole_number
+
 GCP_SERVICES = {
     "compute_engine": {
         "name": "Google Compute Engine",
@@ -149,3 +152,57 @@ GCP_SERVICES = {
         "default_config": {"monthly_steps": 1_000_000},
     },
 }
+
+
+GKE_NODE_COUNT_KEYS = ("initial_node_count", "node_count", "num_nodes")
+GKE_ZONES_NOTE = "A cluster in a region starts this number of nodes in each of three zones."
+
+
+def gke_node_count(config: dict) -> int:
+    """Resolve the node count of the design, including legacy sizing keys."""
+    value = config.get("initial_node_count", config.get("node_count", config.get("num_nodes", 1)))
+    return whole_number(value, "GKE node count")
+
+
+def compute_machine_type(config: dict) -> object:
+    """Read the machine type before older instance type and VM size aliases."""
+    default = GCP_SERVICES["compute_engine"]["default_config"]["instance_type"]
+    return config.get("machine_type", config.get("instance_type", config.get("vm_size", default)))
+
+
+def cloud_sql_tier(config: dict) -> str:
+    """Use the deployment tier, including the legacy instance class alias."""
+    return config.get("tier", config.get("instance_class", "db-f1-micro"))
+
+
+def cloud_sql_storage_gb(config: dict) -> int:
+    """Resolve Cloud SQL sizing, including an explicit compute-only quote."""
+    size = whole_number(config.get("storage_gb", 20), "Cloud SQL storage in GB")
+    # Google gives a disk at least 10 GB, so the export and the price use 10 for a smaller one.
+    return max(size, 10) if size else 0
+
+
+def cloud_sql_availability(config: dict) -> str | None:
+    """Resolve an explicit availability mode before the legacy HA flag."""
+    availability = config.get("availability_type")
+    if availability is None:
+        return "REGIONAL" if config.get("multi_az") is True else None
+    normalized = str(availability).strip().upper()
+    if normalized not in {"ZONAL", "REGIONAL"}:
+        raise SpecValueError("Cloud SQL availability_type must be ZONAL or REGIONAL.")
+    return normalized
+
+
+def cloud_sql_multi_az(config: dict) -> bool:
+    """Check whether the effective Cloud SQL configuration supports Multi-AZ."""
+    try:
+        return cloud_sql_availability(config) == "REGIONAL"
+    except ValueError:
+        return False
+
+
+def cloud_sql_recovery_setting(database_version: object) -> str:
+    """Use binary logging for MySQL and point-in-time recovery otherwise."""
+    if str(database_version).upper().startswith("MYSQL"):
+        return "binary_log_enabled"
+    return "point_in_time_recovery_enabled"

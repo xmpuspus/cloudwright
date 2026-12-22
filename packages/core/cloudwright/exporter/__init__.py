@@ -7,6 +7,9 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from cloudwright.errors import SpecValueError
+from cloudwright.providers import check_exported_sizes
+
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec
 
@@ -27,6 +30,17 @@ FORMATS = (
     "compliance",
     "html",
 )
+_INFRASTRUCTURE_FORMATS = {
+    "terraform",
+    "opentofu",
+    "tofu",
+    "pulumi-ts",
+    "pulumi-typescript",
+    "pulumi-python",
+    "pulumi-py",
+    "cloudformation",
+    "cfn",
+}
 
 
 class ExporterPlugin(ABC):
@@ -73,7 +87,7 @@ def validate_export_config(config: dict, path: str = "") -> None:
             validate_export_config(value, field_path)
         elif isinstance(value, str):
             if _DANGEROUS_PATTERNS.search(value):
-                raise ValueError(
+                raise SpecValueError(
                     f"Config field {field_path!r} contains dangerous characters: {value!r}. "
                     "Values must not contain shell metacharacters (;|&`$()${})."
                 )
@@ -86,11 +100,11 @@ def validate_export_config(config: dict, path: str = "") -> None:
                 if isinstance(item, dict):
                     validate_export_config(item, f"{field_path}[{i}]")
                 elif isinstance(item, str) and _DANGEROUS_PATTERNS.search(item):
-                    raise ValueError(f"Config field {field_path}[{i}] contains dangerous characters: {item!r}.")
+                    raise SpecValueError(f"Config field {field_path}[{i}] contains dangerous characters: {item!r}.")
                 elif isinstance(item, list):
                     validate_export_config({"_": item}, f"{field_path}[{i}]")
                 elif not isinstance(item, (bool, int, float, str, type(None))):
-                    raise ValueError(f"Config field {field_path}[{i}] has unsupported type: {type(item).__name__}.")
+                    raise SpecValueError(f"Config field {field_path}[{i}] has unsupported type: {type(item).__name__}.")
 
 
 def export_spec(
@@ -105,6 +119,8 @@ def export_spec(
     # Validate all component configs before exporting (prevents injection in any format)
     for comp in spec.components:
         validate_export_config(comp.config, path=f"component[{comp.id}].config")
+    if fmt in _INFRASTRUCTURE_FORMATS:
+        check_exported_sizes(spec)
 
     if fmt in ("terraform", "opentofu", "tofu"):
         # OpenTofu consumes the same generated HCL; the alias just signals intent.

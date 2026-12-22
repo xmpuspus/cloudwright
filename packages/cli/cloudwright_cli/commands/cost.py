@@ -8,9 +8,10 @@ import typer
 from cloudwright import ArchSpec
 from cloudwright.cost import CostEngine
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
-from cloudwright_cli.output import emit_success, is_json_mode
+from cloudwright_cli.output import emit_success, err_console, is_json_mode
 
 console = Console()
 
@@ -31,6 +32,7 @@ def cost(
             "Sets realistic defaults for request volumes, storage, node counts, and data transfer.",
         ),
     ] = None,
+    saved: Annotated[bool, typer.Option("--saved", help="Use the quote embedded in the file.")] = False,
     carbon: Annotated[
         bool,
         typer.Option("--carbon", help="Include a CO2e carbon footprint estimate."),
@@ -58,10 +60,16 @@ def cost(
     spec = ArchSpec.from_file(spec_file)
     tier = pricing_tier or "on_demand"
 
-    # Compute cost estimate if not present
-    if not spec.cost_estimate:
-        engine = CostEngine()
-        spec.cost_estimate = engine.estimate(spec, pricing_tier=tier, workload_profile=workload_profile)
+    if saved:
+        if spec.cost_estimate is None:
+            raise typer.BadParameter("This architecture has no saved quote.", param_hint="--saved")
+        if pricing_tier or workload_profile or compare:
+            raise typer.BadParameter(
+                "Saved quotes cannot be repriced or compared across providers.", param_hint="--saved"
+            )
+        tier = spec.cost_estimate.pricing_tier or tier
+    else:
+        spec = CostEngine().price(spec, pricing_tier=tier, workload_profile=workload_profile, require_known=True)
 
     # --focus: emit FOCUS CSV and exit
     if focus:
@@ -73,10 +81,21 @@ def cost(
             console.print(f"FOCUS CSV written to {output}")
         else:
             sys.stdout.write(csv_text)
+        if spec.cost_estimate.unpriced_components:
+            parts = escape(", ".join(spec.cost_estimate.unpriced_components))
+            err_console.print(
+                f"[yellow]Warning:[/yellow] the CSV has no row for {parts}, because the price is unknown."
+            )
         return
 
     if is_json_mode(ctx):
-        payload: dict = {"estimate": spec.cost_estimate.model_dump(exclude_none=True)}
+        estimate = spec.cost_estimate.model_dump(exclude_none=True)
+        if spec.cost_estimate.unpriced_components or spec.cost_estimate.omitted_transfer_connections:
+            estimate["priced_subtotal"] = estimate["monthly_total"]
+            estimate["total_complete"] = False
+        if spec.cost_estimate.unpriced_components:
+            estimate["monthly_total"] = None
+        payload: dict = {"estimate": estimate, "source": "saved" if saved else "current"}
         if carbon:
             from cloudwright.carbon import estimate_carbon
 
@@ -85,8 +104,8 @@ def cost(
         return
 
     if compare:
-        providers = [p.strip() for p in compare.split(",") if p.strip()]
-        _print_multi_cloud_table(spec, providers)
+        providers = [p.strip().lower() for p in compare.split(",") if p.strip()]
+        _print_multi_cloud_table(spec, providers, tier, workload_profile)
     else:
         _print_single_cost_table(spec)
 
@@ -107,6 +126,12 @@ def _print_single_cost_table(spec: ArchSpec) -> None:
         region_note = f" (region multiplier: {est.region_multiplier:.2f}x vs us-east-1)"
 
     title = f"Cost Breakdown — {spec.name}{region_note}"
+    if est.unpriced_components:
+        console.print(f"Total unknown. No price for {', '.join(est.unpriced_components)}.")
+    if est.omitted_transfer_connections:
+        console.print(f"Transfer volumes were unavailable for {len(est.omitted_transfer_connections)} connections.")
+    if est.unpriced_components or est.omitted_transfer_connections:
+        title += " (priced subtotal)"
     table = Table(title=title, show_footer=True)
     table.add_column("Component", style="cyan")
     table.add_column("Service")
@@ -140,18 +165,19 @@ def _print_single_cost_table(spec: ArchSpec) -> None:
         )
 
 
-def _print_multi_cloud_table(spec: ArchSpec, providers: list[str]) -> None:
-    all_providers = [spec.provider] + [p for p in providers if p != spec.provider]
+def _print_multi_cloud_table(
+    spec: ArchSpec, providers: list[str], pricing_tier: str, workload_profile: str | None
+) -> None:
+    all_providers = list(dict.fromkeys([spec.provider, *providers]))
     alternatives_map: dict = {spec.provider: spec}
 
     engine = CostEngine()
-    if not spec.cost_estimate:
-        spec.cost_estimate = engine.estimate(spec)
     with console.status("Computing alternatives..."):
-        alts = engine.compare_providers(spec, providers)
+        alts = engine.compare_providers(
+            spec, providers, pricing_tier=pricing_tier, workload_profile=workload_profile, require_known=True
+        )
         for alt in alts:
             if alt.spec:
-                alt.spec.cost_estimate = engine.estimate(alt.spec)
                 alternatives_map[alt.provider] = alt.spec
 
     table = Table(title=f"Multi-Cloud Comparison — {spec.name}")
@@ -172,25 +198,31 @@ def _print_multi_cloud_table(spec: ArchSpec, providers: list[str]) -> None:
                 row.append("-")
         table.add_row(*row)
 
-    # Totals row
     totals = []
+    subtotals = []
     confidences = []
     for p in all_providers:
         s = alternatives_map.get(p)
-        if s and s.cost_estimate:
-            totals.append(f"${s.cost_estimate.monthly_total:,.2f}")
-            confidences.append(s.cost_estimate.pricing_confidence)
-        else:
+        estimate = s.cost_estimate if s else None
+        if estimate is None:
             totals.append("-")
+            subtotals.append("-")
             confidences.append("-")
+            continue
+        complete = not (estimate.unpriced_components or estimate.omitted_transfer_connections)
+        amount = f"${estimate.monthly_total:,.2f}"
+        totals.append(amount if complete else "Unknown")
+        subtotals.append("-" if complete else amount)
+        confidences.append(estimate.pricing_confidence)
     table.add_section()
     table.add_row("[bold]TOTAL[/bold]", *totals)
+    if "Unknown" in totals:
+        table.add_row("Priced subtotal", *subtotals)
     table.add_row("[dim]Confidence[/dim]", *[f"[dim]{c}[/dim]" for c in confidences])
 
     console.print(table)
     console.print(
-        "[dim]Non-AWS totals lean heavily on formula/fallback pricing, not catalog data. "
-        "See the Confidence row above.[/dim]"
+        "[dim]A subtotal excludes unpriced components and unknown transfers. See the Confidence row above.[/dim]"
     )
 
 

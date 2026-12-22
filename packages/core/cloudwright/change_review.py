@@ -18,7 +18,7 @@ from cloudwright import __version__
 from cloudwright.cost import CostEngine, check_pricing_quantities
 from cloudwright.critique import CritiqueFinding, CritiqueReport
 from cloudwright.errors import SpecValueError
-from cloudwright.exporter.text import comment_text
+from cloudwright.exporter.text import quoted_names
 from cloudwright.spec import ArchSpec, ComponentCost, CostEstimate
 from cloudwright.validator import (
     COVERED_FRAMEWORKS,
@@ -33,7 +33,6 @@ _FRAMEWORKS = {"soc2": "SOC 2", "hipaa": "HIPAA", "pci-dss": "PCI-DSS", "fedramp
 _MISSING = object()
 _PRICING_ERRORS = (OSError, TypeError, ValueError, ArithmeticError, sqlite3.Error, RuntimeError)
 _MAX_VALUES, _MAX_TEXT = 200_000, 5_000_000
-_MAX_NAMES, _MAX_NAME = 10, 60
 GitSha = Annotated[str | None, Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")]
 Scope = Literal["spec", "component", "boundary", "connection"]
 Decision = Literal["advisory", "satisfied", "violated", "missing-evidence"]
@@ -228,11 +227,6 @@ class ChangeReview(BaseModel):
             f"{self.introduced_blockers} introduced blocking finding{'' if self.introduced_blockers == 1 else 's'}"
         )
         return f"{changes}. {price}. {blockers}."
-
-
-def plain_text(value: str | None) -> str:
-    """Text from a design that cannot add a line, a terminal code or an HTML tag to a report."""
-    return comment_text(value).replace("<", "\\u003c").replace(">", "\\u003e")
 
 
 def _check_size(*specs: ArchSpec | None) -> None:
@@ -587,11 +581,7 @@ def _compliance_check(
     if missing:
         reasons.append(f"Validator evidence missing from a reviewed revision: {', '.join(sorted(missing))}.")
     if uncovered:
-        # A name is design text. The quotes show a reader where it starts and ends.
-        names = ", ".join(plain_text(json.dumps(name[:_MAX_NAME])) for name in uncovered[:_MAX_NAMES])
-        if len(uncovered) > _MAX_NAMES:
-            names += f", and {len(uncovered) - _MAX_NAMES} more"
-        reasons.append(f"The design lists a framework that Cloudwright does not check: {names}.")
+        reasons.append(f"The design lists a framework that Cloudwright does not check: {quoted_names(uncovered)}.")
     if reasons:
         return ReviewCheck(name="compliance", status="unavailable", reason=" ".join(reasons)), frozenset(missing)
     check = ReviewCheck(

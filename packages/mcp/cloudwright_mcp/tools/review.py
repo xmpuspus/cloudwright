@@ -49,7 +49,8 @@ def register(mcp: FastMCP) -> None:
         free, with no LLM call.
 
         Returns `{'score': float, 'grade': str, 'findings': [...], 'blocking_count': int,
-        'summary': str}`. Findings are severity-ranked (critical/high first) and each
+        'not_covered': [str], 'summary': str}`. `not_covered` lists each framework that
+        Cloudwright does not check. Findings are severity-ranked (critical/high first) and each
         carries `source` ('scorer' | 'linter' | 'validator'), `code`, `message`,
         `recommendation`, and an optional `component` id. `blocking_count` counts
         critical + high findings; a non-zero count means the architecture should not

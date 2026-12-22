@@ -15,10 +15,10 @@ from cloudwright.change_review import (
     GitShas,
     InvalidReviewPricing,
     option_problem,
-    plain_text,
     review_change,
     validate_review_pricing,
 )
+from cloudwright.exporter.text import plain_text
 from pydantic import ValidationError
 
 from cloudwright_cli.output import _friendly_message, emit_error, emit_success, is_json_mode

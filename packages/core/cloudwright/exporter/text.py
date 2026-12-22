@@ -113,3 +113,14 @@ def markdown_text(value: str) -> str:
 def comment_text(value: str | None) -> str:
     """Text that stays on one comment line in Python, JavaScript, HCL and D2."""
     return _UNSAFE.sub(" ", value or "")
+
+
+def plain_text(value: str | None) -> str:
+    """Text from a design that cannot add a line, a terminal code or an HTML tag to a report."""
+    return comment_text(value).replace("<", "\\u003c").replace(">", "\\u003e")
+
+
+def quoted_names(names: list[str]) -> str:
+    """At most ten names from a design. The quotes show a reader where each one starts and ends."""
+    shown = ", ".join(plain_text(json.dumps(name[:60])) for name in names[:10])
+    return f"{shown}, and {len(names) - 10} more" if len(names) > 10 else shown

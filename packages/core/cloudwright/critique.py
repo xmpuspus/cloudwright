@@ -19,9 +19,10 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 from pydantic import Field
 
+from cloudwright.exporter.text import quoted_names
 from cloudwright.linter import lint
 from cloudwright.scorer import Scorer
-from cloudwright.validator import ConnectionReviewScope, Validator, connection_review_scope
+from cloudwright.validator import ConnectionReviewScope, Validator, connection_review_scope, uncovered_frameworks
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec
@@ -63,6 +64,7 @@ class CritiqueReport:
     grade: str
     findings: list[CritiqueFinding] = field(default_factory=list)
     assessed_validators: set[str] = field(default_factory=set)
+    not_covered: list[str] = field(default_factory=list)
 
     @property
     def blocking(self) -> list[CritiqueFinding]:
@@ -70,7 +72,10 @@ class CritiqueReport:
 
     def summary_line(self) -> str:
         b = len(self.blocking)
-        return f"score {self.score:.0f}/100 (grade {self.grade}), {len(self.findings)} findings, {b} blocking"
+        line = f"score {self.score:.0f}/100 (grade {self.grade}), {len(self.findings)} findings, {b} blocking"
+        if self.not_covered:
+            line += f". Cloudwright does not check {quoted_names(self.not_covered)}"
+        return line
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -78,6 +83,7 @@ class CritiqueReport:
             "grade": self.grade,
             "findings": [f.as_dict() for f in self.findings],
             "blocking_count": len(self.blocking),
+            "not_covered": self.not_covered,
             "summary": self.summary_line(),
         }
 
@@ -182,4 +188,5 @@ def critique(
         grade=result.grade,
         findings=findings,
         assessed_validators={result.framework for result in validation if result.checks},
+        not_covered=uncovered_frameworks(frameworks or []),
     )

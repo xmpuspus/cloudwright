@@ -8,8 +8,8 @@ from dataclasses import dataclass
 
 from cloudwright.catalog.store import is_azure_region
 from cloudwright.compliance import normalize_framework
-from cloudwright.providers.gcp import cloud_sql_multi_az
-from cloudwright.spec import ArchSpec, Component, Connection, ValidationCheck, ValidationResult
+from cloudwright.providers.gcp import has_standby
+from cloudwright.spec import ArchSpec, Connection, ValidationCheck, ValidationResult
 
 # Services that qualify for BAA / regulated workloads per provider
 _BAA_ELIGIBLE = {
@@ -368,12 +368,6 @@ def _stores_encrypted(spec: ArchSpec) -> list[str]:
     return unencrypted
 
 
-def _multi_az(component: Component) -> object:
-    if component.service == "cloud_sql":
-        return cloud_sql_multi_az(component.config)
-    return component.config.get("multi_az")
-
-
 def _score(checks: list[ValidationCheck]) -> float:
     if not checks:
         return 1.0
@@ -615,7 +609,7 @@ def _check_soc2(spec: ArchSpec) -> ValidationResult:
     )
 
     # Availability — multi-AZ or multi-region
-    multi_az = any(c.config.get("multi_az") or c.config.get("multi_region") for c in spec.components)
+    multi_az = any(has_standby(c.service, c.config) or c.config.get("multi_region") for c in spec.components)
     has_lb = bool(svcs & _LB_SERVICES)
     availability_ok = multi_az or has_lb
     checks.append(
@@ -660,7 +654,7 @@ def _check_well_architected(spec: ArchSpec) -> ValidationResult:
     checks = []
 
     # Multi-AZ
-    has_multi_az = any(_multi_az(c) for c in spec.components)
+    has_multi_az = any(has_standby(c.service, c.config) for c in spec.components)
     checks.append(
         ValidationCheck(
             name="multi_az",
@@ -718,7 +712,7 @@ def _check_well_architected(spec: ArchSpec) -> ValidationResult:
     # No single point of failure: LB in front of compute + replicated DB
     has_lb = bool(svcs & _LB_SERVICES)
     has_replicated_db = any(
-        _multi_az(c) or _count(c.config.get("replicas")) > 1
+        has_standby(c.service, c.config) or _count(c.config.get("replicas")) > 1
         for c in spec.components
         if c.service in _DATA_STORE_SERVICES
     )

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from cloudwright.providers.gcp import has_standby
 from cloudwright.spec import ArchSpec
 
 _DATA_STORE_KEYWORDS = ("rds", "dynamodb", "s3", "elasticache", "redshift", "aurora", "cosmos", "cloud_sql", "storage")
@@ -102,7 +103,7 @@ def _check_single_az(spec: ArchSpec) -> list[LintWarning]:
         return []
     out = []
     for c in spec.components:
-        if _is_db(c.service) and not c.config.get("multi_az"):
+        if _is_db(c.service) and not has_standby(c.service, c.config):
             out.append(
                 LintWarning(
                     rule="single_az",

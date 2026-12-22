@@ -3,7 +3,9 @@
 import pytest
 from cloudwright.critique import CritiqueFinding, CritiqueReport, critique
 from cloudwright.designer import Architect, _adds_blocker
+from cloudwright.linter import lint
 from cloudwright.scorer import Scorer
+from cloudwright.security import SecurityScanner
 from cloudwright.spec import ArchSpec, Component, Connection, Constraints
 from cloudwright.validator import Validator
 
@@ -208,6 +210,37 @@ def test_repair_cannot_move_cleartext_to_another_connection():
         return critique(spec, compliance=["hipaa"])
 
     assert _adds_blocker(report("HTTP", "HTTPS"), report("HTTPS", "HTTP"))
+
+
+@pytest.mark.parametrize("listed_in", ["request", "design"])
+def test_a_review_names_each_framework_that_it_does_not_check(listed_in):
+    names = ["SOC 2", "iso27001", "my\nrule"]
+    spec = _flawed_spec()
+    if listed_in == "design":
+        spec.constraints = Constraints(compliance=names)
+    report = critique(spec, compliance=names if listed_in == "request" else None).as_dict()
+    assert report["not_covered"] == ["ISO27001", "my\nrule"]
+    assert report["summary"].endswith('Cloudwright does not check "ISO27001", "my\\nrule"')
+    assert "does not check" not in critique(_flawed_spec()).summary_line()
+
+
+@pytest.mark.parametrize(
+    ("config", "standby"),
+    [
+        ({"availability_type": "REGIONAL"}, True),
+        ({"multi_az": True}, True),
+        ({"availability_type": "ZONAL", "multi_az": True}, False),
+        ({}, False),
+    ],
+)
+def test_every_check_reads_the_second_zone_of_cloud_sql_the_same_way(config, standby):
+    parts = [Component(id=name, service="cloud_run", provider="gcp", label=name) for name in ("web", "jobs")]
+    parts.append(Component(id="db", service="cloud_sql", provider="gcp", label="DB", config=config))
+    spec = ArchSpec(name="Orders", provider="gcp", region="us-central1", components=parts)
+    [soc2] = Validator().validate(spec, compliance=["soc2"])
+    assert ("single_az" not in {warning.rule for warning in lint(spec)}) is standby
+    assert ("no_multi_az" not in {finding.rule for finding in SecurityScanner().scan(spec).findings}) is standby
+    assert next(check.passed for check in soc2.checks if check.name == "availability") is standby
 
 
 def test_repair_prompt_keeps_each_finding_on_one_short_line():

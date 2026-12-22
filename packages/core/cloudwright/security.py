@@ -4,6 +4,8 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from cloudwright.providers.gcp import has_standby
+
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec
 
@@ -113,7 +115,7 @@ class SecurityScanner:
         return []
 
     def _check_multi_az(self, c) -> list[SecurityFinding]:
-        if not c.config.get("multi_az"):
+        if not has_standby(c.service, c.config):
             return [
                 SecurityFinding(
                     severity="medium",

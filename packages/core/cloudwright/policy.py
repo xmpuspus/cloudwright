@@ -9,7 +9,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field
 
-from cloudwright.providers.gcp import cloud_sql_multi_az
+from cloudwright.providers.gcp import has_standby
 from cloudwright.spec import ArchSpec
 
 
@@ -145,9 +145,7 @@ class PolicyEngine:
         for component in spec.components:
             if component.service not in _db_services:
                 continue
-            config = component.config or {}
-            multi_az = cloud_sql_multi_az(config) if component.service == "cloud_sql" else config.get("multi_az", False)
-            if not multi_az:
+            if not has_standby(component.service, component.config):
                 failing.append(component.id)
         if failing:
             return False, f"Components without Multi-AZ: {', '.join(failing)}"

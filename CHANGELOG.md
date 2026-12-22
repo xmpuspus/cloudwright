@@ -19,8 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `examples/change-review/` has five designs to try it on.
 - The FedRAMP and GDPR region checks now read where each part deploys, not only the regions that the design lists.
   A part whose location is unknown fails the check.
-- The score and the multi-AZ policy read Cloud SQL availability from `availability_type`. A budget policy does
-  not pass when a component does not have a price.
+- Each check for a second zone now reads `availability_type` of a Cloud SQL database. Before, a regional database could
+  fail the check.
+- **A budget policy does not pass when a component does not have a price.** The cost score of such a design also
+  changes, because the score does not guess the missing price. So its total score can go down.
 - Findings in JSON output now show the connection or the scorer rule. The transport check reports each plain
   connection.
 
@@ -30,7 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   chat command `/validate` does the same.
 - **A framework without checks is no longer silent.** Cloudwright checks HIPAA, PCI-DSS, SOC2, FedRAMP and GDPR. For
   another name, such as `iso27001`, `cloudwright validate` now exits 1 and shows the name. The MCP tool
-  `validate_compliance` refuses it. The web API lists it in `not_covered`.
+  `validate_compliance` refuses it. The web API lists it in `not_covered`. `cloudwright review`, `POST /api/review` and
+  the MCP tool `review_architecture` also show it.
+- `cloudwright validate --compliance ""` now exits 1, because it does not check anything.
 - Every command accepts the same spellings, such as `SOC-2`, `PCI` and `FedRAMP Moderate`.
 
 ### Upgrade warning for exports over existing resources

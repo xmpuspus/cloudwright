@@ -201,6 +201,11 @@ def cloud_sql_multi_az(config: dict) -> bool:
         return False
 
 
+def has_standby(service: str, config: dict) -> bool:
+    """Tell if a database has a copy in a second zone. Cloud SQL has its own setting for it."""
+    return cloud_sql_multi_az(config) if service == "cloud_sql" else bool(config.get("multi_az"))
+
+
 def cloud_sql_recovery_setting(database_version: object) -> str:
     """Use binary logging for MySQL and point-in-time recovery otherwise."""
     if str(database_version).upper().startswith("MYSQL"):

@@ -51,7 +51,9 @@ def d2_quoted(value: object) -> str:
 def d2_id(value: str) -> str:
     """A D2 key that names a node. D2 reads a keyword as a setting and a lone underscore as the parent."""
     name = re.sub(r"[^a-zA-Z0-9_]", "_", value)
-    return f"{name}_" if name == "_" or name.lower() in _D2_KEYWORDS else name
+    # "link_" also gets one, so that it stays apart from "link".
+    word = name.rstrip("_").lower()
+    return f"{name}_" if word in _D2_KEYWORDS or not word else name
 
 
 def comment_text(value: str | None) -> str:

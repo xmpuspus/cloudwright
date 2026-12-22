@@ -196,7 +196,7 @@ def _d2_l3(spec: ArchSpec) -> str:
     for c in spec.components:
         node_id = d2_id(c.id)
         if c.id in expandable_ids:
-            lines.append(f"  {node_id}:{_d2_node_label(c)} {{")
+            lines.append(f"  {node_id}: {_d2_node_label(c)} {{")
             lines.append(f'    style.fill: "{_C4_LIGHT}"')
             lines.append('    style.font-color: "#ffffff"')
             lines.append("")

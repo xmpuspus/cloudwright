@@ -112,7 +112,7 @@ HOSTILE_TEXT = (
     "coding: utf-7 +AAo-raise SystemExit",
     '\\"}); process.exit(1); //\r\n${process.env}',
     "x\rimport os\t$${a} $$$${b} %%{c}",
-    "x\u202e\u2066y\ufffe\uffff",
+    "x\u202e\u2066y\ufffe\uffff\u061c\u200e\u200f",
     "x</td><img src=x onerror=alert(1)><script>alert(1)</script><!--",
     'x" {\n}\nadded: "y" {\n  icon: /etc/hosts\n}\nz: "',
 )
@@ -193,6 +193,7 @@ def _cases():
         cases.append([(provider, service, identifier) for identifier in HOSTILE_IDS])
     cases.append([(p, plain[p], identifier) for identifier in HOSTILE_IDS for p in ("aws", "azure", "gcp")])
     cases.append([("aws", "s3", "same"), ("aws", "s3", "same"), ("azure", "virtual_machines", "same")])
+    cases.append([("AWS", "s3", "web"), ("AWS", "vpc", "web_bucket"), ("AWS", "vpc", "webBucket")])
     return cases
 
 
@@ -200,7 +201,9 @@ CASES = _cases()
 RENDERERS = {"terraform": render, "pulumi-ts": render_pulumi_ts, "pulumi-python": render_pulumi_python}
 
 _STRING = r'"(?:\\.|[^"\\\n])*"'
-_CONTROL = re.compile("[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
+_CONTROL = re.compile(
+    "[\x00-\x09\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]"
+)
 
 
 def _hostile(number):
@@ -268,7 +271,9 @@ def _diff_diagram(spec):
     old = spec.model_copy(deep=True)
     old.components[1].service = f"{spec.name} before"
     old.components[1].config["size"] = f"{spec.name} before"
-    old.components[2].id = old.connections[1].target = "cache"
+    # The removed connection points to the first component.
+    old.components[2].id = old.connections[1].source = "cache"
+    old.connections[1].target = spec.components[0].id
     old.cost_estimate.monthly_total = 5
     return render_diff_d2(old, spec, Differ().diff(old, spec))
 
@@ -299,15 +304,32 @@ def test_user_text_never_changes_d2_structure(diagram):
 
 
 @pytest.mark.parametrize("diagram", D2_DIAGRAMS)
-@pytest.mark.parametrize("word", ["link", "Icon", "vars", "near", "layers", "style", "annotation", "_"])
-def test_a_d2_keyword_never_names_a_node(diagram, word):
+@pytest.mark.parametrize("place", [0, 1, 2])
+@pytest.mark.parametrize("word", ["link", "Icon", "_"])
+def test_a_d2_keyword_never_names_a_node(diagram, word, place):
     def shape(name):
         spec = _diagram_spec(lambda: "x")
-        spec.name = spec.components[0].id = spec.connections[0].source = spec.boundaries[0].id = name
+        spec.name = spec.components[place].id = spec.boundaries[0].id = name
+        for connection in spec.connections:
+            connection.source, connection.target = (
+                name if end == ("user", "api", "db")[place] else end for end in (connection.source, connection.target)
+            )
         return _blank(D2_DIAGRAMS[diagram](spec), "terraform")
 
-    assert d2_id(word) != word
-    assert [re.sub(rf"\b{d2_id(word)}\b", "plain", line) for line in shape(word)] == shape("plain")
+    # C4 level 3 also makes "<id>_job", which is never a keyword.
+    names = rf"\b(?:{d2_id(word)}\b|{word}(?=_job\b))"
+    assert [re.sub(names, "plain", line) for line in shape(word)] == shape("plain")
+
+
+def test_d2_ids_are_never_keywords_and_stay_apart():
+    words = """
+        3d animated annotation bold class classes constraint direction fill filled font height icon italic label layers
+        layout left link multiple near opacity scenarios shadow shape steps stroke style tooltip top underline vars width
+    """.split()
+    ids = [d2_id(case + "_" * count) for word in words for case in (word, word.upper()) for count in range(3)]
+    ids += [d2_id(name) for name in ("_", "__", "web", "web_")]
+    assert len(set(ids)) == len(ids)
+    assert not {"_", *words} & {name.lower() for name in ids}
 
 
 def test_d2_labels_keep_joiners_and_line_breaks():

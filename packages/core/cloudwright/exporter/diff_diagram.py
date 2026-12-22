@@ -173,10 +173,8 @@ def render_diff_d2(old_spec: "ArchSpec", new_spec: "ArchSpec", diff: "DiffResult
     # Summary annotation
     if diff.summary:
         lines.append("")
-        # D2 reads the label of a "text" shape as Markdown with HTML, so this one is a box without a fill or border.
         lines.append(f"diff_summary: {d2_quoted(diff.summary)} {{")
-        lines.append("  style.fill: transparent")
-        lines.append("  style.stroke: transparent")
+        lines.append("  shape: text")
         lines.append('  style.font-color: "#94a3b8"')
         lines.append("}")
 

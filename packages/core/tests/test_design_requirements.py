@@ -8,7 +8,7 @@ import pytest
 from cloudwright.cost import CostEngine
 from cloudwright.critique import CritiqueFinding, CritiqueReport
 from cloudwright.design_constraints import DesignOptions, assess_design
-from cloudwright.designer import Architect, _build_constraint_prompt
+from cloudwright.designer import _OWN_SERVICES, Architect, _build_constraint_prompt
 from cloudwright.errors import SpecValueError
 from cloudwright.parsing import _parse_arch_spec
 from cloudwright.prompts import COMPARISON_SYSTEM, IMPORT_SYSTEM, MIGRATION_SYSTEM
@@ -121,6 +121,7 @@ def test_aws_template_cannot_be_moved_to_a_google_region():
         ("How can we move to Azure?", MIGRATION_SYSTEM),
         ("How do I transition to Google Cloud?", MIGRATION_SYSTEM),
         ("We would like to migrate from AWS to GCP.", MIGRATION_SYSTEM),
+        ("I'd like to migrate from AWS to GCP.", MIGRATION_SYSTEM),
         ("I want to move to Azure.", MIGRATION_SYSTEM),
         ("Move to Google Cloud", MIGRATION_SYSTEM),
         ("We need to transition to Azure", MIGRATION_SYSTEM),
@@ -558,7 +559,24 @@ def test_a_repair_cannot_replace_a_component(one_finding, change):
         ([{"source": "web", "target": "db", "estimated_monthly_gb": 1}], "Before"),
         ([{"source": "web", "target": "lb", "estimated_monthly_gb": 1000}], "Before"),
         ([{"source": "web", "target": "db", "protocol": "TLS"}], "After"),
+        ([{"source": "web", "target": "db"}, {"source": "web", "target": "db", "protocol": "TLS"}], "Before"),
         ([{"source": "web", "target": "lb", "estimated_monthly_gb": 1000}, {"source": "lb", "target": "db"}], "After"),
+        ([{"source": "web", "target": "lb"}, {"source": "lb", "target": "db", "estimated_monthly_gb": 1000}], "After"),
+        (
+            [
+                {"source": "web", "target": "db", "estimated_monthly_gb": 0},
+                {"source": "lb", "target": "web", "estimated_monthly_gb": 1000},
+            ],
+            "Before",
+        ),
+        (
+            [
+                {"source": "web", "target": "lb", "estimated_monthly_gb": 10},
+                {"source": "lb", "target": "db", "estimated_monthly_gb": 10},
+                {"source": "db", "target": "lb", "estimated_monthly_gb": 1000},
+            ],
+            "Before",
+        ),
     ],
 )
 def test_a_repair_cannot_lose_a_connection_or_its_volume(one_finding, connections, name):
@@ -577,6 +595,33 @@ def test_a_repair_keeps_the_volume_of_each_parallel_connection(one_finding):
     original.connections = [Connection(source="web", target="db", estimated_monthly_gb=gb) for gb in (None, 1000)]
     result = _repair(original, original.model_copy(deep=True))
     assert [connection.estimated_monthly_gb for connection in result.connections] == [None, 1000]
+
+
+def test_the_volumes_of_a_workload_profile_cannot_hide_a_lost_volume(one_finding):
+    original = _small_design()
+    original.components.append(Component(id="lb", service="alb", provider="aws", label="LB"))
+    original.connections = [
+        Connection(source="web", target="db", estimated_monthly_gb=100),
+        Connection(source="lb", target="web"),
+        Connection(source="lb", target="db"),
+    ]
+    candidate = original.model_copy(update={"name": "After"}, deep=True)
+    for connection, volume in zip(candidate.connections, (1, 200, 200)):
+        connection.estimated_monthly_gb = volume
+    llm = ModelDouble(generated=original.to_json(), repaired=candidate.to_json())
+    result = Architect(llm=llm, two_stage=False).design(GENERATED_DESCRIPTION, workload_profile="medium")
+    assert result.name == "Before"
+
+
+def test_two_connections_cannot_share_one_volume_after_a_repair(one_finding):
+    original = _small_design()
+    original.components.append(Component(id="jobs", service="ec2", provider="aws", label="Jobs"))
+    original.connections = [Connection(source=part, target="db", estimated_monthly_gb=1000) for part in ("web", "jobs")]
+    candidate = original.model_copy(deep=True)
+    candidate.components.append(Component(id="lb", service="alb", provider="aws", label="LB"))
+    links = [("web", "lb", None), ("jobs", "lb", None), ("lb", "db", 1000)]
+    candidate.connections = [Connection(source=a, target=b, estimated_monthly_gb=gb) for a, b, gb in links]
+    assert _repair(original, candidate).name == "Before"
 
 
 def test_a_repair_can_reroute_a_connection_with_a_profile_volume(one_finding):
@@ -723,7 +768,25 @@ def test_a_provider_requirement_accepts_a_group_of_google_regions(location):
     assert _requirements(assess_design(spec, DesignOptions(provider="gcp")))["region"]["status"] == "met"
 
 
-@pytest.mark.parametrize("service", ["on GKE", "on AKS", "in me-central1", "in westeurope"])
+@pytest.mark.parametrize("cloud", ["aws", "gcp", "azure"])
+def test_a_region_name_in_a_request_belongs_to_one_cloud(cloud):
+    names = {
+        "aws": "us-east-1 us-gov-west-1 eu-central-1 ap-southeast-2 ca-west-1 il-central-1 cn-northwest-1",
+        "gcp": "us-central1 us-south1 northamerica-northeast1 europe-west12 asia-southeast2 me-central1 africa-south1",
+        "azure": "eastus westus3 centralus southcentralus northeurope uksouth germanywestcentral southafricanorth"
+        " australiacentral2 australiasoutheast southeastasia centralindia jioindiawest newzealandnorth",
+    }
+    for name in names[cloud].split():
+        shown = {owner for owner, pattern in _OWN_SERVICES.items() if pattern.search(f"build it in {name} now")}
+        assert shown == {cloud}, name
+
+
+@pytest.mark.parametrize("words", ["my-app-1", "southwest airlines", "users in west europe", "east-west traffic"])
+def test_other_words_do_not_read_as_a_region(words):
+    assert not any(pattern.search(words) for pattern in _OWN_SERVICES.values())
+
+
+@pytest.mark.parametrize("service", ["on GKE", "on AKS", "in me-central1", "in uksouth", "with Cloud Functions"])
 def test_a_service_of_another_cloud_leaves_out_the_aws_template(service):
     request = "Build a Kubernetes deployment {} with k8s, containers, Docker, Helm and pods"
     google = ArchSpec(name="Cluster", provider="gcp", region="us-central1")
@@ -931,6 +994,23 @@ def test_negative_resource_quantity_cannot_reduce_a_hard_budget(component_id, qu
     assert budget["status"] == "unknown"
     assert "quantities" in budget["reason"]
     assert "observed" not in budget
+
+
+@pytest.mark.parametrize(
+    ("framework", "check", "region", "requested", "passed"),
+    [
+        ("gdpr", "data_residency", "us-east-1", ["eu-west-1"], False),
+        ("gdpr", "data_residency", "eu-west-1", ["us-east-1"], False),
+        ("gdpr", "data_residency", "eu-west-1", ["eu-west-1", "eu-central-1"], True),
+        ("gdpr", "data_residency", "eu-west-1", [], True),
+        ("fedramp", "authorized_regions", "eu-west-1", ["us-east-1"], False),
+    ],
+)
+def test_a_policy_check_reads_the_region_of_the_design(framework, check, region, requested, passed):
+    spec = ArchSpec(name="Files", region=region, constraints=Constraints(regions=requested))
+    [result] = Validator().validate(spec, compliance=[framework])
+    [found] = [item for item in result.checks if item.name == check]
+    assert found.passed is passed
 
 
 @pytest.mark.parametrize("with_pipeline", [False, True])

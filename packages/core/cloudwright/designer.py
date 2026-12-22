@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections import Counter
-from collections.abc import Sequence
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 
 from cloudwright.catalog.store import REGION_MAP, is_azure_region, is_gcp_region
@@ -481,7 +481,7 @@ class Architect:
         return providers >= 2
 
     def modify(self, spec: ArchSpec, instruction: str) -> ArchSpec:
-        from cloudwright.session import _slim_for_modify
+        from cloudwright.session import _keep_unseen, _slim_for_modify
 
         self.last_usage = {}
         current = {"architecture": json.loads(_slim_for_modify(spec)), "request": instruction}
@@ -497,6 +497,7 @@ class Architect:
             updated = self._modify_two_stage(spec, current, workload_profile=options.workload_profile)
         else:
             updated = self._modify_single_shot(spec, current, simple=simple, workload_profile=options.workload_profile)
+        updated = _keep_unseen(spec, updated)
 
         original_ids = {c.id for c in spec.components}
         updated_ids = {c.id for c in updated.components}
@@ -613,14 +614,22 @@ def _is_simple_modification(instruction: str) -> bool:
 
 
 _AWS_REGION = re.compile(r"[a-z]{2}(?:-[a-z]+)+-[0-9]")
+_SIDE = "(?:north|south|east|west|central){1,2}"
+_AZURE_AREAS = (
+    "australia|austria|belgium|brazil|canada|chile|france|germany|indonesia|israel|italy|japan|jioindia|korea"
+    "|malaysia|mexico|newzealand|norway|poland|qatar|southafrica|spain|sweden|switzerland|uae|uk"
+)
 # Services and regions that only one cloud has. A request with one of them does not get the template of another cloud.
 _OWN_SERVICES = {
-    "aws": re.compile(r"\b(?:eks|ecs|ec2|fargate|dynamodb|cloudfront|redshift|eventbridge)\b"),
+    "aws": re.compile(
+        r"\b(?:eks|ecs|ec2|fargate|dynamodb|cloudfront|redshift|eventbridge"
+        rf"|(?:us|eu|ap|ca|sa|af|me|il|mx|cn)(?:-gov)?-{_SIDE}-[0-9])\b"
+    ),
     "gcp": re.compile(
         r"\b(?:gke|google kubernetes engine|cloud run|cloud sql|cloud functions|bigquery|firestore|gcs"
-        r"|[a-z]+-(?:north|south|east|west|central)[a-z]*[0-9]+)\b"
+        rf"|[a-z]+-{_SIDE}[0-9]+)\b"
     ),
-    "azure": re.compile(r"\b(?:aks|cosmos ?db|(?:east|west|central)us[0-9]?|(?:north|west)europe)\b"),
+    "azure": re.compile(rf"\b(?:aks|cosmos ?db|{_SIDE}(?:us[0-9]?|europe|asia|india)|(?:{_AZURE_AREAS}){_SIDE}2?)\b"),
 }
 
 
@@ -695,9 +704,8 @@ def _keep_request(spec: ArchSpec, repaired: ArchSpec) -> ArchSpec | None:
         else edge
         for edge in repaired.connections
     ]
-    # A lost connection or volume would make the design look cheaper than it is.
-    if any(not _connects(connections, edge) for edge in known) or _known_transfer(connections) < _known_transfer(known):
-        return None
+    if not _keeps_transfers(known, connections):
+        return None  # A lost connection or volume would make the design look cheaper than it is.
     return repaired.model_copy(
         update={
             "provider": spec.provider,
@@ -708,16 +716,40 @@ def _keep_request(spec: ArchSpec, repaired: ArchSpec) -> ArchSpec | None:
     )
 
 
-def _connects(connections: list[Connection], edge: Connection) -> bool:
-    """Tell if the two parts of an edge still connect, directly or through other parts such as a load balancer."""
-    reached = [edge.source]
-    for part in reached:
-        reached += [link.target for link in connections if link.source == part and link.target not in reached]
-    return edge.target in reached
+def _keeps_transfers(known: list[Connection], connections: list[Connection]) -> bool:
+    """Tell if each pair of parts still exchanges its known volume, directly or through parts such as a load balancer."""
+    wanted, carried = Counter(), Counter()
+    for edges, volumes in ((known, wanted), (connections, carried)):
+        for edge in edges:
+            volumes[edge.source, edge.target] += edge.estimated_monthly_gb or 0
+    if sum(carried.values()) < sum(wanted.values()):
+        return False  # Two old connections can now share one new connection.
+    for (source, target), volume in wanted.items():
+        kept = carried[source, target]
+        if (source, target) not in carried:
+            ahead = _reached(source, carried)
+            behind = _reached(target, [(end, start) for start, end in carried])
+            if target not in ahead:
+                return False
+            leaves = sum(gb for (start, end), gb in carried.items() if start == source and end in behind)
+            arrives = sum(gb for (start, end), gb in carried.items() if end == target and start in ahead)
+            kept = max(leaves, arrives)
+        if kept < volume:
+            return False
+    return True
 
 
-def _known_transfer(connections: list[Connection]) -> float:
-    return sum(edge.estimated_monthly_gb or 0 for edge in connections)
+def _reached(start: str, links: Iterable[tuple[str, str]]) -> set[str]:
+    """Return the part and each part that its connections lead to."""
+    following = defaultdict(set)
+    for source, target in links:
+        following[source].add(target)
+    reached, waiting = {start}, [start]
+    while waiting:
+        new = following[waiting.pop()] - reached
+        reached |= new
+        waiting += new
+    return reached
 
 
 def _adds_blocker(before: CritiqueReport, after: CritiqueReport) -> bool:

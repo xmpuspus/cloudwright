@@ -901,6 +901,14 @@ def test_a_comparison_with_gke_shows_the_nodes_that_google_adds(bundled_engine, 
     assert gcp.key_differences == [*difference, "gke instead of eks"]
 
 
+@pytest.mark.parametrize(("config", "difference"), [({}, ["51 nodes in place of 50 for cluster"]), ({"count": 3}, [])])
+def test_a_comparison_shows_the_nodes_that_google_adds_to_a_profile(bundled_engine, config, difference):
+    part = Component(id="cluster", service="eks", provider="aws", label="Cluster", config=config)
+    spec = ArchSpec(name="Cluster", provider="aws", region="us-east-1", components=[part])
+    [gcp] = bundled_engine.compare_providers(spec, ["gcp"], "enterprise")
+    assert gcp.key_differences == [*difference, "gke instead of eks"]
+
+
 def test_a_comparison_shows_the_added_nodes_of_each_cluster(bundled_engine):
     parts = [
         Component(id=f"cluster{n}", service="eks", provider="aws", label="Cluster", config={"node_count": 4})

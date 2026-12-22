@@ -29,6 +29,7 @@ def test_cloud_sql_modify_prompt_preserves_deployment_settings():
         pricing = {"input": 0, "output": 0}
 
         def generate(self, messages, system, max_tokens):
+            assert "excluded" not in str(messages)
             payload = messages[-1]["content"].removeprefix("Current architecture:\n").split("\n\nModification: ", 1)[0]
             design = json.loads(payload)
             design["name"] = "Renamed Cloud SQL design"
@@ -54,7 +55,7 @@ def test_cloud_sql_modify_prompt_preserves_deployment_settings():
     assert updated.name == "Renamed Cloud SQL design"
     config = updated.components[0].config
     assert {key: config.get(key) for key in settings} == settings
-    assert "password" not in config
+    assert config["password"] == "excluded"
     assert 'availability_type = "REGIONAL"' in render(updated)
     assert "binary_log_enabled = true" in render(updated)
 
@@ -64,6 +65,7 @@ class _CopyArchitectureWithNewName:
     pricing = {"input": 0, "output": 0}
 
     def generate(self, messages, system, max_tokens):
+        assert "excluded" not in str(messages)
         prompt = messages[-1]["content"]
         if prompt.startswith("Current architecture:\n"):
             payload = prompt.removeprefix("Current architecture:\n").split("\n\nModification: ", 1)[0]
@@ -145,8 +147,90 @@ def test_a_rename_preserves_the_azure_vm_sku(entry_point, selector):
         updated = session.modify("Rename the design")
     assert updated.name == "Renamed Azure design"
     assert updated.components[0].config[selector] == size
-    assert "password" not in updated.components[0].config
+    assert updated.components[0].config["password"] == "excluded"
     assert f'size="{size}"' in render(updated).replace(" ", "")
+
+
+def _rename(spec, entry_point, model=None):
+    model = model or _CopyArchitectureWithNewName()
+    if entry_point == "session":
+        session = ConversationSession(llm=model)
+        session.current_spec = spec
+        return session.modify("Rename the design")
+    two_stage = entry_point == "architect-two-stage"
+    instruction = "Redesign the architecture name only" if two_stage else "Rename the design"
+    return Architect(llm=model, repair=False, two_stage=two_stage).modify(spec, instruction)
+
+
+@pytest.mark.parametrize("entry_point", ["architect", "architect-two-stage", "session"])
+@pytest.mark.parametrize(
+    ("service", "provider", "config"),
+    [
+        ("rds", "aws", {"allocated_storage": 300, "multi_az": False, "deletion_protection": True}),
+        ("ecs", "aws", {"desired_count": 4, "image": "nginx"}),
+        ("eks", "aws", {"node_count": 6, "version": "1.31"}),
+        ("gke", "gcp", {"initial_node_count": 2}),
+        ("aks", "azure", {"num_nodes": 5}),
+        ("dynamodb", "aws", {"billing_mode": "PROVISIONED", "hash_key": "order", "read_capacity": 20}),
+    ],
+)
+def test_a_rename_keeps_every_setting_and_the_description(entry_point, service, provider, config):
+    part = Component(id="part", label="Part", service=service, provider=provider, description="Orders", config=config)
+    spec = ArchSpec(name="Design", provider=provider, region="us-east-1", components=[part])
+    after = _rename(spec, entry_point).components[0]
+    assert after.description == "Orders"
+    assert {key: after.config.get(key) for key in config} == config
+    assert not {"count", "storage_gb"} & after.config.keys()
+
+
+def test_an_edit_can_change_or_remove_a_setting_that_the_model_sees():
+    class EditModel(_CopyArchitectureWithNewName):
+        def generate(self, messages, system, max_tokens):
+            design = json.loads(super().generate(messages, system, max_tokens)[0])
+            design["components"][0]["config"]["node_count"] = 3
+            design["components"][1]["description"] = "New text"
+            del design["components"][1]["config"]["replicas"]
+            design["components"][2] |= {"service": "aurora", "config": {}}
+            return json.dumps(design), {}
+
+        generate_fast = generate
+
+    spec = ArchSpec(
+        name="Design",
+        components=[
+            Component(id="cluster", label="K", service="eks", provider="aws", config={"node_count": 6}),
+            Component(id="db", label="D", service="rds", provider="aws", description="Old", config={"replicas": 2}),
+            Component(id="store", label="S", service="rds", provider="aws", config={"parameter_group": "old"}),
+        ],
+    )
+    cluster, database, store = _rename(spec, "architect", EditModel()).components
+    assert cluster.config["node_count"] == 3
+    assert database.description == "New text"
+    assert "replicas" not in database.config
+    assert "parameter_group" not in store.config
+
+
+@pytest.mark.parametrize("entry_point", ["architect", "architect-two-stage", "session"])
+@pytest.mark.parametrize(("region", "kept"), [("us-central1", "europe-west4"), ("us-east1", None)])
+def test_an_edit_keeps_the_google_project_and_region_of_the_export(entry_point, region, kept):
+    class MoveModel(_CopyArchitectureWithNewName):
+        def generate(self, messages, system, max_tokens):
+            design = json.loads(super().generate(messages, system, max_tokens)[0])
+            return json.dumps(design | {"region": region}), {}
+
+        generate_fast = generate
+
+    spec = ArchSpec(
+        name="Design",
+        provider="gcp",
+        region="us-central1",
+        components=[Component(id="cache", label="Cache", service="memorystore", provider="gcp")],
+        metadata={"gcp_project": "orders-test", "gcp_region": "europe-west4"},
+    )
+    updated = _rename(spec, entry_point, MoveModel())
+    assert updated.metadata["gcp_project"] == "orders-test"
+    assert updated.metadata.get("gcp_region") == kept
+    assert f'region="{kept or region}"' in render(updated).replace(" ", "")
 
 
 @pytest.mark.parametrize("entry_point", ["architect", "architect-two-stage", "session"])
@@ -162,7 +246,7 @@ def test_a_rename_preserves_gcp_component_locations_and_vm_sku(entry_point, sele
                 label="Web",
                 service="compute_engine",
                 provider="gcp",
-                config={"zone": "europe-west1-b", selector: "n2-standard-8", "count": 1, "private_note": "test"},
+                config={"zone": "europe-west1-b", selector: "n2-standard-8", "count": 1, "private_note": "excluded"},
             ),
             Component(id="bucket", label="Bucket", service="cloud_storage", provider="gcp", config={"location": "EU"}),
             Component(
@@ -183,7 +267,7 @@ def test_a_rename_preserves_gcp_component_locations_and_vm_sku(entry_point, sele
     components = {component.id: component.config for component in updated.components}
     assert components["web"]["zone"] == "europe-west1-b"
     assert components["web"][selector] == "n2-standard-8"
-    assert "private_note" not in components["web"]
+    assert components["web"]["private_note"] == "excluded"
     assert components["bucket"]["location"] == "EU"
     assert components["cache"]["region"] == "europe-west1"
     terraform = render(updated).replace(" ", "")

@@ -10,11 +10,20 @@ from cloudwright.llm import get_llm
 from cloudwright.llm.base import BaseLLM
 from cloudwright.logging import get_logger
 from cloudwright.prompts import CHAT_SYSTEM, CLOUD_KEYWORDS, MODIFY_SYSTEM
+from cloudwright.quantities import INSTANCE_COUNTS, PRICING_QUANTITIES
 from cloudwright.spec import ArchSpec, Constraints, DiffResult
 
 log = get_logger(__name__)
 
 _MAX_ERROR_HINTS = 5
+# The model sees these settings in an edit. It does not see the others, because one of them can hold a password.
+_EDITABLE_SETTINGS = (
+    INSTANCE_COUNTS
+    | PRICING_QUANTITIES
+    | set("instance_type machine_type instance_class node_type size vm_size tier engine model cpu memory".split())
+    | set("region zone location multi_az availability_type database_version".split())
+    | set("auto_scaling backup encryption storage_encrypted".split())
+)
 
 
 class ConversationSession:
@@ -192,7 +201,7 @@ class ConversationSession:
             self.history.append({"role": "assistant", "content": text})
             data = _extract_json(text)
 
-        updated = _parse_arch_spec(data, self.constraints)
+        updated = _keep_unseen(old_spec, _parse_arch_spec(data, self.constraints))
 
         original_ids = {c.id for c in self.current_spec.components}
         updated_ids = {c.id for c in updated.components}
@@ -419,31 +428,23 @@ def _slim_for_modify(spec: ArchSpec) -> str:
     data.pop("metadata", None)
     for comp in data.get("components", []):
         comp.pop("description", None)
-        cfg = comp.get("config", {})
-        keep_keys = {
-            "instance_type",
-            "machine_type",
-            "instance_class",
-            "node_type",
-            "storage_gb",
-            "count",
-            "engine",
-            "model",
-            "cpu",
-            "memory",
-            "min_instances",
-            "max_instances",
-        }
-        provider = (comp.get("provider") or spec.provider).lower()
-        if provider == "gcp":
-            keep_keys.update({"zone", "location", "region"})
-            if comp.get("service") == "cloud_sql":
-                keep_keys.update({"tier", "availability_type", "database_version", "multi_az"})
-            if comp.get("service") == "compute_engine":
-                keep_keys.add("vm_size")
-        if provider == "azure" and comp.get("service") == "virtual_machines":
-            keep_keys.update({"size", "vm_size"})
-        if provider == "aws" and comp.get("service") == "ec2":
-            keep_keys.add("vm_size")
-        comp["config"] = {k: v for k, v in cfg.items() if k in keep_keys}
+        comp["config"] = {k: v for k, v in comp.get("config", {}).items() if k in _EDITABLE_SETTINGS}
     return json.dumps(data, indent=2)
+
+
+def _keep_unseen(spec: ArchSpec, updated: ArchSpec) -> ArchSpec:
+    """Put back what the model did not see. A part that is now another service does not get the old settings."""
+    before = {(part.id, part.provider.lower(), part.service): part for part in spec.components}
+    components = []
+    for part in updated.components:
+        old = before.get((part.id, part.provider.lower(), part.service))
+        if old:
+            unseen = {key: value for key, value in old.config.items() if key not in _EDITABLE_SETTINGS}
+            part = part.model_copy(
+                update={"description": part.description or old.description, "config": {**unseen, **part.config}}
+            )
+        components.append(part)
+    # The exports read these two. A new region in the edit replaces the saved Google region.
+    names = {"gcp_project", "gcp_region"} if updated.region == spec.region else {"gcp_project"}
+    places = {name: spec.metadata[name] for name in names if name in spec.metadata}
+    return updated.model_copy(update={"components": components, "metadata": {**places, **updated.metadata}})

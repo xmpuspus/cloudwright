@@ -140,6 +140,19 @@ A replaced database or bucket can lose its data.
 - The MCP design tool and `POST /api/design` accept `availability`, like the CLI.
 - A chosen provider without its key now says which variable is not set. Cloudwright removes spaces and newlines
   around a model key.
+- A bundled template does not match a request with a region of another cloud, such as `uksouth` or `us-west-2`.
+- **The GDPR and FedRAMP region checks read the region of the design.** Before, a design in `us-east-1` passed the GDPR
+  region check if you asked for `eu-west-1`.
+
+### Design edits
+
+- **An edit keeps the settings that you do not change.** Before, `cloudwright modify`, the canvas, `/api/modify` and the
+  MCP tool lost each setting that they did not send to the model. Two examples are `allocated_storage` and `multi_az`.
+  If you edited a design with an earlier version, compare it with your copy from before the edit.
+- An edit also keeps the description of each component, and `gcp_project` and `gcp_region` in the metadata. If the edit
+  changes the region of the design, it drops `gcp_region`.
+- Cloudwright sends the sizes, counts and places of a component to the model. It does not send its other settings, such
+  as a password.
 
 ### Added
 

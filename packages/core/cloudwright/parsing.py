@@ -19,6 +19,7 @@ from cloudwright.prompts import (
     SERVICE_NORMALIZATION,
 )
 from cloudwright.providers import get_equivalent
+from cloudwright.providers.gcp import GKE_NODE_COUNT_KEYS
 from cloudwright.spec import ArchSpec, Boundary, Component, Connection, Constraints
 
 log = get_logger(__name__)
@@ -132,6 +133,8 @@ _ENCRYPTION_REQUIRING_FRAMEWORKS = {"hipaa", "pci-dss", "pci", "soc2", "gdpr", "
 # multi_az/count=2 forced on them.
 _HA_PROFILES = {"medium", "large", "enterprise", "production", "prod"}
 _NON_HA_PROFILES = {"sandbox", "dev", "development", "test", "demo", "poc"}
+# Exports read these in place of "count", so a second count in the same component would only confuse a reader.
+_OTHER_COUNTS = {"ecs": {"desired_count"}, **dict.fromkeys(("aks", "eks", "gke"), set(GKE_NODE_COUNT_KEYS))}
 
 
 def _profile_requires_ha(spec: ArchSpec, constraints: Constraints | None) -> bool:
@@ -247,11 +250,13 @@ def _post_validate(spec: ArchSpec, constraints: Constraints | None) -> ArchSpec:
             cfg["node_type"] = defaults["cache"]
             updated = True
 
-        if comp.service in DATABASE_SERVICES and "storage_gb" not in cfg and "storage_gb" not in workload:
+        sized = {"storage_gb", "allocated_storage"}.intersection(cfg) or "storage_gb" in workload
+        if comp.service in DATABASE_SERVICES and not sized:
             cfg["storage_gb"] = 100
             updated = True
 
-        if comp.service in COMPUTE_SERVICES and "count" not in cfg and "count" not in workload and needs_ha:
+        counts = {"count"} | _OTHER_COUNTS.get(comp.service, set())
+        if comp.service in COMPUTE_SERVICES and not counts.intersection(cfg) and "count" not in workload and needs_ha:
             cfg["count"] = 2
             updated = True
 

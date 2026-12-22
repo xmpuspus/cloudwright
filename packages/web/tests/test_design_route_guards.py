@@ -96,6 +96,18 @@ def test_modify_stream_without_a_provider_names_the_missing_key(client, monkeypa
     assert "OPENAI_API_KEY" in error["message"]
 
 
+@pytest.mark.parametrize("path", ["/api/design", "/api/design/stream"])
+@pytest.mark.parametrize(("value", "shown"), [("1e400", None), ("7", 7)])
+def test_a_number_in_a_text_field_gets_a_reason(client, path, value, shown):
+    body = f'{{"description": "{DESCRIPTION}", "provider": {value}}}'
+    response = client.post(path, content=body, headers={"Content-Type": "application/json"})
+    assert response.status_code == 422
+    [detail] = response.json()["detail"]
+    assert detail["loc"] == ["body", "provider"]
+    assert detail["msg"] == "Input should be a valid string"
+    assert detail.get("input") == shown
+
+
 @pytest.mark.parametrize("path", ["/api/modify", "/api/modify/stream"])
 @pytest.mark.parametrize(
     ("count", "reason"),

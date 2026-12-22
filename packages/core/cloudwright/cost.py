@@ -884,9 +884,10 @@ class CostEngine:
                         config[field] = _GCP_COMPARISON_ZONES[region] if field == "zone" else region
                 mapped = comp.model_copy(update={"service": service, "provider": target_provider, "config": config})
                 mapped_components.append(mapped)
-                authored = next((config[key] for key in GKE_NODE_COUNT_KEYS if key in config), None)
+                sized = _apply_profile(mapped, workload_profile) if workload_profile else mapped
+                authored = next((sized.config[key] for key in GKE_NODE_COUNT_KEYS if key in sized.config), None)
                 if target_provider == "gcp" and service == "gke" and authored is not None:
-                    nodes = gke_nodes(mapped, spec)[1]
+                    nodes = gke_nodes(sized, spec)[1]
                     if nodes != authored:
                         moved.append(f"{nodes} nodes in place of {authored} for {comp.id}")
 

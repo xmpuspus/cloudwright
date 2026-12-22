@@ -79,14 +79,32 @@ def register(mcp: FastMCP) -> None:
     def review_change(
         head: Annotated[dict, Field(description="Proposed ArchSpec to review.")],
         base: Annotated[dict | None, Field(description="Baseline ArchSpec for the comparison.")] = None,
-        compliance: list[str] | None = None,
+        compliance: Annotated[
+            list[str] | None,
+            Field(description="Frameworks to assess: 'hipaa', 'pci-dss', 'soc2', 'fedramp', 'gdpr'."),
+        ] = None,
         well_architected: bool = False,
-        pricing_tier: str = "on_demand",
-        workload_profile: str | None = None,
+        pricing_tier: Annotated[
+            str,
+            Field(description="Tier for both quotes: 'on_demand', 'reserved_1yr', 'reserved_3yr' or 'spot'."),
+        ] = "on_demand",
+        workload_profile: Annotated[
+            str | None,
+            Field(description="Defaults for both quotes: 'small', 'medium', 'large' or 'enterprise'."),
+        ] = None,
         saved: bool = False,
-        requirements: list[str] | None = None,
-        base_sha: str | None = None,
-        head_sha: str | None = None,
+        requirements: Annotated[
+            list[str] | None,
+            Field(description="Policies to decide on: 'no-introduced-blockers', 'preview'."),
+        ] = None,
+        base_sha: Annotated[
+            str | None,
+            Field(description="Full Git object ID of the baseline: 40 or 64 lowercase hex characters."),
+        ] = None,
+        head_sha: Annotated[
+            str | None,
+            Field(description="Full Git object ID of the proposal: 40 or 64 lowercase hex characters."),
+        ] = None,
     ) -> CallToolResult:
         """Compare two architecture revisions offline.
 
@@ -94,13 +112,19 @@ def register(mcp: FastMCP) -> None:
         changed fields, findings, policy decisions, and evidence identity.
         An omitted baseline preserves the current review and leaves the comparison unknown.
         """
-        from cloudwright.change_review import ChangeReviewOptions, InvalidReviewPricing, validate_review_pricing
+        from cloudwright.change_review import (
+            ChangeReviewOptions,
+            DesignTooLarge,
+            GitShas,
+            InvalidReviewPricing,
+            option_problem,
+            validate_review_pricing,
+        )
         from cloudwright.change_review import review_change as compare_revisions
         from cloudwright.spec import ArchSpec
+        from pydantic import ValidationError
 
         try:
-            proposal = ArchSpec.model_validate(head)
-            baseline = ArchSpec.model_validate(base) if base is not None else None
             options = ChangeReviewOptions(
                 compliance=compliance,
                 well_architected=well_architected,
@@ -109,9 +133,17 @@ def register(mcp: FastMCP) -> None:
                 saved=saved,
                 requirements=requirements or [],
             )
+            GitShas(base_sha=base_sha, head_sha=head_sha)
+        except ValidationError as exc:
+            field, reason = option_problem(exc)
+            message = f"Invalid {field}: {reason}"
+            return CallToolResult(content=[TextContent(type="text", text=message)], isError=True)
+        try:
+            proposal = ArchSpec.model_validate(head)
+            baseline = ArchSpec.model_validate(base) if base is not None else None
             validate_review_pricing(baseline, proposal, saved=options.saved)
             result = compare_revisions(baseline, proposal, options, base_git_sha=base_sha, head_git_sha=head_sha)
-        except InvalidReviewPricing as exc:
+        except (InvalidReviewPricing, DesignTooLarge) as exc:
             return CallToolResult(content=[TextContent(type="text", text=str(exc))], isError=True)
         except (ValueError, TypeError, ArithmeticError):
             message = "Invalid architecture revision or review options."

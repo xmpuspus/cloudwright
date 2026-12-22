@@ -186,3 +186,66 @@ def test_check_never_reports_a_change_from_an_unusable_saved_total(tmp_path, amo
         assert data["data"]["review"]["cost"]["delta_monthly"] is None
     else:
         assert "finite" in data["error"]["message"]
+
+
+def run_human_check(*args, **extra):
+    env = dict(os.environ, NO_COLOR="1", PYTHON_DOTENV_DISABLED="1", **extra)
+    return subprocess.run(
+        [sys.executable, "-c", "from cloudwright_cli.main import app; app()", "check", *map(str, args)],
+        capture_output=True,
+        text=True,
+        encoding=extra.get("PYTHONIOENCODING", "utf-8"),
+        timeout=30,
+        check=False,
+        env=env,
+    )
+
+
+@pytest.mark.parametrize(
+    ("flag", "value", "reason"),
+    [
+        ("--pricing-tier", "reserved", "reserved_1yr"),
+        ("--workload-profile", "huge", "enterprise"),
+        ("--require", "inexistent", "no-introduced-blockers"),
+        ("--compliance", "iso27001", "Unsupported compliance framework"),
+        ("--base-sha", "abc", "pattern"),
+        ("--head-sha", "abc", "pattern"),
+    ],
+)
+def test_check_names_the_option_that_is_not_valid(flag, value, reason):
+    base = FIXTURES / "base.yaml"
+    result = run_check(base, base, flag, value)
+    assert result.returncode == 2
+    message = json.loads(result.stdout)["error"]["message"]
+    assert message.startswith(f"Invalid {flag}: ")
+    assert reason in message and "spec file" not in message
+
+
+def test_check_writes_to_a_console_that_lacks_a_character(tmp_path):
+    head = tmp_path / "head.yaml"
+    source = (FIXTURES / "head-fresh.yaml").read_text()
+    assert "label: PostgreSQL" in source and "port: 5432" in source
+    source = source.replace("label: PostgreSQL", "label: \u4e2d", 1).replace("port: 5432", "port: 5433", 1)
+    head.write_text(source, encoding="utf-8")
+    result = run_human_check(FIXTURES / "base.yaml", head, PYTHONIOENCODING="cp1252")
+    assert result.returncode == 0, result.stderr
+    assert "\\u4e2d" in result.stdout
+    assert "web->db" in result.stdout and " -> " in result.stdout
+
+
+def test_check_tells_a_person_each_fact_once():
+    result = run_human_check(FIXTURES / "base.yaml", FIXTURES / "head-saved.yaml", "--require", "preview")
+    assert result.returncode == 1
+    assert (result.stdout + result.stderr).count("Policy result: missing-evidence.") == 1
+    assert "preview: skipped." in result.stdout
+
+
+def test_check_refuses_a_design_that_expands_from_aliases(tmp_path):
+    head = tmp_path / "head.yaml"
+    levels = ["a0: &a0 [x, x, x, x, x, x, x, x, x, x]"]
+    levels += [f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 10)}]" for i in range(1, 6)]
+    modules = "".join(f"    {level}\n" for level in levels)
+    head.write_text(f"name: Aliases\ncomponents: []\nmetadata:\n  modules:\n{modules}")
+    result = run_check(FIXTURES / "base.yaml", head)
+    assert result.returncode == 2
+    assert json.loads(result.stdout)["error"]["message"] == "The design is too large to compare."

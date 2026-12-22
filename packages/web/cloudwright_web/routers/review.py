@@ -6,11 +6,18 @@ import asyncio
 import logging
 
 from cloudwright import ArchSpec
-from cloudwright.change_review import ChangeReviewOptions, InvalidReviewPricing, review_change, validate_review_pricing
+from cloudwright.change_review import (
+    ChangeReviewOptions,
+    DesignTooLarge,
+    GitShas,
+    InvalidReviewPricing,
+    review_change,
+    validate_review_pricing,
+)
 from cloudwright.critique import critique
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from cloudwright_web.middleware import check_api_key, check_component_limit, check_rate_limit
 
@@ -47,11 +54,12 @@ async def review(req: ReviewRequest, request: Request):
         raise HTTPException(status_code=500, detail="Internal server error") from e
 
 
-class ChangeReviewRequest(ChangeReviewOptions):
+class ChangeReviewRequest(ChangeReviewOptions, GitShas):
+    # A misspelled policy field must not give an advisory answer.
+    model_config = ConfigDict(extra="forbid")
+
     base: dict | None = None
     head: dict
-    base_sha: str | None = None
-    head_sha: str | None = None
 
 
 @router.post("/review/change")
@@ -78,6 +86,8 @@ async def compare_revisions(req: ChangeReviewRequest, request: Request):
         raise
     except InvalidReviewPricing as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except DesignTooLarge as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (ValueError, TypeError, ArithmeticError) as exc:
         raise HTTPException(status_code=400, detail="Invalid architecture revision or review options.") from exc
     except Exception:

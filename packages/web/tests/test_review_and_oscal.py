@@ -242,3 +242,18 @@ def test_paired_review_reads_saved_quotes_without_current_pricing_validation(cli
     cost = response.json()["review"]["cost"]
     assert cost["head"]["status"] == "saved"
     assert cost["delta_monthly"] == 0
+
+
+@pytest.mark.parametrize(("field", "value"), [("base_sha", "short"), ("head_sha", "A" * 40), ("require", ["preview"])])
+def test_paired_review_refuses_a_bad_git_id_or_an_unknown_field(client, field, value):
+    response = client.post("/api/review/change", json={"head": _sample_spec(), field: value})
+    assert response.status_code == 422
+    assert "review" not in response.json()
+
+
+def test_paired_review_says_that_a_design_is_too_large(client):
+    head = _sample_spec()
+    head["metadata"] = {"modules": ["x"] * 200_000}
+    response = client.post("/api/review/change", json={"head": head})
+    assert response.status_code == 400
+    assert response.json() == {"detail": "The design is too large to compare."}

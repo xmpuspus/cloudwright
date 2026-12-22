@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Annotated
 
@@ -11,11 +12,14 @@ from cloudwright import ArchSpec
 from cloudwright.change_review import (
     ChangeReview,
     ChangeReviewOptions,
+    GitShas,
     InvalidReviewPricing,
+    option_problem,
     plain_text,
     review_change,
     validate_review_pricing,
 )
+from pydantic import ValidationError
 
 from cloudwright_cli.output import _friendly_message, emit_error, emit_success, is_json_mode
 
@@ -47,6 +51,13 @@ def check(
             saved=saved,
             well_architected=well_architected,
         )
+        GitShas(base_sha=base_sha, head_sha=head_sha)
+    except ValidationError as exc:
+        # Apart from the file loads, so that a bad option does not read as a bad file.
+        field, reason = option_problem(exc)
+        flag = "require" if field == "requirements" else field.replace("_", "-")
+        _fail(ctx, ValueError(f"Invalid --{flag}: {reason}"), "validation_error")
+    try:
         baseline = ArchSpec.from_file(base)
         proposal = ArchSpec.from_file(head)
         validate_review_pricing(baseline, proposal, saved=options.saved)
@@ -64,13 +75,19 @@ def check(
     else:
         _print_review(result)
     if result.cost.pricing_failed:
-        typer.echo("One or both pricing calculations failed.", err=True)
+        _note(ctx, "One or both pricing calculations failed.")
         raise typer.Exit(2)
     if result.decision in {"violated", "missing-evidence"}:
-        typer.echo(f"Policy result: {result.decision}.", err=True)
+        _note(ctx, f"Policy result: {result.decision}.")
         raise typer.Exit(1)
     if result.introduced_blockers:
-        typer.echo(f"Advisory review found {result.introduced_blockers} introduced blocking findings.", err=True)
+        _note(ctx, f"Advisory review found {result.introduced_blockers} introduced blocking findings.")
+
+
+def _note(ctx: typer.Context, text: str) -> None:
+    # The summary line already tells a person. JSON mode keeps the note for a job log.
+    if is_json_mode(ctx):
+        typer.echo(text, err=True)
 
 
 def _fail(ctx: typer.Context, exc: Exception, code: str | None = None) -> None:
@@ -81,17 +98,22 @@ def _fail(ctx: typer.Context, exc: Exception, code: str | None = None) -> None:
 
 
 def _print_review(report: ChangeReview) -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        # A console such as cp1252 cannot write all design text, and a crash would exit 1.
+        sys.stdout.reconfigure(errors="backslashreplace")
     typer.echo(report.summary_line())
     for change in report.changes:
-        path = ".".join(change.path)
+        # After plain_text, which would escape the ">" of the arrow.
+        path = plain_text(repr(".".join(change.path))).replace("→", "->")
         before = plain_text(json.dumps(change.before, ensure_ascii=False))
         after = plain_text(json.dumps(change.after, ensure_ascii=False))
-        typer.echo(f"{change.operation} {plain_text(repr(path))}: {before} → {after}")
+        typer.echo(f"{change.operation} {path}: {before} -> {after}")
     for item in report.findings:
         finding = item.after or item.before
         if finding and item.disposition in {"introduced", "worsened", "resolved"}:
             typer.echo(f"{item.disposition} {plain_text(finding.code)}: {plain_text(finding.message)}")
     if report.decision == "missing-evidence":
         for item in report.checks:
-            if item.status != "passed":
+            # The summary line already holds the failed and unavailable checks.
+            if item.status in {"partial", "skipped"}:
                 typer.echo(f"{item.name}: {item.status}. {item.reason}")

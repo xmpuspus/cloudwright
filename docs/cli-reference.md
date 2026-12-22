@@ -274,7 +274,7 @@ cloudwright check <base.yaml> <proposed.yaml> [options]
 | `--compliance` | from the designs | Framework to assess: `hipaa`, `pci-dss`, `soc2`, `fedramp`, `gdpr`. Repeatable. |
 | `--require` | none | `no-introduced-blockers` or `preview`. Repeatable. |
 | `--pricing-tier` | `on_demand` | `on_demand`, `reserved_1yr`, `reserved_3yr` or `spot`, for both files |
-| `--workload-profile` | from the proposed design | `small`, `medium`, `large` or `enterprise`, for both files |
+| `--workload-profile` | none | `small`, `medium`, `large` or `enterprise`, for both files. Without it, each file keeps its own values. |
 | `--saved` | off | Compare the two quotes in the files. Do not use it with a tier or a profile. |
 | `--well-architected` | off | Include Well-Architected checks |
 | `--base-sha`, `--head-sha` | none | Full Git object ID of each file |
@@ -284,6 +284,9 @@ Without `--compliance`, the review assesses the frameworks that the two designs 
 
 A blocker is a finding of high or critical severity. An introduced blocker is one that is new in the proposed
 design, or that rose to that severity.
+
+A missing or partial price does not change the decision of `no-introduced-blockers`, because a price does not
+make a blocker. A price calculation that fails gives `missing-evidence`.
 
 | Exit code | Meaning |
 |---|---|
@@ -297,10 +300,11 @@ design, or that rose to that severity.
 
 - `decision`: `advisory`, `satisfied`, `violated` or `missing-evidence`.
 - `fingerprint`: the same for the same designs, options, Git IDs, catalog and Cloudwright version.
-- `findings`: each with an `id` that stays the same between runs, and a `disposition`.
+- `findings`: each with an `id` and a `disposition`. The `id` stays the same when you run the same comparison again.
 - `changes`: each added, removed or updated field.
 - `cost`: both prices and `delta_monthly`. A total is `null` when a component or a transfer does not have a price.
-  `delta_basis` is `priced-subtotal` when the difference covers only the priced parts.
+  With omitted transfers, the difference covers the priced parts and `delta_basis` is `priced-subtotal`. With a
+  part that does not have a price, the difference is unknown.
 - `checks`: what ran, and why a check did not pass.
 
 Examples, with the files in `examples/change-review/`:
@@ -316,7 +320,8 @@ The first command exits 0. The second exits 1, because the change removes access
 The web API gives the same report at `POST /api/review/change`. Send `head`, and optionally `base`,
 `compliance`, `well_architected`, `pricing_tier`, `workload_profile`, `saved`, `requirements`, `base_sha` and
 `head_sha`. It returns `review` and a one-line `summary` with status 200, also when the policy is violated.
-It returns 400 for a bad design, 422 for bad options or price values, and 503 when a price calculation fails.
+It returns 400 for a bad or too large design, 422 for bad options, unknown fields or price values, and 503 when
+a price calculation fails.
 
 ---
 

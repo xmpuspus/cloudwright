@@ -203,3 +203,49 @@ def test_pricing_failure_carries_structured_evidence(register_tools, monkeypatch
         )
         is introduce_blocker
     )
+
+
+@pytest.mark.parametrize(
+    ("option", "value", "reason"),
+    [
+        ("requirements", ["no_introduced_blockers"], "no-introduced-blockers"),
+        ("compliance", ["iso27001"], "Unsupported compliance framework"),
+        ("pricing_tier", "reserved", "reserved_1yr"),
+        ("workload_profile", "huge", "enterprise"),
+        ("base_sha", "abc1234", "pattern"),
+        ("head_sha", "abc1234", "pattern"),
+    ],
+)
+def test_review_change_names_the_option_that_is_not_valid(register_tools, option, value, reason):
+    from cloudwright_mcp.tools import review
+
+    result = register_tools(review)["review_change"](head=_flawed_spec_dict(), **{option: value})
+    assert result.isError
+    assert result.content[0].text.startswith(f"Invalid {option}: ")
+    assert reason in result.content[0].text
+
+
+@pytest.mark.asyncio
+async def test_review_change_schema_lists_the_option_values():
+    from cloudwright_mcp.server import create_server
+
+    tool = next(tool for tool in await create_server({"review"}).list_tools() if tool.name == "review_change")
+    for option, value in [
+        ("requirements", "no-introduced-blockers"),
+        ("compliance", "fedramp"),
+        ("pricing_tier", "reserved_3yr"),
+        ("workload_profile", "enterprise"),
+        ("base_sha", "Full Git object ID"),
+        ("head_sha", "Full Git object ID"),
+    ]:
+        assert value in tool.inputSchema["properties"][option]["description"]
+
+
+def test_review_change_says_that_a_design_is_too_large(register_tools):
+    from cloudwright_mcp.tools import review
+
+    head = _flawed_spec_dict()
+    head["metadata"] = {"modules": ["x"] * 200_000}
+    result = register_tools(review)["review_change"](head=head)
+    assert result.isError
+    assert result.content[0].text == "The design is too large to compare."

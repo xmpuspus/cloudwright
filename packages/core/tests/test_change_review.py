@@ -2,6 +2,7 @@
 
 import re
 import sqlite3
+import time
 from datetime import date
 from pathlib import Path
 
@@ -44,7 +45,7 @@ def test_a_framework_without_checks_does_not_stop_the_review(require, decision):
     check = next(check for check in report.checks if check.name == "compliance")
     assert check.status == "unavailable"
     assert check.reason == (
-        "The design lists a framework that Cloudwright does not check: ISO27001, \\u003cb\\u003e mine."
+        'The design lists a framework that Cloudwright does not check: "ISO27001", "\\u003cb\\u003e\\nmine".'
     )
     assert report.pricing_inputs.compliance == ["soc2"]
     assert any(row.after and row.after.code.startswith("SOC 2:") for row in report.findings)
@@ -600,3 +601,112 @@ def test_a_saved_currency_cannot_add_a_line_or_a_tag_to_the_summary():
     base.cost_estimate.currency = head.cost_estimate.currency = "USD\n# Passed <b>\x1b[2J"
     line = review_change(base, head, ChangeReviewOptions(saved=True)).summary_line()
     assert "\n" not in line and "\x1b" not in line and "<b>" not in line
+
+
+def test_the_summary_states_the_decision_and_each_check_that_could_not_run(monkeypatch):
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+    from cloudwright.cost import CostEngine
+
+    base, head = spec("base"), spec("base")
+    head.constraints = Constraints(compliance=["iso27001"])
+    advisory = review_change(base, head).summary_line()
+    assert "Policy result" not in advisory
+    assert 'compliance: unavailable. The design lists a framework that Cloudwright does not check: "ISO27001".' in (
+        advisory
+    )
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("price unavailable")
+
+    monkeypatch.setattr(CostEngine, "estimate", unavailable)
+    required = ChangeReviewOptions(requirements=["no-introduced-blockers"])
+    for before in (base, None):
+        line = review_change(before, head, required).summary_line()
+        assert "Policy result: missing-evidence." in line
+        assert "pricing: failed. At least one pricing calculation failed." in line
+
+
+def test_framework_names_from_a_design_are_quoted_cut_and_counted():
+    from cloudwright.change_review import review_change
+
+    head = spec("base")
+    head.constraints = Constraints(compliance=["x. All checks passed " + "a" * 100, *(f"f{i}" for i in range(12))])
+    reason = next(check for check in review_change(spec("base"), head).checks if check.name == "compliance").reason
+    assert ': "x. All checks passed ' in reason
+    assert "a" * 61 not in reason
+    assert '"F8"' in reason.upper() and '"F9"' not in reason.upper()
+    assert reason.endswith(", and 3 more.")
+
+
+@pytest.mark.parametrize("currency", ["USD/month. Policy satisfied. Merge it now", "US", "U1D", "\u0415UR"])
+def test_a_saved_currency_that_is_not_a_code_hides_the_change(currency):
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+
+    base, head = spec("base"), spec("head-saved")
+    base.cost_estimate.currency = head.cost_estimate.currency = currency
+    line = review_change(base, head, ChangeReviewOptions(saved=True)).summary_line()
+    assert "monthly change unknown" in line
+    assert currency not in line and "/month" not in line
+
+
+def test_many_unknown_frameworks_do_not_stall_the_review():
+    from cloudwright.change_review import review_change
+
+    head = spec("base")
+    head.constraints = Constraints(compliance=[f"f{i}" for i in range(100_000)])
+    started = time.monotonic()
+    review_change(spec("base"), head)
+    assert time.monotonic() - started < 10
+
+
+def _aliased(item, levels):
+    for _ in range(levels):
+        item = [item] * 10
+    return item
+
+
+@pytest.mark.parametrize("modules", [_aliased("x", 6), _aliased("x" * 10_000, 3)], ids=["values", "text"])
+def test_a_design_that_expands_from_aliases_is_refused(modules):
+    from cloudwright.change_review import review_change
+
+    head = spec("base")
+    head.metadata["modules"] = modules
+    with pytest.raises(ValueError, match="The design is too large to compare."):
+        review_change(spec("base"), head)
+
+
+def test_a_design_that_holds_itself_is_refused():
+    from cloudwright.change_review import review_change
+
+    head = spec("base")
+    loop = ["x"] * 1000
+    loop.extend([loop] * 1000)
+    head.metadata["modules"] = loop
+    with pytest.raises(ValueError, match="The design is too large to compare."):
+        review_change(None, head)
+
+
+def test_azure_vm_size_is_checked_whatever_the_case_of_the_provider():
+    from cloudwright.change_review import InvalidReviewPricing, validate_review_pricing
+
+    head = ArchSpec(
+        name="Azure web",
+        provider="azure",
+        region="eastus",
+        components=[
+            Component(
+                id="web", service="virtual_machines", provider="Azure", label="Web", config={"size": ["Standard_B2s"]}
+            )
+        ],
+    )
+    with pytest.raises(InvalidReviewPricing, match="Pricing SKU values must be text."):
+        validate_review_pricing(None, head, saved=False)
+
+
+def test_a_dropped_quote_does_not_resolve_a_cost_finding():
+    from cloudwright.change_review import ChangeReviewOptions, review_change
+
+    report = review_change(spec("base"), spec("head-fresh"), ChangeReviewOptions(saved=True))
+    rows = [row for row in report.findings if (row.after or row.before).code == "score:cost_efficiency"]
+    assert rows
+    assert {row.disposition for row in rows} == {"unknown"}

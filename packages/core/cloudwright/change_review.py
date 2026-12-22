@@ -10,9 +10,9 @@ import sqlite3
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from itertools import zip_longest
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from cloudwright import __version__
 from cloudwright.cost import CostEngine, check_pricing_quantities
@@ -32,6 +32,9 @@ _SEVERITY = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 _FRAMEWORKS = {"soc2": "SOC 2", "hipaa": "HIPAA", "pci-dss": "PCI-DSS", "fedramp": "FedRAMP Moderate", "gdpr": "GDPR"}
 _MISSING = object()
 _PRICING_ERRORS = (OSError, TypeError, ValueError, ArithmeticError, sqlite3.Error, RuntimeError)
+_MAX_VALUES, _MAX_TEXT = 200_000, 5_000_000
+_MAX_NAMES, _MAX_NAME = 10, 60
+GitSha = Annotated[str | None, Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")]
 Scope = Literal["spec", "component", "boundary", "connection"]
 Decision = Literal["advisory", "satisfied", "violated", "missing-evidence"]
 DeltaBasis = Literal["monthly-total", "priced-subtotal"]
@@ -41,6 +44,23 @@ _TIER_SKU_SERVICES = frozenset({"rds", "aurora", "cloud_sql", "azure_sql", "elas
 
 class InvalidReviewPricing(ValueError):
     """A current quote needs valid configuration values."""
+
+
+class DesignTooLarge(ValueError):
+    """The two designs hold more than a review can write out."""
+
+
+class GitShas(BaseModel):
+    base_sha: GitSha = None
+    head_sha: GitSha = None
+
+
+def option_problem(exc: ValidationError) -> tuple[str, str]:
+    """The first option that is not valid, and why. The reason does not repeat the value."""
+    error = exc.errors()[0]
+    # Only the check of saved quotes against the other options has no field.
+    field = str(error["loc"][0]) if error["loc"] else "saved"
+    return field, error["msg"].removeprefix("Value error, ")
 
 
 class ChangeReviewOptions(BaseModel):
@@ -93,7 +113,7 @@ def validate_review_pricing(base: ArchSpec | None, head: ArchSpec, *, saved: boo
             raise InvalidReviewPricing(str(exc)) from exc
         for component in spec.components:
             keys = _SKU_KEYS | {"tier"} if component.service in _TIER_SKU_SERVICES else _SKU_KEYS
-            if (component.provider or spec.provider) == "azure" and component.service == "virtual_machines":
+            if (component.provider or spec.provider).lower() == "azure" and component.service == "virtual_machines":
                 keys = keys | {"size"}
             if any(
                 value is not None and not isinstance(value, str)
@@ -105,7 +125,7 @@ def validate_review_pricing(base: ArchSpec | None, head: ArchSpec, *, saved: boo
 
 class Revision(BaseModel):
     spec_hash: str
-    git_sha: str | None = Field(default=None, pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+    git_sha: GitSha = None
     region: str
 
 
@@ -180,13 +200,29 @@ class ChangeReview(BaseModel):
     decision: Decision
 
     def summary_line(self) -> str:
+        """All that a reader of the text alone needs, so that a gap does not read as a pass."""
+        parts = [self._comparison_line()]
+        if self.decision != "advisory":
+            parts.append(f"Policy result: {self.decision}.")
+        parts.extend(
+            f"{check.name}: {check.status}. {check.reason}"
+            for check in self.checks
+            # The first sentence already says that the baseline is unavailable.
+            if check.status in {"unavailable", "failed"} and not (check.name == "comparison" and self.base is None)
+        )
+        return " ".join(parts)
+
+    def _comparison_line(self) -> str:
         if self.base is None:
             return "Baseline unavailable. Current analysis only."
         delta = self.cost.delta_monthly
-        currency = plain_text(self.cost.head.currency)
-        price = f"{delta:+,.2f} {currency}/month" if delta is not None else "monthly change unknown"
-        if self.cost.delta_basis == "priced-subtotal":
-            price += " in priced subtotals"
+        # A saved quote supplies the currency, so only a code can go into the text.
+        currency = self.cost.head.currency or ""
+        price = "monthly change unknown"
+        if delta is not None and len(currency) == 3 and currency.isascii() and currency.isalpha():
+            price = f"{delta:+,.2f} {currency}/month"
+            if self.cost.delta_basis == "priced-subtotal":
+                price += " in priced subtotals"
         changes = "1 change" if len(self.changes) == 1 else f"{len(self.changes)} changes"
         blockers = (
             f"{self.introduced_blockers} introduced blocking finding{'' if self.introduced_blockers == 1 else 's'}"
@@ -197,6 +233,27 @@ class ChangeReview(BaseModel):
 def plain_text(value: str | None) -> str:
     """Text from a design that cannot add a line, a terminal code or an HTML tag to a report."""
     return comment_text(value).replace("<", "\\u003c").replace(">", "\\u003e")
+
+
+def _check_size(*specs: ArchSpec | None) -> None:
+    # YAML aliases share one object, and each dump or hash writes every copy. So count every copy.
+    stack: list[Any] = [spec for spec in specs if spec is not None]
+    values = text = 0
+    while stack:
+        value = stack.pop()
+        values += 1
+        if isinstance(value, str | bytes):
+            text += len(value)
+        elif isinstance(value, BaseModel):
+            stack.extend(value.__dict__.values())
+        elif isinstance(value, dict):
+            stack.extend(value.keys())
+            stack.extend(value.values())
+        elif isinstance(value, list | tuple | set):
+            stack.extend(value)
+        # What waits on the stack counts too, so that a list that holds itself cannot fill the memory.
+        if values + len(stack) > _MAX_VALUES or text > _MAX_TEXT:
+            raise DesignTooLarge("The design is too large to compare.")
 
 
 def _canonical(value: Any) -> str:
@@ -351,6 +408,7 @@ def compare_findings(
     head: list[CritiqueFinding],
     *,
     missing_validators: frozenset[str] = frozenset(),
+    missing_prices: bool = False,
 ) -> list[FindingChange]:
     """Match occurrences by rule and subject, pairing equal severities first."""
     old, new = _finding_groups(base or []), _finding_groups(head)
@@ -374,6 +432,9 @@ def compare_findings(
             comparable = base is not None and (
                 finding.source != "validator" or finding.code.split(":", 1)[0] not in missing_validators
             )
+            # Without a price the cost score has no data, so its absence does not resolve a finding.
+            if missing_prices and finding.code == "score:cost_efficiency":
+                comparable = False
             changes.append(
                 FindingChange(
                     id=_digest([*key, occurrence])[:20],
@@ -526,7 +587,10 @@ def _compliance_check(
     if missing:
         reasons.append(f"Validator evidence missing from a reviewed revision: {', '.join(sorted(missing))}.")
     if uncovered:
-        names = ", ".join(plain_text(name) for name in uncovered)
+        # A name is design text. The quotes show a reader where it starts and ends.
+        names = ", ".join(plain_text(json.dumps(name[:_MAX_NAME])) for name in uncovered[:_MAX_NAMES])
+        if len(uncovered) > _MAX_NAMES:
+            names += f", and {len(uncovered) - _MAX_NAMES} more"
         reasons.append(f"The design lists a framework that Cloudwright does not check: {names}.")
     if reasons:
         return ReviewCheck(name="compliance", status="unavailable", reason=" ".join(reasons)), frozenset(missing)
@@ -582,12 +646,14 @@ def review_change(
     """Create paired evidence and leave the two source documents unchanged."""
     from cloudwright.critique import critique
 
+    _check_size(base, head)
     options = options or ChangeReviewOptions()
     uncovered = []
     if not options.compliance or "no-introduced-blockers" in options.requirements:
         listed = [name for part in (base, head) if part and part.constraints for name in part.constraints.compliance]
         uncovered = uncovered_frameworks(listed)
-        covered = [name for name in canonical_frameworks(listed) if name not in uncovered]
+        skip = set(uncovered)
+        covered = [name for name in canonical_frameworks(listed) if name not in skip]
         options = ChangeReviewOptions.model_validate(
             {**options.model_dump(), "compliance": [*(options.compliance or []), *covered]}
         )
@@ -618,7 +684,10 @@ def review_change(
     head_critique = critique(head_priced, **critique_options)
     controls, missing_validators = _compliance_check(options, uncovered, base_critique, head_critique)
     findings = compare_findings(
-        base_critique.findings if base_critique else None, head_critique.findings, missing_validators=missing_validators
+        base_critique.findings if base_critique else None,
+        head_critique.findings,
+        missing_validators=missing_validators,
+        missing_prices=any(price and price.status in {"missing", "failed"} for price in (base_cost, head_cost)),
     )
     introduced = sum(row.introduced_blocker for row in findings) if base else None
     policy_digest = _digest(options.model_dump(include={"compliance", "well_architected", "requirements"}))

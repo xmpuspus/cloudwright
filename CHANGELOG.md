@@ -20,7 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   appear only with a matching resource. AWS lookups for subnets, images and zones follow the same rule, also in
   Pulumi exports. If a script passes `-var` for an input that is gone, remove that option, because Terraform refuses it.
 - A Pulumi target gives an unsupported result for a validate-only request, also in the CLI and in `plan()`.
-- A requested preview that does not complete exits with status 1.
+- **A requested preview that does not complete is a failure.** `ok` is false in the CLI, the web API, the MCP plan tool
+  and `plan()`, and the CLI exits with status 1. Before this change, a preview without cloud credentials passed if
+  validation passed. If a CI job has no cloud credentials, add `--no-plan` to check the configuration only.
+- The CLI prints one line for each step instead of the `DEPLOYABLE` verdict.
 - The MCP plan tool accepts a timeout from 1 to 180 seconds.
 - A Pulumi preview uses its own temporary login and state.
 - Cloudwright does not pass on Terraform and Pulumi settings that can narrow a run.

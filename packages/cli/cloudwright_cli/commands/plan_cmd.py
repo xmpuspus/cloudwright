@@ -23,7 +23,7 @@ def plan(
         bool,
         typer.Option("--no-plan", help="Validate the Terraform configuration without requesting a plan"),
     ] = False,
-    timeout: Annotated[int, typer.Option("--timeout", help="Seconds before the plan step is aborted")] = 180,
+    timeout: Annotated[int, typer.Option("--timeout", help="Seconds allowed for each tool subprocess")] = 180,
 ) -> None:
     """Validate or preview exported infrastructure.
 

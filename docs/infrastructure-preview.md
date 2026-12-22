@@ -19,7 +19,7 @@ A preview always covers the whole export. Cloudwright does not pass on Terraform
 
 A Pulumi preview uses a temporary login and local state. It reuses the provider plugins that are already in your Pulumi home folder.
 
-The CLI emits a `data` object even when the requested check fails and exits with status 1 for an unsuccessful result. The API returns the result from `POST /api/plan` and uses `run_plan` to select the mode. The web canvas shows the result of each step.
+The CLI emits a `data` object even when the requested check fails and exits with status 1 for an unsuccessful result. The API returns the result from `POST /api/plan` and uses `run_plan` to select the mode.
 
 | Field | Meaning |
 |---|---|
@@ -31,6 +31,8 @@ The CLI emits a `data` object even when the requested check fails and exits with
 | `summary` | Resource counts when available. A confirmed empty Terraform plan returns zero counts. |
 
 For example, missing variables can leave Terraform validation passed and preview blocked with reason `missing_variables`. A deliberate validate-only run produces a skipped preview with reason `validate_only`. A successful Pulumi preview reports validation as `unsupported`. A preview describes intended changes. Deployment is a separate operation.
+
+Terraform and Pulumi repeat names, labels and values from your design in their messages. If a word is in the export, Cloudwright does not use it to choose a reason. For example, a component with the id `credentials_store` cannot cause the reason `credentials`. If the only sign of a cause is such a word, the reason is `tool_failure`. Read `output_tail` for the full message.
 
 Run `make test-preview` from the repository root after installing the Python test dependencies and populating the npm cache. It runs the planner and client fixtures in separate Python processes and compares the locked frontend build with the packaged files.
 
@@ -51,6 +53,14 @@ CLOUDWRIGHT_TEST_TF_MIRROR="$mirror_run/mirror" \
 ```
 
 The test compares cold registry initialization with a warm mirror and measures validation and preview separately. It also checks the failure reported for an empty offline mirror. It uses the Random provider, which does not need a cloud account. The built-in resource test exercises Terraform without external provider packages.
+
+`test_real_validate_passes_on_exported_spec` validates an AWS export without a network. To run it, make a mirror and a lock file for the AWS provider in the same way. Then set both variables:
+
+```sh
+CLOUDWRIGHT_TEST_TF_EXPORT_MIRROR="$mirror_run/mirror" \
+CLOUDWRIGHT_TEST_TF_EXPORT_LOCK="$mirror_run/project/.terraform.lock.hcl" \
+  python3 -m pytest packages/core/tests/test_planner.py -k exported_spec -q
+```
 
 For a Cloudwright export, set `CLOUDWRIGHT_TF_LOCK_FILE` to the lock file and `CLOUDWRIGHT_TF_MIRROR` to an absolute path to the mirror. Cloudwright copies the lock into the temporary workspace, runs initialization with a read-only lock, and installs providers only from that mirror. The selected Terraform or OpenTofu binary determines the provider registry paths. Prepopulate the mirror and lock for that binary and its platform. Provider mirroring covers provider packages. Exported modules may have separate download requirements.
 

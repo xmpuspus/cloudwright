@@ -9,18 +9,18 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
     from cloudwright.spec import ArchSpec
 
-_PLAN_RE = re.compile(r"^Plan:\s+(\d+) to add,\s+(\d+) to change,\s+(\d+) to destroy\.?$", re.MULTILINE)
-_NO_RESOURCE_CHANGES_RE = re.compile(r"^(No changes\.|Changes to Outputs:)", re.MULTILINE)
+# Terraform indents each line of a value in a plan. Its own result starts at the left edge.
+_PLAN_RESULT_RE = re.compile(
+    r"^(?:Plan: (\d+) to add, (\d+) to change, (\d+) to destroy\.?$|No changes\.|Changes to Outputs:)", re.MULTILINE
+)
 _INVALID_CONFIG_TITLES = (
     "Argument definition required",
     "Incorrect attribute value type",
@@ -39,49 +39,27 @@ _PROVIDER_SCHEMA_TITLES = (
     "Failed to instantiate provider",
     "Failed to load provider",
 )
-_TERRAFORM_TEXT_DIAGNOSTIC_RE = re.compile(
-    r"^[ \t│]*(?P<severity>Error|Warning):[ \t]*(?P<title>[^\r\n]+?)[ \t]*\r?$", re.MULTILINE
-)
-# Terraform and Pulumi quote names and source from the spec near an error. That
-# text must never select the reason.
-_TERRAFORM_SOURCE_LINE_RE = re.compile(
-    r"^(?:│ ?)?+[ \t]*+(?:on .* line \d+.*|with [\w-]+\..*,|\d+:.*|[├│].*)$",
-    re.MULTILINE,
-)
-_PULUMI_RESOURCE_LINE_RE = re.compile(r"^[ \t]+[\w-]+:[\w/.-]+:[\w-]+ \(.*\):[ \t]*$", re.MULTILINE)
+_TERRAFORM_DIAGNOSTIC_RE = re.compile(r"^(?:│ )?(Error|Warning): (.+)$", re.MULTILINE)
+# A reason pattern matches ASCII text only, because _letters keeps only ASCII letters and digits.
+_TOOL_TEXT = re.ASCII | re.IGNORECASE
 _INVALID_CONFIG_RE = re.compile(
     r"Argument definition required|Unsupported argument|Invalid block definition|"
     r"Missing required argument|Unsupported block type|configuration is invalid|"
     r"Reference to undeclared|Incorrect attribute value type|Invalid value for",
-    re.I,
+    _TOOL_TEXT,
 )
-_SAFE_TERRAFORM_ERROR_TITLES = frozenset(
-    (
-        *_INVALID_CONFIG_TITLES,
-        *_PROVIDER_SCHEMA_TITLES,
-        "Error in function call",
-        "Invalid for_each argument",
-        "Invalid function argument",
-        "Invalid index",
-    )
-)
-_PROVIDER_SCHEMA_RE = re.compile("|".join(map(re.escape, _PROVIDER_SCHEMA_TITLES)), re.I)
-_VARIABLES_RE = re.compile(r"No value for required variable|not set, and has no\s*default", re.I)
-_PULUMI_CONFIG_RE = re.compile(
-    r"^[ \t]*(?:error|(?:pulumi\.config\.)?ConfigMissingError):[ \t]+Missing required configuration variable\b",
-    re.I | re.MULTILINE,
-)
-_REQUIRED_VARIABLE_RE = re.compile(
-    r'\AThe root module input variable "([a-zA-Z_][a-zA-Z0-9_-]{0,127})" is not set, and has no default value\.'
-)
-_CREDENTIALS_RE = re.compile(r"\bcredential\w*\b|authenticat\w*|access key|accessdenied|unauthorized|forbidden", re.I)
-_SETUP_AUTH_RE = re.compile(r"\b(?:E40[13]|HTTP(?:/\d(?:\.\d)?)?\s+40[13])\b", re.I)
+_PROVIDER_SCHEMA_RE = re.compile("|".join(map(re.escape, _PROVIDER_SCHEMA_TITLES)), _TOOL_TEXT)
+_VARIABLES_RE = re.compile(r"No value for required variable|not set, and has no\s*default", _TOOL_TEXT)
+_PULUMI_CONFIG_RE = re.compile(r"Missing required configuration variable", _TOOL_TEXT)
+_CREDENTIALS_RE = re.compile(r"\bcredential|authenticat|access key|accessdenied|unauthorized|forbidden", _TOOL_TEXT)
+_SETUP_AUTH_RE = re.compile(r"\b(?:E40[13]|HTTP(?:/\d(?:\.\d)?)?\s+40[13])\b", _TOOL_TEXT)
 _NETWORK_RE = re.compile(
     r"dial tcp|network is unreachable|connection (?:refused|reset)|no such host|"
     r"tls handshake timeout|context deadline exceeded|i/o timeout|request timed out",
-    re.I,
+    _TOOL_TEXT,
 )
-_PROVIDER_RE = re.compile(r"\b(?:registry\.terraform\.io|registry\.opentofu\.org)/[\w.-]+/[\w.-]+\b")
+# The text after a provider name can join it, so the export must not contain the host.
+_PROVIDER_RE = re.compile(r"\b(registry\.terraform\.io|registry\.opentofu\.org)/[\w.-]+/[\w.-]+\b", _TOOL_TEXT)
 
 # LLM/app secrets that terraform and pulumi never need. Kept out of the
 # subprocess environment so they cannot surface in provider error output.
@@ -248,6 +226,9 @@ def _result(
     summary: dict[str, int] | None = None,
     output: str = "",
 ) -> PlanResult:
+    steps = [step for step in (initialization, validation, preview) if step]
+    # The CLI of 1.10.1 prints only the first message, so an unsupported step goes last.
+    steps.sort(key=lambda step: step.status == "unsupported")
     return PlanResult(
         tool=tool,
         available=available,
@@ -255,7 +236,7 @@ def _result(
         plan_ran=preview.status == "passed",
         ok=(preview if run_plan else validation).status == "passed",
         summary=summary,
-        messages=[step.message for step in (initialization, validation, preview) if step],
+        messages=[step.message for step in steps],
         output_tail=_tail(output),
         initialization=initialization,
         validation=validation,
@@ -287,90 +268,45 @@ def _workspace_failure(
     )
 
 
-def _terraform_json_events(output: str) -> Iterator[dict[str, Any]]:
-    content = output.lstrip()
-    if content.startswith("{"):
-        try:
-            document, _ = json.JSONDecoder().raw_decode(content)
-        except ValueError:
-            document = None
-        if (
-            isinstance(document, dict)
-            and isinstance(document.get("format_version"), str)
-            and type(document.get("valid")) is bool
-        ):
-            yield {"type": "validation_report"}
-            if isinstance(diagnostics := document.get("diagnostics"), list):
-                for diagnostic in diagnostics:
-                    yield {"type": "diagnostic", "diagnostic": diagnostic}
-            return
-    for line in output.splitlines():
-        if not line.lstrip().startswith("{"):
-            continue
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(event, dict):
-            yield event
+def _letters(text: str) -> str:
+    """The ASCII letters and digits of a text, without the escapes that an exporter writes."""
+    return re.sub(r"\\\\|\\u[0-9a-f]{4}|\\[a-z]|[^a-z0-9]", "", text.lower())
 
 
-def _terraform_machine_event(event: dict[str, Any]) -> bool:
-    event_type = event.get("type")
-    return (
-        event_type in ("validation_report", "change_summary")
-        or (event_type == "diagnostic" and isinstance(event.get("diagnostic"), dict))
-        or event.get("@module") == "terraform.ui"
-        or (event_type == "version" and "ui" in event)
-    )
+def _exported_letters(folder: str) -> str:
+    files = (path for path in sorted(Path(folder).rglob("*")) if path.is_file())
+    return "|".join(_letters(path.read_text(errors="replace")) for path in files)
 
 
-def _terraform_text_failure_evidence(output: str) -> tuple[str, set[str]]:
-    diagnostics = list(_TERRAFORM_TEXT_DIAGNOSTIC_RE.finditer(output))
-    if not diagnostics:
+def _terraform_errors(output: str, exported: str) -> tuple[str, set[str]]:
+    """The text and the title of each error. Warnings do not count, and neither does a title from the export."""
+    headers = list(_TERRAFORM_DIAGNOSTIC_RE.finditer(output))
+    if not headers:
         return output, set()
-    errors = []
-    titles = set()
-    for index, diagnostic in enumerate(diagnostics):
-        if diagnostic["severity"] != "Error":
-            continue
-        end = diagnostics[index + 1].start() if index + 1 < len(diagnostics) else len(output)
-        errors.append(_TERRAFORM_SOURCE_LINE_RE.sub("", output[diagnostic.start() : end]))
-        titles.add(diagnostic["title"])
-    return "\n".join(errors), titles
+    ends = [header.start() for header in headers[1:]] + [len(output)]
+    errors = {
+        output[header.start() : end]: header[2].strip()
+        for header, end in zip(headers, ends, strict=True)
+        if header[1] == "Error" and _letters(header[2]) not in exported
+    }
+    return "\n".join(errors), set(errors.values())
 
 
-def _pulumi_failure_evidence(output: str) -> str:
-    _, _, diagnostics = output.rpartition("\nDiagnostics:\n")
-    return _PULUMI_RESOURCE_LINE_RE.sub("", diagnostics)
+def _diagnostic(
+    name: str, output: str, seconds: float, *, exported: str, provider_mirror: bool = False, setup: bool = False
+) -> PlanStep:
+    """Find the reason why a command failed.
 
+    A tool repeats names, labels and values from the export in its messages. So a word that the export contains
+    never selects a reason. The step then gets the general reason.
+    """
 
-def _terraform_failure_evidence(output: str) -> tuple[str, set[str]]:
-    machine_output = False
-    fields: list[str] = []
-    titles: set[str] = set()
-    for event in _terraform_json_events(output):
-        machine_output = machine_output or _terraform_machine_event(event)
-        diagnostic = event.get("diagnostic")
-        if (
-            event.get("type") != "diagnostic"
-            or not isinstance(diagnostic, dict)
-            or diagnostic.get("severity") != "error"
-        ):
-            continue
-        if isinstance(title := diagnostic.get("summary"), str):
-            titles.add(title)
-            fields.append(title)
-        if isinstance(detail := diagnostic.get("detail"), str):
-            fields.append(detail)
-    if machine_output:
-        return "\n".join(fields), titles
-    return _terraform_text_failure_evidence(output)
+    def found(pattern: re.Pattern[str]) -> list[str]:
+        matches = pattern.finditer(output)
+        return [match[0] for match in matches if _letters(match[match.lastindex or 0]) not in exported]
 
-
-def _diagnostic(name: str, output: str, seconds: float, *, provider_mirror: bool, setup: bool) -> PlanStep:
     if name.startswith("terraform "):
-        output, titles = _terraform_failure_evidence(output)
+        output, titles = _terraform_errors(output, exported)
         if titles.intersection(_INVALID_CONFIG_TITLES):
             return PlanStep(
                 "failed", f"{name} failed: generated configuration is invalid.", "invalid_configuration", seconds
@@ -380,17 +316,17 @@ def _diagnostic(name: str, output: str, seconds: float, *, provider_mirror: bool
                 "unavailable", f"{name} could not load the provider schemas.", "provider_schema_unavailable", seconds
             )
     elif name == "pulumi preview":
-        output = _pulumi_failure_evidence(output)
-    if _VARIABLES_RE.search(output):
+        output = output.rpartition("\nDiagnostics:\n")[2]
+    if found(_VARIABLES_RE):
         return PlanStep(
             "blocked", f"{name} requires input variables. See the tool output.", "missing_variables", seconds
         )
-    if name == "pulumi preview" and _PULUMI_CONFIG_RE.search(output):
+    if name == "pulumi preview" and found(_PULUMI_CONFIG_RE):
         return PlanStep("blocked", "Pulumi preview needs stack configuration.", "missing_configuration", seconds)
-    if _NETWORK_RE.search(output):
+    if found(_NETWORK_RE):
         return PlanStep("unavailable", f"{name} could not reach a network dependency.", "network", seconds)
-    credentials = _CREDENTIALS_RE.search(output)
-    if setup and (credentials or _SETUP_AUTH_RE.search(output)):
+    credentials = found(_CREDENTIALS_RE)
+    if setup and (credentials or found(_SETUP_AUTH_RE)):
         return PlanStep(
             "blocked",
             f"{name} needs authentication for its dependency or initialization service.",
@@ -399,23 +335,21 @@ def _diagnostic(name: str, output: str, seconds: float, *, provider_mirror: bool
         )
     if credentials:
         return PlanStep("blocked", f"{name} needs valid provider credentials or permissions.", "credentials", seconds)
-    if _PROVIDER_SCHEMA_RE.search(output):
+    if found(_PROVIDER_SCHEMA_RE):
         return PlanStep(
             "unavailable", f"{name} could not load the provider schemas.", "provider_schema_unavailable", seconds
         )
-    if _INVALID_CONFIG_RE.search(output):
+    if found(_INVALID_CONFIG_RE):
         return PlanStep(
             "failed", f"{name} failed: generated configuration is invalid.", "invalid_configuration", seconds
         )
-    if provider_mirror:
-        providers = ", ".join(sorted(set(_PROVIDER_RE.findall(output))))
-        if providers:
-            return PlanStep(
-                "unavailable",
-                f"{name} could not install the pinned provider from the configured mirror: {providers}.",
-                "provider_unavailable",
-                seconds,
-            )
+    if provider_mirror and (providers := sorted(set(found(_PROVIDER_RE)))):
+        return PlanStep(
+            "unavailable",
+            f"{name} could not install the pinned provider from the configured mirror: {', '.join(providers)}.",
+            "provider_unavailable",
+            seconds,
+        )
     return PlanStep("failed", f"{name} did not complete. See the tool output.", "tool_failure", seconds)
 
 
@@ -430,6 +364,7 @@ def _run_step(
     timeout: int,
     env: dict[str, str],
     *,
+    exported: str,
     provider_mirror: bool = False,
     setup: bool = False,
     accepted_codes: tuple[int, ...] = (0,),
@@ -450,7 +385,8 @@ def _run_step(
     seconds = perf_counter() - started
     output = "\n".join((_process_text(completed.stdout), _process_text(completed.stderr)))
     if completed.returncode not in accepted_codes:
-        return _diagnostic(name, output, seconds, provider_mirror=provider_mirror, setup=setup), output
+        step = _diagnostic(name, output, seconds, exported=exported, provider_mirror=provider_mirror, setup=setup)
+        return step, output
     return PlanStep("passed", f"{name} succeeded.", seconds=seconds), output
 
 
@@ -483,58 +419,6 @@ def _terraform_init_args(tmp: str, env: dict[str, str]) -> list[str]:
     return args
 
 
-def _terraform_json_summary(output: str) -> tuple[dict[str, int] | None, bool, list[str], list[str]]:
-    """Read counts, known error titles, and input names from machine UI events."""
-    machine_output = False
-    summary = None
-    missing_variables: list[str] = []
-    error_titles: list[str] = []
-    for event in _terraform_json_events(output):
-        machine_output = machine_output or _terraform_machine_event(event)
-        event_type = event.get("type")
-        if event_type == "diagnostic":
-            diagnostic = event.get("diagnostic")
-            if not isinstance(diagnostic, dict) or diagnostic.get("severity") != "error":
-                continue
-            title = diagnostic.get("summary")
-            if title == "No value for required variable":
-                detail = diagnostic.get("detail")
-                match = _REQUIRED_VARIABLE_RE.match(detail) if isinstance(detail, str) else None
-                if match and match[1] not in missing_variables and len(missing_variables) < 8:
-                    missing_variables.append(match[1])
-            if (
-                isinstance(title, str)
-                and title in _SAFE_TERRAFORM_ERROR_TITLES
-                and title not in error_titles
-                and len(error_titles) < 8
-            ):
-                error_titles.append(title)
-        if event_type != "change_summary":
-            continue
-        changes = event.get("changes")
-        if isinstance(changes, dict) and changes.get("operation") == "plan":
-            counts = {
-                key: changes.get(field) for key, field in (("add", "add"), ("change", "change"), ("destroy", "remove"))
-            }
-            if all(type(count) is int and count >= 0 for count in counts.values()):
-                summary = counts
-    return summary, machine_output, missing_variables, error_titles
-
-
-def _terraform_machine_result(
-    action: str, step: PlanStep, missing_variables: list[str], error_titles: list[str]
-) -> tuple[PlanStep, str]:
-    if step.reason == "tool_failure":
-        step = replace(step, message=f"Terraform {action} did not complete.")
-    elif step.reason == "missing_variables":
-        step = replace(step, message=f"Terraform {action} requires input variables.")
-    if step.reason == "missing_variables" and missing_variables:
-        return step, "Required variable has no value: " + ", ".join(missing_variables)
-    if step.status != "passed" and error_titles:
-        return step, "Terraform reported: " + ", ".join(error_titles)
-    return step, step.message
-
-
 def plan_terraform(
     spec: ArchSpec,
     *,
@@ -565,6 +449,7 @@ def plan_terraform(
     with workspace as tmp:
         try:
             export_spec(spec, "terraform", output_dir=tmp)
+            exported = _exported_letters(tmp)
             has_full_coverage = not run_plan or supports_all_components(spec)
         except OSError:
             return _workspace_failure(tool, run_plan=run_plan)
@@ -591,15 +476,11 @@ def plan_terraform(
                 tmp,
                 timeout,
                 env,
+                exported=exported,
                 provider_mirror=bool(env.get("CLOUDWRIGHT_TF_MIRROR")),
                 setup=True,
             )
         if initialization.status != "passed":
-            _, machine_output, missing_variables, error_titles = _terraform_json_summary(init_output)
-            if machine_output:
-                initialization, init_output = _terraform_machine_result(
-                    "init", initialization, missing_variables, error_titles
-                )
             return _result(
                 tool,
                 PlanStep("blocked", "Validation requires successful initialization.", "initialization_failed"),
@@ -611,11 +492,10 @@ def plan_terraform(
                 output=init_output,
             )
 
-        validation, output = _run_step("terraform validate", [tf, "validate", "-no-color"], tmp, timeout, env)
+        validation, output = _run_step(
+            "terraform validate", [tf, "validate", "-no-color"], tmp, timeout, env, exported=exported
+        )
         if not run_plan or validation.status != "passed":
-            _, machine_output, missing_variables, error_titles = _terraform_json_summary(output)
-            if machine_output:
-                validation, output = _terraform_machine_result("validate", validation, missing_variables, error_titles)
             return _result(
                 tool,
                 validation,
@@ -640,23 +520,18 @@ def plan_terraform(
             tmp,
             timeout,
             env,
+            exported=exported,
             accepted_codes=(0, 2),
         )
-        json_summary, machine_output, missing_variables, error_titles = _terraform_json_summary(output)
         summary = None
         if preview.status == "passed":
-            if machine_output:
-                summary = json_summary
-            elif match := _PLAN_RE.search(output):
-                summary = dict(zip(("add", "change", "destroy"), map(int, match.groups()), strict=True))
-            elif _NO_RESOURCE_CHANGES_RE.search(output):
-                summary = {"add": 0, "change": 0, "destroy": 0}
-            if summary is None:
+            if result := _PLAN_RESULT_RE.search(output):
+                counts = (int(count or 0) for count in result.groups())
+                summary = dict(zip(("add", "change", "destroy"), counts, strict=True))
+            else:
                 preview = PlanStep(
                     "failed", "Terraform plan returned no recognizable result.", "invalid_output", preview.seconds
                 )
-        if machine_output:
-            preview, output = _terraform_machine_result("plan", preview, missing_variables, error_titles)
         return _result(
             tool, validation, preview, run_plan=run_plan, initialization=initialization, summary=summary, output=output
         )
@@ -716,6 +591,7 @@ def plan_pulumi(
     with workspace as tmp:
         try:
             export_spec(spec, tool, output_dir=tmp)
+            exported = _exported_letters(tmp)
         except OSError:
             return _workspace_failure(tool, run_plan=True, validation=validation)
         except Exception as exc:
@@ -761,7 +637,7 @@ def plan_pulumi(
 
         started = perf_counter()
         for name, command in setup:
-            step, output = _run_step(name, command, tmp, timeout, env, setup=True)
+            step, output = _run_step(name, command, tmp, timeout, env, exported=exported, setup=True)
             if step.status != "passed":
                 return _result(
                     tool,
@@ -778,6 +654,7 @@ def plan_pulumi(
             tmp,
             timeout,
             env,
+            exported=exported,
         )
         return _result(tool, validation, preview, run_plan=True, initialization=initialization, output=output)
 

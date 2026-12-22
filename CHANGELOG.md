@@ -7,27 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Web canvas
-
-- **The chat and Plan tab ask for the server key.** The browser tab keeps it. The canvas ignores
-  a saved key that the browser cannot send. The chat says when the server rejected a key.
-- **One action sends one paid request.** A started stream is never sent again, and a 502 or 504
-  from a gateway counts as started. The canvas keeps a design that arrived, or shows the error.
-- **The chat says when the server does not have a model provider.** For any other setup error, it shows
-  "Internal server error", and the server log has the cause.
-- **A new design does not show an old price or check score.** The canvas asks for both again. After
-  **Stop**, it shows neither, and the chat says that the new design is on the canvas.
-- **A late reply does not replace a newer design.** A design edit stops the running chat request,
-  and the chat says so. It also cancels a running Plan check. A node drag stops neither. A node
-  that you drag after the new design arrives stays where you put it.
-- **The Plan tab shows each step.** Terraform has a **Validate configuration** button. The title is now
-  "Infrastructure Preview". The "Deployable" badge is gone.
-
-### Security
-
-- **The server log replaces a model key, the server key and a proxy password with `[removed]`.** Earlier versions could
-  write them to the log when a model request failed. Two examples are a key with a newline at its end, and a proxy
-  password with an unescaped `#`. If you share or store server logs, look for these values and replace each one there.
 ### Upgrade warning for exports over existing resources
 
 Read the plan before you apply a new export over old resources.
@@ -51,6 +30,28 @@ A replaced database or bucket can lose its data.
   Both can change the size of an existing resource.
 - A Cloud SQL instance with `multi_az` now exports as regional, with backups.
 
+### Web canvas
+
+- **The chat and Plan tab ask for the server key.** The browser tab keeps it. The canvas ignores
+  a saved key that the browser cannot send. The chat says when the server rejected a key.
+- **One action sends one paid request.** A started stream is never sent again, and a 502 or 504
+  from a gateway counts as started. The canvas keeps a design that arrived, or shows the error.
+- **The chat says when the server does not have a model provider.** For any other setup error, it shows
+  "Internal server error", and the server log has the cause.
+- **A new design does not show an old price or check score.** The canvas asks for both again. After
+  **Stop**, it shows neither, and the chat says that the new design is on the canvas.
+- **A late reply does not replace a newer design.** A design edit stops the running chat request,
+  and the chat says so. It also cancels a running Plan check. A node drag stops neither. A node
+  that you drag after the new design arrives stays where you put it.
+- **The Plan tab shows each step.** Terraform has a **Validate configuration** button. The title is now
+  "Infrastructure Preview". The "Deployable" badge is gone.
+
+### Security
+
+- **The server log replaces a model key, the server key and a proxy password with `[removed]`.** Earlier versions could
+  write them to the log when a model request failed. Two examples are a key with a newline at its end, and a proxy
+  password with an unescaped `#`. If you share or store server logs, look for these values and replace each one there.
+
 ### Counts, regions and prices
 
 - **A VM `count` sets the number of instances.** This applies to EC2, Compute Engine and Azure virtual machines.
@@ -60,8 +61,7 @@ A replaced database or bucket can lose its data.
 - **Pricing and exports say which value they refuse.** A VM count and a GKE node count must be whole numbers.
   A Cloud SQL disk cannot be 1 to 9 GB. `availability_type` must be `ZONAL` or `REGIONAL`. An export also refuses
   config text with a character such as `&` or `;`. The CLI and the MCP tools show the reason. The web API returns
-  422 with it. The MCP cost tools now refuse a negative or
-  non-numeric quantity, as the CLI and the web API do.
+  422 with it. The MCP cost tools now refuse a negative or non-numeric quantity, as the CLI and the web API do.
 - A list or a mapping as a size or database class no longer stops an estimate. The estimate lists that
   component as unpriced.
 - **`cloudwright cost` calculates the price again by default.** Use `--saved` to see the price in the file.
@@ -97,9 +97,8 @@ A replaced database or bucket can lose its data.
 - **A GCP Terraform export applies the GCP region of the design, and its project if the design has one.** Before this
   change, Terraform ignored both. The export uses `gcp_region` from the metadata of the design. Without it, the export
   uses the region of the design if it has the form of a GCP region, such as `europe-west4`. With an AWS or Azure region,
-  `GOOGLE_REGION` applies. To set the project, add `gcp_project` to the metadata, or set `GOOGLE_PROJECT`. Compute Engine,
-  GKE, Cloud Run, Cloud Functions and Memorystore do not use this region. They use the location of the component, or
-  `us-central1`. Cloud Storage and BigQuery use `US`. If you already applied a GCP export, read the plan before you apply the new one.
+  `GOOGLE_REGION` applies. To set the project, add `gcp_project` to the metadata, or set `GOOGLE_PROJECT`. If you already
+  applied a GCP export, read the plan before you apply the new one.
 
 ### Fixed
 

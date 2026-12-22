@@ -68,7 +68,8 @@ Valid tool group names for `--tools`: `design`, `cost`, `validate`, `analyze`, `
 
 ### design (3 tools)
 
-LLM-powered tools for creating and changing architectures. These tools need `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
+Tools for creating, changing and translating architectures. `design_architecture` and `modify_architecture` call an LLM and
+need `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`. `compare_providers` is offline.
 
 | Tool | Description |
 |---|---|
@@ -213,7 +214,6 @@ Tools that call an LLM need `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`:
 
 - `design_architecture`
 - `modify_architecture`
-- `compare_providers`
 - `chat_send`
 
 All other tools are pure computation: no LLM, no network, no cost beyond the MCP call itself.

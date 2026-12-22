@@ -35,8 +35,9 @@ def register(mcp: FastMCP) -> None:
             bool,
             Field(
                 description=(
-                    "Leave a part without a real price out of the total, and list it in "
+                    "Leave a part with an unknown service or size out of the total, and list it in "
                     "'unpriced_components'. Without this, such a part gets a placeholder price. "
+                    "In both cases, a typical price with low confidence stays in the total. "
                     "A VM or a database on the wrong provider, or with an unreadable size, never has a price."
                 )
             ),

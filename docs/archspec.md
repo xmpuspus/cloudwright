@@ -183,8 +183,8 @@ one task. A CloudFormation export creates only the cluster.
 ## Google Cloud places and GKE nodes
 
 A Google Cloud resource follows the region of the design. With an AWS or Azure region name, such as `us-east-1`, it
-goes to `us-central1`. To put one resource in another region, set `config.region`. These services also read the setting
-that Google uses:
+goes to `us-central1`. A Terraform export then leaves the region of a Cloud SQL instance to `GOOGLE_REGION`. To put one
+resource in another region, set `config.region`. These services also read the setting that Google uses:
 
 | Service | Setting |
 |---|---|

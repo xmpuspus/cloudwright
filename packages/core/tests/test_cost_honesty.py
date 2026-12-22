@@ -872,6 +872,8 @@ def test_a_gke_comparison_keeps_the_number_of_nodes_that_google_starts(bundled_e
     [
         ({"node_count": 4}, 6, ["6 nodes in place of 4 for cluster"]),
         ({"count": 4}, 6, ["6 nodes in place of 4 for cluster"]),
+        ({"desired_count": 5}, 6, ["6 nodes in place of 5 for cluster"]),
+        ({"num_nodes": 4}, 6, ["6 nodes in place of 4 for cluster"]),
         ({"node_count": 3}, 3, []),
         ({}, 3, []),
         # Another cloud reads these as no count.
@@ -925,7 +927,10 @@ def test_a_focus_row_has_the_region_of_its_component(bundled_engine):
         Component(id="other", service="+cmd", provider="gcp", label="Other"),
     ]
     spec = ArchSpec(name="Regions", provider="gcp", region="us-central1", components=parts)
-    rows = list(csv.DictReader(StringIO(to_focus_csv(bundled_engine.estimate(spec)))))
+    estimate = bundled_engine.estimate(spec)
+    rows = list(csv.DictReader(StringIO(to_focus_csv(estimate))))
+    transfer = to_focus_csv(estimate.model_copy(update={"region": "=2+2", "data_transfer_monthly": 5}))
+    assert ",data-transfer,'=2+2," in transfer.splitlines()[-1]
     regions = {row["ResourceId"]: row["RegionId"] for row in rows}
     assert regions == {"near": "us-central1", "far": "europe-west1", "files": "'=1+1", "other": "us-central1"}
     assert rows[3]["ServiceName"] == "'+cmd"

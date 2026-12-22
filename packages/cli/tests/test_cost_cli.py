@@ -199,3 +199,23 @@ def test_the_compare_tables_show_text_in_square_brackets(tmp_path):
     assert "Two [red]VMs[/red]" in shown
     assert _row(shown, "web")[1] == "Web [blue]"
     assert "(m5[/dim])" in shown
+
+
+def test_the_cost_tables_show_text_in_square_brackets(tmp_path):
+    spec = _spec(name="Two [red]VMs[/red]")
+    spec.components[0].config["engine"] = "[/dim]"
+    for table in ([], ["--compare", "gcp"], ["--carbon"]):
+        assert "Two [red]VMs[/red]" in " ".join(_cost(tmp_path, spec, *table).split())
+    assert _row(_cost(tmp_path, spec), "web")[4] == "m5.large, [/dim]"
+
+
+def test_the_compare_table_shows_each_difference_in_a_narrow_terminal(tmp_path):
+    spec = _spec()
+    spec.components[0].config["instance_type"] = "m5.unlisted-size"
+    path = tmp_path / "spec.yaml"
+    path.write_text(spec.to_yaml())
+
+    shown = CliRunner().invoke(app, ["compare", str(path), "--providers", "gcp"], env={"COLUMNS": "80"}).output
+
+    text = "".join(line.strip("│┃ ").split("│")[-1].strip() for line in shown.splitlines())
+    assert "m5.unlisted-size" in text.replace(" ", "") and "…" not in text

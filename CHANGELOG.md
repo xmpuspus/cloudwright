@@ -32,7 +32,8 @@ A replaced database or bucket can lose its data.
   Terraform provider then uses `GOOGLE_REGION`, and a Pulumi export uses `us-central1`.
 - A Pulumi export now sets the region of each Cloud SQL instance. Before, the stack configuration set it.
   If the two differ, Pulumi replaces the instance.
-- A Terraform export now puts a Cloud Storage bucket in its `location`. Before, it always used `US`.
+- A Terraform export now puts a Cloud Storage bucket in its `location`. Before, it always used `US`. To keep such a
+  bucket in its old place, set `location: US`.
 - A GKE export now reads `node_count` and `num_nodes`. A new node count can replace the cluster.
 - A CloudFormation export now creates one instance for each unit of an EC2 `count`. The first keeps its logical ID.
 - VM exports now read the size from older key names, and Cloud SQL exports read `instance_class` as the tier.
@@ -75,7 +76,7 @@ A replaced database or bucket can lose its data.
 - **An RDS disk and an ECS task count are the same in the price and the export.** An RDS disk has 20 GB at least, unless
   the design sets `allocated_storage`. An ECS price without a count now covers one task. Before, it covered three. A
   CloudFormation export creates only the ECS cluster, so it does not start a task.
-- **Pricing and exports say which value they refuse, and in which component.** VM, GKE node and ECS task counts must be
+- **Pricing and exports say what they refuse, and in which component.** VM, GKE node and ECS task counts must be
   whole numbers. The same applies to the disk size of Cloud SQL and RDS. `availability_type` must be `ZONAL` or
   `REGIONAL`. An export also refuses config text with a character such as `&` or `;`. The CLI and the MCP tools show
   the reason. The web API returns 422 with it. The MCP cost tools now refuse a negative or non-numeric quantity, as the
@@ -96,8 +97,9 @@ A replaced database or bucket can lose its data.
   component as unpriced.
 - **`cloudwright cost` calculates the price again by default.** Use `--saved` to see the price in the file.
 - **A total with an unknown price says so.** The `cost` and `compare` commands show `Unknown` or a subtotal.
-  The web API and the MCP tool `estimate_cost` keep a numeric total. With `require_known`, they leave out a part without
-  a real price and list it in `unpriced_components`. Without it, that part has a placeholder price with low confidence.
+  The web API and the MCP tool `estimate_cost` keep a numeric total. With `require_known`, they leave out a part with
+  an unknown service or size, and list it in `unpriced_components`. Without it, that part has a placeholder price with
+  low confidence. A typical price with low confidence stays in the total in both cases.
 - **A price for a Google Cloud or Azure region without catalog prices has low confidence.** The estimate shows
   the region. An AWS price for such a region has medium confidence at most.
 - **A typical price for a database or a cache has low confidence.** The estimate uses one if the design does not have a

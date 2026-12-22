@@ -89,7 +89,7 @@ def compare(
     totals_table.add_column("Monthly Total", justify="right")
     totals_table.add_column("Priced Subtotal", justify="right")
     totals_table.add_column("Confidence", justify="center")
-    totals_table.add_column("Key Differences", style="dim")
+    totals_table.add_column("Key Differences", style="dim", overflow="fold")
 
     for alt in comparisons:
         diffs = "(baseline)" if alt is baseline else ", ".join(alt.key_differences[:3])

@@ -834,10 +834,11 @@ class CostEngine:
                     for key, value in _exported_config(comp, spec, defaults=not workload_profile).items()
                     if key not in _COMPONENT_LOCATION_KEYS
                 }
-                nodes = config.get("count")
+                nodes = config.get("count", config.get("desired_count"))
                 if service == "gke" and not any(key in config for key in GKE_NODE_COUNT_KEYS):
                     if type(nodes) in (int, float) and nodes >= 1 and not nodes % 1:
-                        config["node_count"] = config.pop("count")
+                        config = {key: value for key, value in config.items() if key not in ("count", "desired_count")}
+                        config["node_count"] = nodes
                 if equivalent:
                     vm = (
                         VM_SERVICES.get(source_provider) == comp.service and VM_SERVICES.get(target_provider) == service
@@ -875,10 +876,11 @@ class CostEngine:
                         config[field] = _GCP_COMPARISON_ZONES[region] if field == "zone" else region
                 mapped = comp.model_copy(update={"service": service, "provider": target_provider, "config": config})
                 mapped_components.append(mapped)
-                if target_provider == "gcp" and service == "gke" and "node_count" in config:
+                authored = next((config[key] for key in GKE_NODE_COUNT_KEYS if key in config), None)
+                if target_provider == "gcp" and service == "gke" and authored is not None:
                     nodes = gke_nodes(mapped, spec)[1]
-                    if nodes != config["node_count"]:
-                        moved.append(f"{nodes} nodes in place of {config['node_count']} for {comp.id}")
+                    if nodes != authored:
+                        moved.append(f"{nodes} nodes in place of {authored} for {comp.id}")
 
             alt_spec = spec.model_copy(
                 update={

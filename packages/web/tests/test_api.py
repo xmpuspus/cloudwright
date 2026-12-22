@@ -140,7 +140,7 @@ class TestCostAPI:
             assert response.status_code == 422
             assert "supported estimate range" in response.json()["detail"]
         sample_spec["components"][0].update(
-            service="lambda", config={"monthly_requests": 10**160, "memory_mb": 10**160}
+            service="lambda", config={"monthly_requests": 10**160, "avg_duration_ms": 10**160}
         )
         response = client.post("/api/cost", json={"spec": sample_spec})
         assert response.status_code == 422

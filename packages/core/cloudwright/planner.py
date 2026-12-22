@@ -643,7 +643,10 @@ def plan_pulumi(
             except OSError:
                 step = PlanStep("blocked", _STACK_CONFIG_MESSAGE, "missing_configuration")
                 return _result(tool, validation, step, run_plan=True)
-        if "PULUMI_CONFIG_PASSPHRASE_FILE" not in env:
+        if passphrase_file := env.get("PULUMI_CONFIG_PASSPHRASE_FILE"):
+            # Pulumi runs in the temporary workspace, so a relative path must start at the folder of the user.
+            env["PULUMI_CONFIG_PASSPHRASE_FILE"] = str(Path(passphrase_file).absolute())
+        else:
             env.setdefault("PULUMI_CONFIG_PASSPHRASE", "")
         env.update(
             {

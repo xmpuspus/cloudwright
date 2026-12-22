@@ -304,6 +304,8 @@ function App() {
   const abortRef = useRef<AbortController | null>(null);
   // Moves on every canvas write that is not a cost refresh, so an older refresh can tell it is late.
   const canvasRevision = useRef(0);
+  // True once the design of the running turn is on the canvas.
+  const newDesignShown = useRef(false);
 
   const { theme, toggleTheme } = useTheme();
   const { notify } = useToast();
@@ -350,8 +352,10 @@ function App() {
       abortRef.current = controller;
       const owns = () => abortRef.current === controller;
       const sentKey = savedApiKey();
+      newDesignShown.current = false;
       const showSpec = (next: React.SetStateAction<ArchSpec | null>) => {
         canvasRevision.current += 1;
+        newDesignShown.current = true;
         setCurrentSpec(next);
       };
       setPendingTurn(null);
@@ -569,7 +573,9 @@ function App() {
         return;
       }
       if (dropTurn()) {
-        const content = "The canvas changed, so this request stopped. Send it again if you still need it.";
+        const content = newDesignShown.current
+          ? "The canvas changed, so this request stopped. The new design is already on the canvas."
+          : "The canvas changed, so this request stopped. Send it again if you still need it.";
         setMessages((prev) => [...prev, { role: "assistant", content, isError: true }]);
       }
       const revision = ++canvasRevision.current;

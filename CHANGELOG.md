@@ -13,15 +13,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a saved key that the browser cannot send. The chat says when the server rejected a key.
 - **One action sends one paid request.** A started stream is never sent again, and a 502 or 504
   from a gateway counts as started. The canvas keeps a design that arrived, or shows the error.
-- **The chat shows a setup error of the server.** A stream on a server without a model key now
-  sends the error.
+- **The chat says when the server does not have a model provider.** For any other setup error, it shows
+  "Internal server error", and the server log has the cause.
 - **A new design does not show an old price or check score.** The canvas asks for both again. After
   **Stop**, it shows neither, and the chat says that the new design is on the canvas.
 - **A late reply does not replace a newer design.** A design edit stops the running chat request,
-  and the chat says so. It also cancels a running Plan check. A node drag stops neither, and the
-  node stays where you put it.
+  and the chat says so. It also cancels a running Plan check. A node drag stops neither. A node
+  that you drag after the new design arrives stays where you put it.
 - **The Plan tab shows each step.** Terraform has a **Validate configuration** button. The title is now
   "Infrastructure Preview". The "Deployable" badge is gone.
+
+### Security
+
+- **The server log does not show local variables when it logs an error.** If the setup of the model client failed,
+  earlier versions could write the start of the model key and a proxy password to the log. An example is a proxy
+  password with an unescaped `#`. If you share or store server logs, look for your key, and replace it if it is there.
+
 ### Added
 
 - **`cloudwright plan` reports initialization, validation and preview as separate steps.** The CLI, the web API and

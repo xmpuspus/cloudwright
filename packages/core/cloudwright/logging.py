@@ -19,9 +19,10 @@ def configure_logging() -> None:
     log_format = os.environ.get("CLOUDWRIGHT_LOG_FORMAT", "console")
 
     if log_format == "json":
-        renderer = structlog.processors.JSONRenderer()
+        renderers = [structlog.processors.format_exc_info, structlog.processors.JSONRenderer()]
     else:
-        renderer = structlog.dev.ConsoleRenderer()
+        # The default traceback also prints local variables, and one of them can hold a model key.
+        renderers = [structlog.dev.ConsoleRenderer(exception_formatter=structlog.dev.plain_traceback)]
 
     structlog.configure(
         processors=[
@@ -40,7 +41,7 @@ def configure_logging() -> None:
     formatter = structlog.stdlib.ProcessorFormatter(
         processors=[
             structlog.stdlib.ProcessorFormatter.remove_processors_meta,
-            renderer,
+            *renderers,
         ],
     )
 

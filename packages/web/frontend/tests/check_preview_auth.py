@@ -55,6 +55,7 @@ window.fetch = async (input, init) => {
 };
 """
 STOPPED_AFTER_DESIGN = "Stopped. The new design is on the canvas."
+EDITED_AFTER_DESIGN = "The canvas changed, so this request stopped. The new design is already on the canvas."
 KEY_REQUIRED = "This server requires its API key."
 KEY_REJECTED = "The server rejected this key."
 # Lets a check send a stream one event at a time.
@@ -1004,6 +1005,28 @@ def check_keyed_requests_refuse_redirects(browser):
     assert not followed, f"a redirect can carry the key from {followed}"
 
 
+def check_edit_during_the_late_price(browser):
+    canvas = priced_design(browser)
+    canvas.events = [changed(10), {"stage": "costed", "cost_estimate": price(10)}, changed(10, "done")]
+    canvas.hold.add("/api/cost")
+    canvas.say(MODIFICATION)
+    canvas.wait_for_held("/api/cost")
+    canvas.relabel("New local label")
+    canvas.page.get_by_text(EDITED_AFTER_DESIGN, exact=True).wait_for()
+    assert canvas.page.get_by_text(STOPPED_BY_EDIT, exact=True).count() == 0
+
+
+def check_stop_before_the_design(browser):
+    canvas = Canvas(browser, CUT_STREAM).design()
+    canvas.events = [{"stage": "modifying", "message": "Working"}]
+    canvas.page.evaluate("() => { window.fixtureCut = 'open'; }")
+    canvas.say(MODIFICATION)
+    canvas.settle()
+    canvas.page.get_by_role("button", name="Stop", exact=True).click()
+    canvas.page.locator(".msg--error").wait_for()
+    assert canvas.reply_text() == "Stopped.", canvas.reply_text()
+
+
 def load_script(name):
     spec = importlib.util.spec_from_file_location(name, ROOT / f"scripts/{name}.py")
     module = importlib.util.module_from_spec(spec)
@@ -1178,6 +1201,8 @@ def cases(browser, key):
         check_late_check_result_after_edit,
         check_stop_during_the_plain_request,
         check_late_price_keeps_running_preview,
+        check_edit_during_the_late_price,
+        check_stop_before_the_design,
     ):
         yield check.__name__.removeprefix("check_").replace("_", " "), partial(check, browser)
 

@@ -154,8 +154,9 @@ def test_stream_without_provider_sends_the_setup_error(client, no_provider, path
         ("/api/modify/stream", {"spec": _sample_spec().model_dump(exclude_none=True), "instruction": "add a queue"}),
     ],
 )
-def test_stream_setup_error_does_not_show_its_text(client, caplog, path, body):
-    with patch("cloudwright_web.singletons.get_architect", side_effect=ValueError("secret")):
+@pytest.mark.parametrize("error", [ValueError("secret"), RuntimeError("secret")], ids=repr)
+def test_stream_setup_error_does_not_show_its_text(client, caplog, path, body, error):
+    with patch("cloudwright_web.singletons.get_architect", side_effect=error):
         resp = client.post(path, json=body)
 
     events = [json.loads(ln[5:].strip()) for ln in resp.text.splitlines() if ln.startswith("data:")]

@@ -149,3 +149,10 @@ AZURE_SERVICES = {
         "default_config": {"tier": "developer", "monthly_calls": 1_000_000},
     },
 }
+
+
+def virtual_machine_size(config: dict) -> object:
+    """Use the explicit export size or a legacy VM SKU selector."""
+    return config.get(
+        "size", config.get("instance_type", config.get("machine_type", config.get("vm_size", "Standard_B2s")))
+    )

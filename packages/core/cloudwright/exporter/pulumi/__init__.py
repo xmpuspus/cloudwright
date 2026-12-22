@@ -24,6 +24,7 @@ from cloudwright.exporter.pulumi import (
     gcp_python,
     gcp_ts,
 )
+from cloudwright.exporter.replicas import ReplicaNames
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -52,25 +53,25 @@ def supports_all_components(spec: "ArchSpec", *, typescript: bool) -> bool:
     return all(component.service in supported.get(component.provider.lower(), ()) for component in spec.components)
 
 
-def _render_ts_resource(c: "Component", spec: "ArchSpec") -> str:
+def _render_ts_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames) -> str:
     provider = (c.provider or "").lower()
     if provider == "aws":
-        return aws_ts.render_resource(c, spec)
+        return aws_ts.render_resource(c, spec, replicas)
     if provider == "gcp":
-        return gcp_ts.render_resource(c, spec)
+        return gcp_ts.render_resource(c, spec, replicas)
     if provider == "azure":
-        return azure_ts.render_resource(c, spec)
+        return azure_ts.render_resource(c, spec, replicas)
     return "// Unsupported provider"
 
 
-def _render_python_resource(c: "Component", spec: "ArchSpec") -> str:
+def _render_python_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames) -> str:
     provider = (c.provider or "").lower()
     if provider == "aws":
-        return aws_python.render_resource(c, spec)
+        return aws_python.render_resource(c, spec, replicas)
     if provider == "gcp":
-        return gcp_python.render_resource(c, spec)
+        return gcp_python.render_resource(c, spec, replicas)
     if provider == "azure":
-        return azure_python.render_resource(c, spec)
+        return azure_python.render_resource(c, spec, replicas)
     return "# Unsupported provider"
 
 
@@ -86,11 +87,12 @@ def render_pulumi_ts(spec: "ArchSpec") -> str:
     if "gcp" in providers:
         parts.extend(gcp_ts.render_gcp_preamble(spec))
     if "azure" in providers:
-        parts.extend(azure_ts.render_azure_preamble())
+        parts.extend(azure_ts.render_azure_preamble(spec))
 
     parts.append("// Resources")
+    replicas = ReplicaNames(spec)
     for c in spec.components:
-        parts.append(_render_ts_resource(c, spec))
+        parts.append(_render_ts_resource(c, spec, replicas))
         parts.append("")
 
     parts.append(f"export const {common.TS_EXPORT_NAME} = {common._ts_string(spec.name)};")
@@ -109,11 +111,12 @@ def render_pulumi_python(spec: "ArchSpec") -> str:
     if "gcp" in providers:
         parts.extend(gcp_python.render_gcp_preamble(spec))
     if "azure" in providers:
-        parts.extend(azure_python.render_azure_preamble(declare_username="aws" not in providers))
+        parts.extend(azure_python.render_azure_preamble(spec, declare_username="aws" not in providers))
 
     parts.append("# Resources")
+    replicas = ReplicaNames(spec)
     for c in spec.components:
-        parts.append(_render_python_resource(c, spec))
+        parts.append(_render_python_resource(c, spec, replicas))
         parts.append("")
 
     parts.append(f"pulumi.export({common._py_string('architecture_name')}, {common._py_string(spec.name)})")

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cloudwright.catalog.store import is_gcp_region
+from cloudwright.exporter.replicas import ReplicaNames
 from cloudwright.exporter.text import hcl_quoted
 
 if TYPE_CHECKING:
@@ -44,6 +45,14 @@ def _hcl_quote(value: object) -> str:
 def hcl_string(value: str) -> str:
     """Backward-compatible wrapper around :func:`_hcl_quote`."""
     return _hcl_quote(value)
+
+
+def replica_name(name: str, count: int, replicas: ReplicaNames) -> str:
+    primary = _hcl_quote(name)
+    if count == 1:
+        return primary
+    prefix = _hcl_quote(replicas.prefix(name))
+    return f'count.index == 0 ? {primary} : format("%s%d", {prefix}, count.index + 1)'
 
 
 def _hcl_num(value: object, default: float, *, allow_float: bool = False) -> str:

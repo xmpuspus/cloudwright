@@ -149,3 +149,69 @@ GCP_SERVICES = {
         "default_config": {"monthly_steps": 1_000_000},
     },
 }
+
+
+GKE_NODE_COUNT_KEYS = ("initial_node_count", "node_count", "num_nodes")
+
+
+def gke_node_count(config: dict) -> int:
+    """Resolve the exported node count, including legacy sizing keys."""
+    value = config.get("initial_node_count", config.get("node_count", config.get("num_nodes", 1)))
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or value < 0
+        or (isinstance(value, float) and not value.is_integer())
+    ):
+        raise ValueError("GKE node count must be a non-negative integer.")
+    return int(value)
+
+
+def compute_machine_type(config: dict) -> object:
+    """Read the machine type before older instance type and VM size aliases."""
+    default = GCP_SERVICES["compute_engine"]["default_config"]["instance_type"]
+    return config.get("machine_type", config.get("instance_type", config.get("vm_size", default)))
+
+
+def cloud_sql_tier(config: dict) -> str:
+    """Use the deployment tier, including the legacy instance class alias."""
+    return config.get("tier", config.get("instance_class", "db-f1-micro"))
+
+
+def cloud_sql_storage_gb(config: dict) -> int:
+    """Resolve Cloud SQL sizing, including an explicit compute-only quote."""
+    value = config.get("storage_gb", 20)
+    if (
+        not isinstance(value, (int, float))
+        or isinstance(value, bool)
+        or (value != 0 and value < 10)
+        or (isinstance(value, float) and not value.is_integer())
+    ):
+        raise ValueError("Cloud SQL storage must be zero or a whole number of at least 10 GB.")
+    return int(value)
+
+
+def cloud_sql_availability(config: dict) -> str | None:
+    """Resolve an explicit availability mode before the legacy HA flag."""
+    availability = config.get("availability_type")
+    if availability is None:
+        return "REGIONAL" if config.get("multi_az") is True else None
+    normalized = str(availability).strip().upper()
+    if normalized not in {"ZONAL", "REGIONAL"}:
+        raise ValueError("Cloud SQL availability_type must be ZONAL or REGIONAL.")
+    return normalized
+
+
+def cloud_sql_multi_az(config: dict) -> bool:
+    """Check whether the effective Cloud SQL configuration supports Multi-AZ."""
+    try:
+        return cloud_sql_availability(config) == "REGIONAL"
+    except ValueError:
+        return False
+
+
+def cloud_sql_recovery_setting(database_version: object) -> str:
+    """Use binary logging for MySQL and point-in-time recovery otherwise."""
+    if str(database_version).upper().startswith("MYSQL"):
+        return "binary_log_enabled"
+    return "point_in_time_recovery_enabled"

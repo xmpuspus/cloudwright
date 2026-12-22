@@ -5,6 +5,9 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from cloudwright.catalog.store import REGION_MAP
+from cloudwright.deployment_regions import azure_resource_group_region, gcp_provider_region
+from cloudwright.exporter.replicas import ReplicaNames
 from cloudwright.exporter.terraform import aws, azure, databricks, gcp
 from cloudwright.exporter.terraform.common import _REQUIRED_PROVIDERS, _hcl_quote, provider_block
 from cloudwright.exporter.text import comment_text
@@ -15,14 +18,14 @@ if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
 
 
-def _render_resource(c: "Component", spec: "ArchSpec") -> str:
+def _render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | None = None) -> str:
     provider = c.provider.lower()
     if provider == "aws":
         return aws.render_resource(c, spec)
     if provider == "gcp":
-        return gcp.render_resource(c, spec)
+        return gcp.render_resource(c, spec, replicas)
     if provider == "azure":
-        return azure.render_resource(c, spec)
+        return azure.render_resource(c, spec, replicas)
     if provider == "databricks":
         return databricks.render_resource(c, spec)
     return "# Unsupported provider"
@@ -159,9 +162,10 @@ def render(spec: "ArchSpec") -> str:
         parts.append("")
 
     if "azure" in providers:
+        _, location = REGION_MAP["azure"][azure_resource_group_region(spec)]
         parts.append('resource "azurerm_resource_group" "main" {')
         parts.append('  name     = "rg-cloudwright"')
-        parts.append('  location = "East US"')
+        parts.append(f"  location = {_hcl_quote(location)}")
         parts.append("}")
         parts.append("")
         parts.append('resource "azurerm_virtual_network" "main" {')
@@ -259,8 +263,9 @@ def render(spec: "ArchSpec") -> str:
         parts.append("")
 
     parts.append("# Resources")
+    replicas = ReplicaNames(spec)
     for c in standalone_components:
-        parts.append(_render_resource(c, spec))
+        parts.append(_render_resource(c, spec, replicas))
         parts.append("")
 
     parts.append('output "architecture_name" {')

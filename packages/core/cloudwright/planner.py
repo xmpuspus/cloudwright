@@ -14,6 +14,8 @@ from pathlib import Path
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal
 
+from cloudwright.providers import VM_SERVICES, vm_count
+
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec
 
@@ -262,6 +264,25 @@ def _validate_only() -> PlanStep:
     return PlanStep("skipped", "Preview skipped in validate-only mode.", "validate_only")
 
 
+_MAX_PREVIEW_VM_INSTANCES = 200
+
+
+def _preview_vm_limit(spec: ArchSpec) -> PlanStep | None:
+    remaining = _MAX_PREVIEW_VM_INSTANCES
+    for component in spec.components:
+        if VM_SERVICES.get(component.provider.lower()) != component.service:
+            continue
+        try:
+            remaining -= vm_count(component.config)
+        except ValueError:
+            # Let the exporter report invalid counts with its existing configuration error.
+            continue
+        if remaining < 0:
+            message = f"Preview supports at most {_MAX_PREVIEW_VM_INSTANCES} VM instances across the architecture."
+            return PlanStep("blocked", message, "resource_limit")
+    return None
+
+
 def _preview_after_failure(run_plan: bool, reason: str, message: str) -> PlanStep:
     return PlanStep("blocked", message, reason) if run_plan else _validate_only()
 
@@ -466,6 +487,11 @@ def plan_terraform(
             run_plan=run_plan,
         )
 
+    if run_plan and (over_limit := _preview_vm_limit(spec)):
+        blocked = PlanStep("blocked", "Validation did not run because of the VM limit.", "resource_limit")
+        skipped = PlanStep("skipped", "Initialization did not run.", "resource_limit")
+        return _result(tool, blocked, over_limit, run_plan=True, initialization=skipped)
+
     try:
         env = _subprocess_env()
         # AzureRM can register providers when it starts, including during a plan.
@@ -602,6 +628,9 @@ def plan_pulumi(
             available=False,
             run_plan=True,
         )
+    if over_limit := _preview_vm_limit(spec):
+        skipped = PlanStep("skipped", "Initialization did not run.", "resource_limit")
+        return _result(tool, validation, over_limit, run_plan=True, initialization=skipped)
     if not supports_all_components(spec, typescript=tool == "pulumi-ts"):
         return _result(
             tool,

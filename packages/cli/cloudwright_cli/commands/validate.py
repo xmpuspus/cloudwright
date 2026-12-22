@@ -5,6 +5,7 @@ from typing import Annotated
 
 import typer
 from cloudwright import ArchSpec, Validator
+from cloudwright.exporter.text import quoted_names
 from cloudwright.validator import COVERED_FRAMEWORKS, uncovered_frameworks
 from rich.console import Console
 from rich.rule import Rule
@@ -109,7 +110,7 @@ def validate(
 
     if not_covered:
         print_error(
-            f"Not checked: {', '.join(not_covered)}. Cloudwright has checks for {', '.join(COVERED_FRAMEWORKS)}."
+            f"Not checked: {quoted_names(not_covered)}. Cloudwright has checks for {', '.join(COVERED_FRAMEWORKS)}."
         )
     if any_failed or not_covered:
         raise typer.Exit(1)

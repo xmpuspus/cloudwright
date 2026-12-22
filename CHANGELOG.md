@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   what the change adds, removes and costs, and which findings are new, worse or resolved.
   `--require no-introduced-blockers` and `--require preview` set a policy.
 - Exit code 0 means that the run completed or the policy is met. Exit code 1 means a violated policy or missing
-  evidence. Exit code 2 means bad input or a failed run. `check` does not run a preview, so `--require preview` exits 1.
+  evidence. Exit code 2 means bad input or a failed run. `check` does not run a preview, so `--require preview` never passes.
 - The web API has a new route, `POST /api/review/change`. The MCP server has a new tool, `review_change`, and
   now has 25 tools in 10 groups.
 - `examples/change-review/` has five designs to try it on.
@@ -21,8 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A part whose location is unknown fails the check.
 - Each check for a second zone now reads `availability_type` of a Cloud SQL database. Before, a regional database could
   fail the check.
-- **A budget policy does not pass when a component does not have a price.** The cost score of such a design also
-  changes, because the score does not guess the missing price. So its total score can go down.
+- The GDPR region check now says that it also accepts Norway, the UK and Switzerland. Before, it said that London and
+  Zurich are in the EU.
+- **A budget policy does not pass when a component does not have a price.** `cloudwright policy` now calculates the
+  price again, because a saved price can hold a guess. The cost score of such a design also changes, because the score
+  does not guess the missing price. So its total score can go down.
+- A report hides each value under a name such as `password`, `token` or `api_key`. It shows only that the value changed.
 - Findings in JSON output now show the connection or the scorer rule. The transport check reports each plain
   connection.
 

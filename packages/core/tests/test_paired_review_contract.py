@@ -8,6 +8,7 @@ from cloudwright.catalog import Catalog
 from cloudwright.catalog.formula import default_managed_price
 from cloudwright.cost import CostEngine
 from cloudwright.designer import Architect
+from cloudwright.edits import Edit
 from cloudwright.parsing import _parse_arch_spec, _post_validate
 from cloudwright.policy import PolicyEngine, PolicyRule
 from cloudwright.registry import ServiceRegistry
@@ -103,12 +104,13 @@ def test_modify_projection_and_retry_keep_the_request_field_instruction(two_stag
         client.generate_fast.return_value = ("invalid JSON", usage)
         client.generate.return_value = (response, usage)
     architect = Architect(llm=client)
-    payload = {"architecture": json.loads(response), "request": "Resize the VM."}
+    edit = Edit(spec, "Resize the VM.")
+    payload = {"architecture": json.loads(response), "request": edit.instruction}
     if two_stage:
-        architect._modify_two_stage(spec, payload)
+        architect._modify_two_stage(edit, payload)
         instructions = [call.args[1] for call in client.generate_fast.call_args_list]
     else:
-        architect._modify_single_shot(spec, payload, simple=True)
+        architect._modify_single_shot(edit, payload, simple=True)
         instructions = [client.generate_fast.call_args.args[1], client.generate.call_args.args[1]]
     assert len(instructions) == 2 and instructions[0] == instructions[1]
     assert all("JSON request field" in frame for frame in instructions)

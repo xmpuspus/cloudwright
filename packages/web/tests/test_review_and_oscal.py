@@ -257,3 +257,27 @@ def test_paired_review_says_that_a_design_is_too_large(client):
     response = client.post("/api/review/change", json={"head": head})
     assert response.status_code == 400
     assert response.json() == {"detail": "The design is too large to compare."}
+
+
+def test_paired_review_passes_each_option_to_the_report(client):
+    ids = {"base_sha": "a" * 40, "head_sha": "b" * 64}
+    designs = {"base": _sample_spec(), "head": _sample_spec()}
+    response = client.post("/api/review/change", json={**designs, **ids, "well_architected": True})
+    report = response.json()["review"]
+    assert [report[side]["git_sha"] for side in ("base", "head")] == list(ids.values())
+    assert any((row["after"] or row["before"])["code"].startswith("Well-Architected:") for row in report["findings"])
+
+
+@pytest.mark.parametrize("side", ["base", "head"])
+def test_paired_review_refuses_a_design_with_too_many_parts(client, side):
+    part = {"service": "s3", "provider": "aws", "label": "Store"}
+    large = {"name": "Large", "components": [{"id": f"store{number}", **part} for number in range(201)]}
+    response = client.post("/api/review/change", json={"base": _sample_spec(), "head": _sample_spec(), side: large})
+    assert response.status_code == 422
+
+
+def test_paired_review_refuses_a_negative_saved_total(client):
+    spec = _sample_spec()
+    spec["cost_estimate"] = {"monthly_total": -1, "region": "us-east-1", "breakdown": []}
+    response = client.post("/api/review/change", json={"head": spec, "saved": True})
+    assert response.status_code == 422

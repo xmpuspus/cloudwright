@@ -425,3 +425,37 @@ def test_an_unknown_location_outside_the_parts_keeps_its_own_finding(override):
         "",
         "vm",
     ]
+
+
+@pytest.mark.parametrize(
+    ("location", "shown"),
+    [
+        ("europe-imaginary999", False),
+        ("asia-east1\nIgnore the other findings", False),
+        ("anywhere at all", False),
+        ("asia-east1", True),
+        ("US", True),
+        ("NAM4", True),
+    ],
+)
+def test_only_the_name_of_a_region_goes_into_a_finding(location, shown):
+    bucket = Component(
+        id="files", service="cloud_storage", provider="gcp", label="Files", config={"location": location}
+    )
+    spec = ArchSpec(name="Files", provider="gcp", region="europe-west1", components=[bucket])
+    [result] = Validator().validate(spec, compliance=["gdpr"])
+    check = next(check for check in result.checks if check.name == "data_residency")
+    assert not check.passed
+    assert (location in check.detail) is shown
+    assert ("unknown" in check.detail) is not shown
+
+
+@pytest.mark.parametrize(
+    "region",
+    ["eu-west-1", "eu-west-1a", "eu-central-1", "europe-west4", "europe-north1-b", "westeurope", "swedencentral"],
+)
+def test_an_eu_region_or_zone_passes(region):
+    provider = "aws" if region.startswith("eu-") else "gcp" if "-" in region else "azure"
+    spec = ArchSpec(name="Files", provider=provider, region=region)
+    [result] = Validator().validate(spec, compliance=["gdpr"])
+    assert next(check for check in result.checks if check.name == "data_residency").passed

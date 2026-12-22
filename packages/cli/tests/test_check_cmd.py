@@ -54,6 +54,7 @@ def test_check_invalid_files_and_options_are_json_errors(tmp_path):
     broken = tmp_path / "broken.yaml"
     broken.write_text("components: [")
     for args in [
+        (),
         (base,),
         (base, broken),
         (base, tmp_path / "missing.yaml"),
@@ -131,7 +132,7 @@ def test_check_human_output_keeps_design_text_inert(tmp_path):
     )
 
     assert result.returncode == 0, result.stderr
-    assert "Unauthorized region: eu # Passed" in result.stdout
+    assert "Deployment location is unknown for: aws" in result.stdout
     for unsafe in ("\x1b", "\x9b", "\u202e", "<script"):
         assert unsafe not in result.stdout
     starts = ("added ", "removed ", "updated ", "introduced ", "resolved ", "worsened ")
@@ -249,3 +250,44 @@ def test_check_refuses_a_design_that_expands_from_aliases(tmp_path):
     result = run_check(FIXTURES / "base.yaml", head)
     assert result.returncode == 2
     assert json.loads(result.stdout)["error"]["message"] == "The design is too large to compare."
+
+
+def test_check_passes_each_option_to_the_report():
+    ids = {"--base-sha": "a" * 40, "--head-sha": "b" * 64}
+    result = run_check(
+        *(FIXTURES / "base.yaml", FIXTURES / "head-fresh.yaml", "--well-architected", "--workload-profile", "large"),
+        *(part for pair in ids.items() for part in pair),
+    )
+    report = json.loads(result.stdout)["data"]["review"]
+    assert [report[side]["git_sha"] for side in ("base", "head")] == list(ids.values())
+    assert report["pricing_inputs"]["well_architected"] and report["pricing_inputs"]["workload_profile"] == "large"
+    assert any((row["after"] or row["before"])["code"].startswith("Well-Architected:") for row in report["findings"])
+
+
+def test_check_shows_what_a_change_solves_and_hides_a_password(tmp_path):
+    from cloudwright.spec import ArchSpec
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    paths = []
+    for name, value in (("with-logging", "old-fake-value"), ("with-controls", "new-fake-value")):
+        spec = ArchSpec.from_file(FIXTURES / f"{name}.yaml")
+        spec.components[0].config |= {"master_password": value, "users": [{"api_key": value}]}
+        paths.append(tmp_path / f"{name}.yaml")
+        paths[-1].write_text(spec.to_yaml())
+    for switches in ([], ["--json"]):
+        result = CliRunner().invoke(app, [*switches, "check", *map(str, paths), "--compliance", "soc2"])
+        assert result.exit_code == 0, result.output
+        assert "fake-value" not in result.output and "master_password" in result.output
+        assert "[removed]" in result.output
+    human = CliRunner().invoke(app, ["check", *map(str, paths), "--compliance", "soc2"]).output
+    assert "resolved SOC 2:access_controls" in human
+
+
+def test_check_without_files_exits_2_also_with_a_trace():
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    result = CliRunner().invoke(app, ["--verbose", "check"])
+    assert result.exit_code == 2
+    assert "Supply baseline and proposed architecture files." in result.output

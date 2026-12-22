@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import sqlite3
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
@@ -19,7 +20,7 @@ from cloudwright.cost import CostEngine, check_pricing_quantities
 from cloudwright.critique import CritiqueFinding, CritiqueReport
 from cloudwright.errors import SpecValueError
 from cloudwright.exporter.text import quoted_names
-from cloudwright.spec import ArchSpec, ComponentCost, CostEstimate
+from cloudwright.spec import ArchSpec, ComponentCost, Constraints, CostEstimate
 from cloudwright.validator import (
     COVERED_FRAMEWORKS,
     canonical_frameworks,
@@ -31,6 +32,10 @@ log = logging.getLogger(__name__)
 _SEVERITY = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 _FRAMEWORKS = {"soc2": "SOC 2", "hipaa": "HIPAA", "pci-dss": "PCI-DSS", "fedramp": "FedRAMP Moderate", "gdpr": "GDPR"}
 _MISSING = object()
+# A report goes to a job log and a pull request, which more people can read than the design file.
+_SECRET_NAME = re.compile(
+    r"pass(?:word|wd|phrase)|pwd|secret|token|credential|(?:private|api|access)_?key|connection_?string", re.IGNORECASE
+)
 _PRICING_ERRORS = (OSError, TypeError, ValueError, ArithmeticError, sqlite3.Error, RuntimeError)
 _MAX_VALUES, _MAX_TEXT = 200_000, 5_000_000
 GitSha = Annotated[str | None, Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")]
@@ -100,8 +105,10 @@ def validate_review_pricing(base: ArchSpec | None, head: ArchSpec, *, saved: boo
             if estimate is None:
                 continue
             amounts = [estimate.monthly_total, estimate.data_transfer_monthly, *(r.monthly for r in estimate.breakdown)]
-            if not all(map(math.isfinite, amounts)):
-                raise InvalidReviewPricing("Saved quote amounts must be finite numbers.")
+            if not all(map(math.isfinite, amounts)) or min(amounts[:2]) < 0:
+                raise InvalidReviewPricing(
+                    "Saved quote amounts must be finite numbers, and a total cannot be negative."
+                )
         return
     for spec in (base, head):
         if spec is None:
@@ -250,6 +257,19 @@ def _check_size(*specs: ArchSpec | None) -> None:
             raise DesignTooLarge("The design is too large to compare.")
 
 
+def _check_ids(*specs: ArchSpec | None) -> None:
+    for spec in filter(None, specs):
+        for scope, items in (("component", spec.components), ("boundary", spec.boundaries)):
+            if len({item.id for item in items}) != len(items):
+                raise ValueError(f"Duplicate {scope} IDs prevent comparison.")
+
+
+def _same_frameworks(spec: ArchSpec, names: list[str] | None) -> ArchSpec:
+    """The design with the frameworks of the review, so that a removed name does not look like a solved problem."""
+    limits = (spec.constraints or Constraints()).model_copy(update={"compliance": names or []})
+    return spec.model_copy(update={"constraints": limits})
+
+
 def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
@@ -275,20 +295,36 @@ def _revision(spec: ArchSpec, git_sha: str | None) -> Revision:
     return Revision(spec_hash=_digest(_normalized_spec(spec)), git_sha=git_sha, region=spec.region or "us-east-1")
 
 
-def _field_changes(scope: Scope, subject: str, path: list[str], before: Any, after: Any) -> list[ChangedField]:
+def _shown(value: Any, secret: bool) -> Any:
+    """The value for the report. A value under a name such as "password" does not show."""
+    if isinstance(value, dict):
+        return {key: _shown(item, secret or bool(_SECRET_NAME.search(key))) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_shown(item, secret) for item in value]
+    return "[removed]" if secret and value is not None and not isinstance(value, bool) else value
+
+
+def _field_changes(
+    scope: Scope, subject: str, path: list[str], before: Any, after: Any, secret: bool = False
+) -> list[ChangedField]:
     if isinstance(before, dict) and isinstance(after, dict):
         return [
             change
             for key in sorted(before.keys() | after.keys())
             for change in _field_changes(
-                scope, subject, [*path, key], before.get(key, _MISSING), after.get(key, _MISSING)
+                scope,
+                subject,
+                [*path, key],
+                before.get(key, _MISSING),
+                after.get(key, _MISSING),
+                secret or bool(_SECRET_NAME.search(key)),
             )
         ]
     if isinstance(before, list) and isinstance(after, list):
         return [
             change
             for index, (old, new) in enumerate(zip_longest(before, after, fillvalue=_MISSING))
-            for change in _field_changes(scope, subject, [*path, str(index)], old, new)
+            for change in _field_changes(scope, subject, [*path, str(index)], old, new, secret)
         ]
     if before is not _MISSING and after is not _MISSING and _canonical(before) == _canonical(after):
         return []
@@ -299,8 +335,8 @@ def _field_changes(scope: Scope, subject: str, path: list[str], before: Any, aft
             subject=subject,
             path=path or ["architecture"],
             operation=operation,
-            before=None if before is _MISSING else before,
-            after=None if after is _MISSING else after,
+            before=None if before is _MISSING else _shown(before, secret),
+            after=None if after is _MISSING else _shown(after, secret),
         )
     ]
 
@@ -339,8 +375,6 @@ def _structure(base: ArchSpec, head: ArchSpec) -> list[ChangedField]:
     ):
         old = {item.id: item.model_dump(mode="json") for item in before}
         new = {item.id: item.model_dump(mode="json") for item in after}
-        if len(old) != len(before) or len(new) != len(after):
-            raise ValueError(f"Duplicate {scope} IDs prevent comparison.")
         for subject in sorted(old.keys() | new.keys()):
             changes.extend(
                 _field_changes(scope, subject, [subject], old.get(subject, _MISSING), new.get(subject, _MISSING))
@@ -361,6 +395,9 @@ def _structure(base: ArchSpec, head: ArchSpec) -> list[ChangedField]:
                 changes.extend(_field_changes("connection", subject, [subject, str(index)], json.loads(edge), _MISSING))
             for index, edge in enumerate(after, start=len(before) + 1):
                 changes.extend(_field_changes("connection", subject, [subject, str(index)], _MISSING, json.loads(edge)))
+    # Each change repeats its path, so one long key with many values below it can fill the memory.
+    if sum(len(change.subject) + sum(map(len, change.path)) for change in changes) > _MAX_TEXT:
+        raise DesignTooLarge("The designs differ in too many places to compare.")
     return changes
 
 
@@ -637,6 +674,8 @@ def review_change(
     from cloudwright.critique import critique
 
     _check_size(base, head)
+    _check_ids(base, head)
+    changes = _structure(base, head) if base else []
     options = options or ChangeReviewOptions()
     uncovered = []
     if not options.compliance or "no-introduced-blockers" in options.requirements:
@@ -670,14 +709,19 @@ def review_change(
         "connection_scope": connection_review_scope(head, base),
         "by_subject": True,
     }
-    base_critique = critique(base_priced, **critique_options) if base_priced else None
-    head_critique = critique(head_priced, **critique_options)
+    base_critique, head_critique = (
+        critique(_same_frameworks(spec, options.compliance), **critique_options) if spec else None
+        for spec in (base_priced, head_priced)
+    )
     controls, missing_validators = _compliance_check(options, uncovered, base_critique, head_critique)
     findings = compare_findings(
         base_critique.findings if base_critique else None,
         head_critique.findings,
         missing_validators=missing_validators,
-        missing_prices=any(price and price.status in {"missing", "failed"} for price in (base_cost, head_cost)),
+        missing_prices=any(
+            price and (price.status in {"missing", "failed"} or price.unpriced_components)
+            for price in (base_cost, head_cost)
+        ),
     )
     introduced = sum(row.introduced_blocker for row in findings) if base else None
     policy_digest = _digest(options.model_dump(include={"compliance", "well_architected", "requirements"}))
@@ -704,7 +748,7 @@ def review_change(
         pricing_inputs=options,
         checks=_checks(base is not None, costs, controls),
         cost=costs,
-        changes=_structure(base, head) if base else [],
+        changes=changes,
         findings=findings,
         introduced_blockers=introduced,
         decision=_decision(options, introduced, costs, controls),

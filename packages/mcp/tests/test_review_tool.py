@@ -249,3 +249,25 @@ def test_review_change_says_that_a_design_is_too_large(register_tools):
     result = register_tools(review)["review_change"](head=head)
     assert result.isError
     assert result.content[0].text == "The design is too large to compare."
+
+
+def test_review_change_passes_each_option_to_the_report(register_tools):
+    from cloudwright_mcp.tools import review
+
+    ids = {"base_sha": "a" * 40, "head_sha": "b" * 64}
+    design = _flawed_spec_dict()
+    result = register_tools(review)["review_change"](base=design, head=design, well_architected=True, **ids)
+    report = result.structuredContent["review"]
+    assert [report[side]["git_sha"] for side in ("base", "head")] == list(ids.values())
+    assert any((row["after"] or row["before"])["code"].startswith("Well-Architected:") for row in report["findings"])
+
+
+@pytest.mark.parametrize("side", ["base", "head"])
+def test_review_change_shows_where_a_design_is_not_valid(register_tools, side):
+    from cloudwright_mcp.tools import review
+
+    designs = {"base": _flawed_spec_dict(), "head": _flawed_spec_dict()}
+    designs[side]["components"][1]["tier"] = "hidden text"
+    result = register_tools(review)["review_change"](**designs)
+    assert result.isError
+    assert result.content[0].text == f"Invalid {side} design: check components.1.tier."

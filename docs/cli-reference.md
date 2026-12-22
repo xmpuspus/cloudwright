@@ -294,17 +294,19 @@ make a blocker. A price calculation that fails gives `missing-evidence`.
 | 1 | The policy is violated, or required evidence is missing. |
 | 2 | The input is bad, or the run or a price calculation failed. |
 
-`check` does not run a preview, so `--require preview` always exits 1.
+`check` does not run a preview, so `--require preview` never passes. It exits 1, or 2 if the input is bad.
 
 `--json` returns the report in `data.review`:
 
 - `decision`: `advisory`, `satisfied`, `violated` or `missing-evidence`.
 - `fingerprint`: the same for the same designs, options, Git IDs, catalog and Cloudwright version.
 - `findings`: each with an `id` and a `disposition`. The `id` stays the same when you run the same comparison again.
-- `changes`: each added, removed or updated field.
+- `changes`: each added, removed or updated field. A value under a name such as `password` or `api_key` shows as
+  `[removed]`.
 - `cost`: both prices and `delta_monthly`. A total is `null` when a component or a transfer does not have a price.
-  With omitted transfers, the difference covers the priced parts and `delta_basis` is `priced-subtotal`. With a
-  part that does not have a price, the difference is unknown.
+  If both designs leave out the volume of the same transfers, the difference covers the priced parts and
+  `delta_basis` is `priced-subtotal`. If the change adds or removes a transfer without a volume, or if a part does
+  not have a price, the difference is unknown.
 - `checks`: what ran, and why a check did not pass.
 
 Examples, with the files in `examples/change-review/`:
@@ -320,8 +322,8 @@ The first command exits 0. The second exits 1, because the change removes access
 The web API gives the same report at `POST /api/review/change`. Send `head`, and optionally `base`,
 `compliance`, `well_architected`, `pricing_tier`, `workload_profile`, `saved`, `requirements`, `base_sha` and
 `head_sha`. It returns `review` and a one-line `summary` with status 200, also when the policy is violated.
-It returns 400 for a bad or too large design, 422 for bad options, unknown fields or price values, and 503 when
-a price calculation fails.
+It returns 400 for a bad design or too much text, and 503 when a price calculation fails. It returns 422 for more
+than 200 parts, bad options, unknown fields or price values.
 
 ---
 
@@ -610,7 +612,7 @@ Runs offline.
 cloudwright policy <spec.yaml> --rules <rules.yaml>
 ```
 
-Exit code 1 when any `deny` rule fires.
+Exit code 1 when any `deny` rule fires. A budget rule uses current catalog prices, not a price in the file.
 
 ---
 

@@ -4,6 +4,7 @@ stderr diagnostics, dry-run previews, and path validation."""
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -63,7 +64,7 @@ def emit_error(
         if action:
             err_console.print(f"[dim]Fix: {action}[/dim]")
 
-    if verbose:
+    if verbose and sys.exc_info()[0]:
         err_console.print_exception()
 
     raise typer.Exit(exit_code)

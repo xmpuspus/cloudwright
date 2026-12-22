@@ -122,6 +122,7 @@ def register(mcp: FastMCP) -> None:
             validate_review_pricing,
         )
         from cloudwright.change_review import review_change as compare_revisions
+        from cloudwright.exporter.text import plain_text
         from cloudwright.spec import ArchSpec
         from pydantic import ValidationError
 
@@ -139,9 +140,17 @@ def register(mcp: FastMCP) -> None:
             field, reason = option_problem(exc)
             message = f"Invalid {field}: {reason}"
             return CallToolResult(content=[TextContent(type="text", text=message)], isError=True)
+        designs = []
+        for name, value in (("base", base), ("head", head)):
+            try:
+                designs.append(None if value is None else ArchSpec.model_validate(value))
+            except ValidationError as exc:
+                # The place only. The message can repeat a value of the design.
+                place = ".".join(str(part) for part in exc.errors()[0]["loc"][:3])
+                message = f"Invalid {name} design: check {plain_text(place) or 'its structure'}."
+                return CallToolResult(content=[TextContent(type="text", text=message)], isError=True)
+        baseline, proposal = designs
         try:
-            proposal = ArchSpec.model_validate(head)
-            baseline = ArchSpec.model_validate(base) if base is not None else None
             validate_review_pricing(baseline, proposal, saved=options.saved)
             result = compare_revisions(baseline, proposal, options, base_git_sha=base_sha, head_git_sha=head_sha)
         except (InvalidReviewPricing, DesignTooLarge) as exc:

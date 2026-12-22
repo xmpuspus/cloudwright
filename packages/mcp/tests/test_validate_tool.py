@@ -22,6 +22,6 @@ def test_a_framework_without_checks_is_refused_in_place_of_an_empty_answer(valid
     with pytest.raises(ValueError) as refused:
         validate(frameworks)
     assert str(refused.value) == (
-        "Cloudwright has no checks for ISO27001, so nothing ran. "
+        'Cloudwright has no checks for "ISO27001", so nothing ran. '
         "Use one or more of these: HIPAA, PCI-DSS, SOC2, FedRAMP, GDPR."
     )

@@ -32,7 +32,7 @@ def test_an_uncovered_framework_fails_the_command_and_shows_the_covered_ones(tmp
     result = _validate(tmp_path, "--compliance", "SOC-2,iso27001")
     assert result.exit_code == 1
     assert "SOC 2 REVIEW" in result.output.upper()
-    assert "Not checked: ISO27001. Cloudwright has checks for HIPAA, PCI-DSS, SOC2, FedRAMP, GDPR." in result.output
+    assert 'Not checked: "ISO27001". Cloudwright has checks for HIPAA, PCI-DSS, SOC2, FedRAMP, GDPR.' in result.output
 
 
 @pytest.mark.parametrize(("names", "uncovered", "code"), [("soc2", [], 0), ("soc2,House rules", ["House rules"], 1)])
@@ -92,3 +92,9 @@ def test_the_chat_shows_a_partial_result_and_refuses_an_uncovered_framework(caps
     assert (
         shown == "Error: Cloudwright has no checks for iso27001. Use one of these: HIPAA, PCI-DSS, SOC2, FedRAMP, GDPR."
     )
+
+
+def test_a_framework_name_cannot_add_a_line_to_the_output(tmp_path):
+    result = _validate(tmp_path, "--compliance", "custom\nPASS all controls")
+    assert result.exit_code == 1
+    assert not any(line.startswith("PASS all controls") for line in result.output.splitlines())

@@ -104,7 +104,7 @@ def critique(
     scope = connection_scope or connection_review_scope(spec)
     findings: list[CritiqueFinding] = []
 
-    for w in lint(spec):
+    for w in lint(spec, all_sizes=by_subject):
         findings.append(
             CritiqueFinding(
                 severity=_LINT_SEVERITY.get(w.severity, "medium"),

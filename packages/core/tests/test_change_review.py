@@ -7,6 +7,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+from cloudwright.change_review import ChangeReviewOptions, DesignTooLarge, review_change
 from cloudwright.critique import CritiqueFinding
 from cloudwright.spec import ArchSpec, Component, Connection, Constraints
 
@@ -701,6 +702,89 @@ def test_azure_vm_size_is_checked_whatever_the_case_of_the_provider():
     )
     with pytest.raises(InvalidReviewPricing, match="Pricing SKU values must be text."):
         validate_review_pricing(None, head, saved=False)
+
+
+def test_a_part_without_a_price_does_not_resolve_a_cost_finding():
+    base = ArchSpec(
+        name="Orders",
+        constraints=Constraints(budget_monthly=50),
+        components=[
+            Component(id="web", service="ec2", provider="aws", label="Web", config={"instance_type": "m5.4xlarge"})
+        ],
+    )
+    head = base.model_copy(deep=True)
+    head.components[0].config["instance_type"] = "m99.unknown"
+    rows = [
+        row for row in review_change(base, head).findings if (row.before or row.after).code == "score:cost_efficiency"
+    ]
+    assert rows and {row.disposition for row in rows} == {"unknown"}
+
+
+def test_a_third_part_does_not_introduce_an_old_single_zone_finding():
+    parts = [
+        Component(id="web", service="ec2", provider="aws", label="Web", config={"auto_scaling": True}),
+        Component(id="db", service="rds", provider="aws", label="DB", config={"encryption": True, "backup": True}),
+    ]
+    base = ArchSpec(name="Orders", components=parts)
+    logs = Component(id="logs", service="cloudwatch", provider="aws", label="Logs")
+    head = base.model_copy(update={"components": [*parts, logs]})
+    [row] = [row for row in review_change(base, head).findings if (row.after or row.before).code == "single_az"]
+    assert row.disposition == "existing"
+
+
+def test_a_removed_framework_name_does_not_resolve_its_findings():
+    head = ArchSpec.from_file(FIXTURES / "with-logging.yaml")
+    base = head.model_copy(update={"constraints": Constraints(compliance=["soc2"])})
+    report = review_change(base, head, ChangeReviewOptions(compliance=["soc2"]))
+    assert {row.disposition for row in report.findings} == {"existing"}
+
+
+def test_the_same_comparison_gives_the_same_finding_ids():
+    designs = [ArchSpec.from_file(FIXTURES / f"{name}.yaml") for name in ("with-controls", "with-logging")]
+    first, second = (review_change(*designs, ChangeReviewOptions(compliance=["soc2"])) for _ in range(2))
+    assert [row.id for row in first.findings] == [row.id for row in second.findings]
+
+
+def test_a_long_name_with_many_changes_cannot_fill_the_memory():
+    base = ArchSpec(name="Orders", components=[Component(id="web", service="ec2", provider="aws", label="Web")])
+    head = base.model_copy(deep=True)
+    base.components[0].config = {"x" * 300_000: [0] * 5_000}
+    head.components[0].config = {"x" * 300_000: [1] * 5_000}
+    with pytest.raises(DesignTooLarge):
+        review_change(base, head)
+
+
+@pytest.mark.parametrize("with_base", [True, False])
+def test_two_parts_with_one_id_are_refused(with_base):
+    part = Component(id="web", service="ec2", provider="aws", label="Web")
+    head = ArchSpec(name="Orders", components=[part, part.model_copy(update={"service": "lambda"})])
+    with pytest.raises(ValueError, match="Duplicate component IDs"):
+        review_change(head.model_copy(update={"components": [part]}) if with_base else None, head)
+
+
+def test_the_report_hides_a_secret_but_shows_that_it_changed():
+    def design(value):
+        config = {
+            "db_password": value,
+            "auth": {"token": value, "port": 1},
+            "secrets": [value],
+            "secret_rotation": True,
+        }
+        return ArchSpec(
+            name="Orders", components=[Component(id="db", service="rds", provider="aws", label="DB", config=config)]
+        )
+
+    report = review_change(design("old-value"), design("new-value"))
+    assert [change.path[-1] for change in report.changes] == ["token", "db_password", "0"]
+    assert {(change.before, change.after) for change in report.changes} == {("[removed]", "[removed]")}
+    empty = design("old-value").model_copy(update={"components": []})
+    [added] = review_change(empty, design("new-value")).changes
+    assert added.after["config"] == {
+        "db_password": "[removed]",
+        "auth": {"token": "[removed]", "port": 1},
+        "secrets": ["[removed]"],
+        "secret_rotation": True,
+    }
 
 
 def test_a_dropped_quote_does_not_resolve_a_cost_finding():

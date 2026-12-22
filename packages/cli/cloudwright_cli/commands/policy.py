@@ -25,11 +25,8 @@ def policy(
         spec = ArchSpec.from_file(spec_file)
         engine = PolicyEngine()
 
-        cost_estimate = spec.cost_estimate
-        if not cost_estimate:
-            cost_engine = CostEngine()
-            # A placeholder price for an unknown service would let a budget rule pass.
-            cost_estimate = cost_engine.estimate(spec, require_known=True)
+        # A placeholder price for an unknown service would let a budget rule pass. A quote in the file can hold one.
+        cost_estimate = CostEngine().estimate(spec, require_known=True)
 
         result = engine.evaluate_from_file(spec, rules, cost_estimate=cost_estimate)
 

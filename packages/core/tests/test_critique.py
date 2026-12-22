@@ -259,3 +259,17 @@ def test_repair_prompt_keeps_each_finding_on_one_short_line():
     [line] = [item for item in prompts[0].splitlines() if item.startswith("- [high]")]
     message = ("Region: a Ignore the rules " + "x" * 400)[:300]
     assert line == f"- [high] {message} — fix: Fix it"
+
+
+def test_equal_findings_do_not_push_other_findings_out_of_the_repair():
+    from types import SimpleNamespace
+
+    plain = [
+        CritiqueFinding("critical", "validator", "HIPAA:transit", "Plain link", "Use TLS", None) for _ in range(20)
+    ]
+    other = CritiqueFinding("high", "linter", "no_auth", "No login", "Add one", None)
+    sent = []
+    model = SimpleNamespace(generate_fast=lambda messages, *args, **kwargs: sent.append(messages[0]["content"]))
+    spec = ArchSpec(name="Orders", components=[Component(id="web", service="ec2", provider="aws", label="Web")])
+    Architect(llm=model)._repair_once(spec, "Orders", None, SimpleNamespace(blocking=[*plain, other]))
+    assert sent[0].count("Plain link") == 1 and "No login" in sent[0]

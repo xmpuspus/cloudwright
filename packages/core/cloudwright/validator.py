@@ -235,8 +235,12 @@ _EU_PREFIXES = (
     "switzerlandnorth",
     "norwayeast",
 )
-# The names of an AWS region or zone, and of a GCP region or zone. Azure names have no hyphen.
-_REGION_OR_ZONE = re.compile(r"[a-z]{2,4}(-[a-z]+)+-[0-9]+([a-z]|-[a-z]+-[0-9]+[a-z])?|[a-z]+-[a-z]+[0-9]+(-[a-z])?")
+_SIDE = "(?:north|south|east|west|central){1,2}"
+# The names of an AWS region or zone, of a GCP region or zone, and of a part of the world such as US or EUR4.
+_REGION_OR_ZONE = re.compile(
+    rf"[a-z]{{2,4}}(?:-[a-z]+)*-{_SIDE}-[0-9]+(?:[a-z]|-[a-z]+-[0-9]+[a-z])?"
+    rf"|[a-z]+-{_SIDE}[0-9]+(?:-[a-z])?|[A-Z]{{2,4}}[0-9]?"
+)
 
 
 def canonical_frameworks(names: list[str]) -> list[str]:
@@ -817,12 +821,11 @@ def _check_well_architected(spec: ArchSpec) -> ValidationResult:
 
 
 def _readable_region(value: str | None) -> str | None:
-    """``value``, or None if it is empty or only starts like a region, as ``europe-unknown`` does."""
-    if not value or not value.strip():
-        return None
-    if value.startswith((*_EU_PREFIXES, "us-")) and not (is_azure_region(value) or _REGION_OR_ZONE.fullmatch(value)):
-        return None
-    return value
+    """``value``, or None if it does not have the form of a region. ``europe-unknown`` is an example.
+
+    A finding shows this value, and a model reads the finding. So another text from the design cannot go into it.
+    """
+    return value if value and (is_azure_region(value) or _REGION_OR_ZONE.fullmatch(value)) else None
 
 
 def _get_locations(spec: ArchSpec) -> set[tuple[str, str | None]]:
@@ -1036,7 +1039,13 @@ def _check_gdpr(spec: ArchSpec) -> ValidationResult:
             subject_kind="region",
             region_subjects=sorted(non_eu_locations | unknown_locations),
             severity="critical",
-            detail=_location_issues(non_eu, unresolved, "Non-EU regions detected", "All regions are within the EU"),
+            detail=_location_issues(
+                non_eu,
+                unresolved,
+                "Regions outside Europe",
+                # The EU accepts transfers to the UK and Switzerland, so London and Zurich also pass.
+                "All regions are in the EU, Norway, the UK or Switzerland",
+            ),
             recommendation="Deploy all components in EU regions (eu-west-1, eu-central-1, etc.).",
         )
     )

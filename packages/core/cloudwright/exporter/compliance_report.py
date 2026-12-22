@@ -7,6 +7,7 @@ from collections import defaultdict
 from typing import TYPE_CHECKING
 
 from cloudwright.exporter.text import markdown_text
+from cloudwright.providers.gcp import has_standby
 from cloudwright.validator import _is_encrypted, result_label
 
 if TYPE_CHECKING:
@@ -167,7 +168,7 @@ def _find_relevant_components(spec: "ArchSpec", check) -> list[tuple[str, str]]:
             if svc in ("waf", "cloud_armor", "azure_waf"):
                 relevant.append((c.id, "provides WAF protection"))
         elif "multi_az" in check_lower or "availability" in check_lower or "no_single" in check_lower:
-            if cfg.get("multi_az"):
+            if has_standby(svc, cfg):
                 relevant.append((c.id, "multi-AZ enabled"))
             elif svc in ("rds", "aurora", "cloud_sql", "azure_sql", "cosmos_db"):
                 relevant.append((c.id, "single-AZ (risk)"))

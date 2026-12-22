@@ -67,10 +67,12 @@ def _is_api_gateway_or_lb(service: str) -> bool:
     return _is_lb(s) or any(k in s for k in _API_GATEWAY_KEYWORDS)
 
 
-def lint(spec: ArchSpec) -> list[LintWarning]:
+def lint(spec: ArchSpec, *, all_sizes: bool = False) -> list[LintWarning]:
+    """Find anti-patterns. ``all_sizes`` also checks the zones of a design with fewer than three components."""
     warnings: list[LintWarning] = []
     warnings.extend(_check_no_encryption(spec))
-    warnings.extend(_check_single_az(spec))
+    if all_sizes or len(spec.components) >= 3:
+        warnings.extend(_check_single_az(spec))
     warnings.extend(_check_oversized_instances(spec))
     warnings.extend(_check_no_load_balancer(spec))
     warnings.extend(_check_public_database(spec))
@@ -99,8 +101,6 @@ def _check_no_encryption(spec: ArchSpec) -> list[LintWarning]:
 
 
 def _check_single_az(spec: ArchSpec) -> list[LintWarning]:
-    if len(spec.components) < 3:
-        return []
     out = []
     for c in spec.components:
         if _is_db(c.service) and not has_standby(c.service, c.config):

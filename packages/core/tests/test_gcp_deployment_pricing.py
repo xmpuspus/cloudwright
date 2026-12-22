@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from cloudwright.catalog import Catalog
+from cloudwright.change_review import review_change
 from cloudwright.cost import CostEngine
 from cloudwright.deployment_regions import gcp_resource_location
 from cloudwright.design_constraints import DesignOptions, assess_design
@@ -527,3 +528,48 @@ def test_quote_with_a_regional_catalog_price_stays_exact(regional_catalog):
 def test_a_name_without_the_gcp_region_form_is_not_a_gcp_region(region):
     spec = _cloud_sql_spec({}).model_copy(update={"region": region})
     assert 'gcp_region = "us-central1"' in render_pulumi_python(spec)
+
+
+@pytest.mark.parametrize(
+    ("service", "config", "field", "exported_location", "approved"),
+    [
+        ("memorystore", {}, "region", "europe-west1", True),
+        ("memorystore", {"region": "us-central1"}, "region", "us-central1", False),
+        ("cloud_functions", {}, "location", "europe-west1", True),
+        ("cloud_functions", {"location": "us-central1"}, "location", "us-central1", False),
+        ("cloud_run", {"location": "us-central1"}, "location", "us-central1", False),
+        ("gke", {"location": "europe-west1-b"}, "location", "europe-west1-b", True),
+        ("bigquery", {}, "location", "europe-west1", True),
+        ("bigquery", {"location": "US"}, "location", "US", False),
+        ("cloud_storage", {}, "location", "europe-west1", True),
+        ("cloud_storage", {"location": "US"}, "location", "US", False),
+        ("cloud_storage", {"location": "europe-west1"}, "location", "europe-west1", True),
+    ],
+)
+def test_design_and_residency_account_for_exported_location(service, config, field, exported_location, approved):
+    component = Component(id="resource", label="Resource", service=service, provider="gcp", config=config)
+    spec = ArchSpec(
+        name="GCP regional design",
+        provider="gcp",
+        region="europe-west1",
+        constraints=Constraints(regions=["europe-west1"]),
+        components=[component],
+    )
+    assert f'{field}="{exported_location}"' in render(spec).replace(" ", "")
+    priced = assess_design(spec, DesignOptions(provider="gcp"))
+    region_requirement = next(row for row in priced.metadata["requirements"] if row["name"] == "region")
+    assert region_requirement["status"] == ("met" if approved else "violated")
+    [gdpr] = Validator().validate(spec, compliance=["gdpr"])
+    residency = next(check for check in gdpr.checks if check.name == "data_residency")
+    assert residency.passed is approved
+    assert residency.subjects == ([] if approved else [exported_location])
+
+
+def test_cloud_sql_change_review_prices_regional_high_availability(regional_catalog):
+    config = {"tier": "db-f1-micro", "storage_gb": 0}
+    zonal = _cloud_sql_spec({**config, "availability_type": "ZONAL"})
+    regional = _cloud_sql_spec({**config, "availability_type": "REGIONAL"})
+    costs = review_change(zonal, regional, engine=CostEngine(catalog=regional_catalog)).cost
+    assert costs.base.monthly_total == 730.0
+    assert costs.head.monthly_total == 1460.0
+    assert costs.delta_monthly == 730.0

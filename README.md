@@ -117,7 +117,7 @@ Copilot, Zed, Codex CLI, Junie, Kiro and Antigravity. Aider gets a CLI-pipe reci
 no MCP. Every client wants a different shape: Zed wants `context_servers`, Copilot wants `servers`, and Codex
 wants a TOML table.
 
-The server exposes 24 tools in 10 groups: design, cost, validate, analyze, export, session, review, compliance,
+The server exposes 25 tools in 10 groups: design, cost, validate, analyze, export, session, review, compliance,
 plan and migration. Full matrix in [docs/integrations.md](docs/integrations.md).
 
 ## Commands to grade, scan, compare, and plan
@@ -126,6 +126,13 @@ plan and migration. Full matrix in [docs/integrations.md](docs/integrations.md).
 points of failure. `policy` enforces policy-as-code with 9 built-in rules. `security` scans the spec and the
 exported HCL. `drift` compares a design against a `tfstate`, and `--remediate` turns the gap into a cost,
 compliance and plan preview.
+
+`check` compares a proposed design with its baseline. It shows what the change adds, removes and costs, and
+whether it meets the policy:
+
+```bash
+cloudwright check base.yaml proposed.yaml --compliance soc2 --require no-introduced-blockers
+```
 
 `review`, `compliance` and `plan` are above. See [docs/cli-reference.md](docs/cli-reference.md).
 

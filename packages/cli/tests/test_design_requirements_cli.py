@@ -11,7 +11,7 @@ from cloudwright.cost import CostEngine
 from cloudwright.spec import ArchSpec
 
 ROOT = Path(__file__).resolve().parents[3]
-FIXTURES = ROOT / "packages/core/tests/fixtures/design"
+FIXTURES = ROOT / "examples/change-review"
 
 
 def _run(directory, *args):

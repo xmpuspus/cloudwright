@@ -144,3 +144,161 @@ class TestComplianceOscalExport:
         )
 
         assert resp.status_code != 401
+
+
+class TestPairedReview:
+    def test_matches_core_report(self, client):
+        from cloudwright import ArchSpec
+        from cloudwright.change_review import ChangeReviewOptions, review_change
+
+        base = _sample_spec()
+        head = _sample_spec()
+        head["components"][0]["config"]["count"] = 4
+        core = review_change(
+            ArchSpec.model_validate(base), ArchSpec.model_validate(head), ChangeReviewOptions(compliance=["soc2"])
+        )
+        response = client.post("/api/review/change", json={"base": base, "head": head, "compliance": ["soc2"]})
+        assert response.status_code == 200, response.text
+        report = response.json()["review"]
+        assert report["fingerprint"] == core.fingerprint
+        assert report["introduced_blockers"] == core.introduced_blockers
+        assert report["changes"][0]["path"] == ["web", "config", "count"]
+
+    def test_distinguishes_missing_baseline_and_malformed_spec(self, client):
+        current = client.post("/api/review/change", json={"head": _sample_spec()})
+        assert current.status_code == 200, current.text
+        assert current.json()["review"]["cost"]["delta_monthly"] is None
+        bad = client.post("/api/review/change", json={"base": {}, "head": _sample_spec()})
+        assert bad.status_code == 400
+
+
+def test_paired_pricing_failure_keeps_review_evidence_and_refuses_policy(client, monkeypatch):
+    from cloudwright.cost import CostEngine
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("price unavailable")
+
+    monkeypatch.setattr(CostEngine, "estimate", unavailable)
+    proposed = _sample_spec()
+    proposed["components"][0]["config"]["count"] = 4
+    response = client.post(
+        "/api/review/change",
+        json={
+            "base": _sample_spec(),
+            "head": proposed,
+            "requirements": ["no-introduced-blockers"],
+        },
+    )
+    assert response.status_code == 503
+    report = response.json()["review"]
+    assert report["decision"] == "missing-evidence"
+    assert report["cost"]["delta_monthly"] is None
+    assert report["changes"][0]["path"] == ["web", "config", "count"]
+    assert report["changes"][0]["after"] == 4
+
+
+@pytest.mark.parametrize(("index", "field", "value"), [(0, "instance_type", ["m5.large"]), (1, "storage_gb", -1)])
+def test_paired_review_returns_a_client_error_for_malformed_current_price_inputs(client, index, field, value):
+    head = _sample_spec()
+    head["components"][index]["config"][field] = value
+    response = client.post("/api/review/change", json={"base": _sample_spec(), "head": head})
+    assert response.status_code == 422
+    assert "review" not in response.json()
+
+
+def test_paired_review_validates_azure_vm_size_before_pricing(client):
+    spec = {
+        "name": "Azure web",
+        "provider": "azure",
+        "region": "eastus",
+        "components": [
+            {
+                "id": "web",
+                "service": "virtual_machines",
+                "provider": "azure",
+                "label": "Web",
+                "config": {"size": "Standard_B2s"},
+            },
+        ],
+    }
+    valid = client.post("/api/review/change", json={"base": spec, "head": spec})
+    assert valid.status_code == 200
+    assert valid.json()["review"]["cost"]["head"]["monthly_total"] > 0
+
+    spec["components"][0]["config"]["size"] = ["Standard_B2s"]
+    invalid = client.post("/api/review/change", json={"head": spec})
+    assert invalid.status_code == 422
+    assert invalid.json() == {"detail": "Pricing SKU values must be text."}
+
+
+def test_paired_review_reads_saved_quotes_without_current_pricing_validation(client):
+    spec = _sample_spec()
+    spec["components"] = [
+        {"id": "bucket", "service": "s3", "provider": "aws", "label": "Storage", "config": {"count": "many"}}
+    ]
+    spec["cost_estimate"] = {"monthly_total": 25, "region": "us-east-1", "breakdown": []}
+    response = client.post("/api/review/change", json={"base": spec, "head": spec, "saved": True})
+    assert response.status_code == 200, response.text
+    cost = response.json()["review"]["cost"]
+    assert cost["head"]["status"] == "saved"
+    assert cost["delta_monthly"] == 0
+
+
+@pytest.mark.parametrize(("field", "value"), [("base_sha", "short"), ("head_sha", "A" * 40), ("require", ["preview"])])
+def test_paired_review_refuses_a_bad_git_id_or_an_unknown_field(client, field, value):
+    response = client.post("/api/review/change", json={"head": _sample_spec(), field: value})
+    assert response.status_code == 422
+    assert "review" not in response.json()
+
+
+def test_paired_review_says_that_a_design_is_too_large(client):
+    head = _sample_spec()
+    head["metadata"] = {"modules": ["x"] * 200_000}
+    response = client.post("/api/review/change", json={"head": head})
+    assert response.status_code == 400
+    assert response.json() == {"detail": "The design is too large to compare."}
+
+
+def test_paired_review_passes_each_option_to_the_report(client):
+    ids = {"base_sha": "a" * 40, "head_sha": "b" * 64}
+    designs = {"base": _sample_spec(), "head": _sample_spec()}
+    response = client.post("/api/review/change", json={**designs, **ids, "well_architected": True})
+    report = response.json()["review"]
+    assert [report[side]["git_sha"] for side in ("base", "head")] == list(ids.values())
+    assert any((row["after"] or row["before"])["code"].startswith("Well-Architected:") for row in report["findings"])
+
+
+@pytest.mark.parametrize("side", ["base", "head"])
+def test_paired_review_refuses_a_design_with_too_many_parts(client, side):
+    part = {"service": "s3", "provider": "aws", "label": "Store"}
+    large = {"name": "Large", "components": [{"id": f"store{number}", **part} for number in range(201)]}
+    response = client.post("/api/review/change", json={"base": _sample_spec(), "head": _sample_spec(), side: large})
+    assert response.status_code == 422
+
+
+def test_paired_review_refuses_a_negative_saved_total(client):
+    spec = _sample_spec()
+    spec["cost_estimate"] = {"monthly_total": -1, "region": "us-east-1", "breakdown": []}
+    response = client.post("/api/review/change", json={"head": spec, "saved": True})
+    assert response.status_code == 422
+
+
+def test_paired_review_needs_the_key_and_keeps_the_rate_limit(client, monkeypatch):
+    from cloudwright_web import middleware
+
+    designs = {"base": _sample_spec(), "head": _sample_spec()}
+    monkeypatch.setattr(middleware, "_rate_limiter", middleware._RateLimiter(max_requests=1, window_seconds=60))
+    monkeypatch.setattr(middleware, "_API_KEY", "fake-key")
+    assert client.post("/api/review/change", json=designs).status_code == 401
+    codes = [
+        client.post("/api/review/change", json=designs, headers={"x-api-key": "fake-key"}).status_code for _ in "ab"
+    ]
+    assert codes == [200, 429]
+
+
+def test_paired_review_names_two_parts_with_one_id(client):
+    head = _sample_spec()
+    head["components"].append(head["components"][0])
+    response = client.post("/api/review/change", json={"head": head})
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Duplicate component IDs prevent comparison."}

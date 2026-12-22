@@ -7,10 +7,19 @@ from collections import defaultdict
 from typing import TYPE_CHECKING
 
 from cloudwright.exporter.text import markdown_text
-from cloudwright.validator import _is_encrypted
+from cloudwright.providers.gcp import has_standby
+from cloudwright.validator import _is_encrypted, result_label
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, ValidationResult
+
+
+def render_all(spec: "ArchSpec", results: "list[ValidationResult]", uncovered: list[str]) -> str:
+    """One report for each result. It starts with the listed frameworks that Cloudwright did not check."""
+    content = "\n\n---\n\n".join(render(spec, result) for result in results)
+    if uncovered:
+        return f"Not covered by this report: {markdown_text(', '.join(uncovered))}.\n\n{content}"
+    return content
 
 
 def render(spec: "ArchSpec", validation: "ValidationResult") -> str:
@@ -29,7 +38,7 @@ def render(spec: "ArchSpec", validation: "ValidationResult") -> str:
     lines.append("")
     lines.append(f"- **Framework:** {markdown_text(validation.framework)}")
     lines.append(f"- **Overall Score:** {validation.score:.0%}")
-    lines.append(f"- **Result:** {'PASS' if validation.passed else 'FAIL'}")
+    lines.append(f"- **Result:** {result_label(validation)}")
     passed_count = sum(1 for c in validation.checks if c.passed)
     lines.append(f"- **Passed:** {passed_count}/{len(validation.checks)}")
     lines.append("")
@@ -92,9 +101,11 @@ def render(spec: "ArchSpec", validation: "ValidationResult") -> str:
     return "\n".join(lines)
 
 
-def render_pdf(spec: "ArchSpec", validation: "ValidationResult", output_path: str) -> None:
+def render_pdf(
+    spec: "ArchSpec", validation: "ValidationResult", output_path: str, uncovered: "list[str] | None" = None
+) -> None:
     """Generate a PDF compliance report. Requires weasyprint: pip install 'cloudwright-ai[pdf]'."""
-    md_content = render(spec, validation)
+    md_content = render_all(spec, [validation], uncovered or [])
 
     try:
         import markdown2
@@ -157,7 +168,7 @@ def _find_relevant_components(spec: "ArchSpec", check) -> list[tuple[str, str]]:
             if svc in ("waf", "cloud_armor", "azure_waf"):
                 relevant.append((c.id, "provides WAF protection"))
         elif "multi_az" in check_lower or "availability" in check_lower or "no_single" in check_lower:
-            if cfg.get("multi_az"):
+            if has_standby(svc, cfg):
                 relevant.append((c.id, "multi-AZ enabled"))
             elif svc in ("rds", "aurora", "cloud_sql", "azure_sql", "cosmos_db"):
                 relevant.append((c.id, "single-AZ (risk)"))

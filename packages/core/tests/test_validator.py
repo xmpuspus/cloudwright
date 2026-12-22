@@ -1,6 +1,8 @@
 """Tests for the compliance validator."""
 
+import pytest
 from cloudwright.spec import ArchSpec, Component, Connection, Constraints
+from cloudwright.validator import Validator
 
 
 def _hipaa_compliant_spec() -> ArchSpec:
@@ -101,3 +103,57 @@ class TestMultipleFrameworks:
         frameworks = {r.framework for r in results}
         assert "HIPAA" in frameworks
         assert "SOC 2" in frameworks
+
+    @pytest.mark.parametrize(
+        ("listed", "checked", "uncovered"),
+        [
+            (["SOC-2", "soc 2 type ii"], ["SOC 2"], []),
+            (["PCI", "PCI_DSS", "pcidss"], ["PCI-DSS"], []),
+            (["FedRAMP Moderate", " gdpr "], ["FedRAMP Moderate", "GDPR"], []),
+            (["iso 27001", "hipaa", "House rules", " "], ["HIPAA"], ["ISO27001", "House rules"]),
+        ],
+    )
+    def test_each_spelling_of_a_framework_is_checked_or_listed_as_uncovered(self, listed, checked, uncovered):
+        from cloudwright.validator import Validator, uncovered_frameworks
+
+        results = Validator().validate(_minimal_spec(), compliance=listed)
+        assert [result.framework for result in results] == checked
+        assert uncovered_frameworks(listed) == uncovered
+
+    @pytest.mark.parametrize(
+        ("passed", "checks", "label"),
+        [
+            (True, [True, True], "PASS"),
+            (True, [True, False, False], "PARTIAL, 2 of 3 checks failed"),
+            (False, [True, False], "FAIL"),
+        ],
+    )
+    def test_a_result_is_a_pass_only_if_every_check_passed(self, passed, checks, label):
+        from cloudwright.spec import ValidationCheck, ValidationResult
+        from cloudwright.validator import result_label
+
+        rows = [ValidationCheck(name="rule", category="any", passed=ok, severity="low", detail="") for ok in checks]
+        result = ValidationResult(framework="HIPAA", passed=passed, score=0.5, checks=rows)
+        assert result_label(result) == label
+
+
+@pytest.mark.parametrize("availability", ["ZONAL", "REGIONAL"])
+def test_well_architected_reads_the_cloud_sql_availability_type(availability):
+    spec = ArchSpec(
+        name="Database",
+        provider="gcp",
+        components=[
+            Component(id="lb", provider="gcp", service="cloud_load_balancing", label="LB"),
+            Component(
+                id="db",
+                provider="gcp",
+                service="cloud_sql",
+                label="DB",
+                config={"availability_type": availability, "multi_az": True},
+            ),
+        ],
+    )
+    [result] = Validator().validate(spec, well_architected=True)
+    checks = {check.name: check.passed for check in result.checks}
+    regional = availability == "REGIONAL"
+    assert (checks["multi_az"], checks["no_single_point_of_failure"]) == (regional, regional)

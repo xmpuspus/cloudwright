@@ -6,6 +6,7 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -41,14 +42,15 @@ def review(
         border = "green" if not report.blocking else "red"
         console.print(
             Panel(
-                f"[bold]{report.summary_line()}[/bold]",
-                title=f"Architecture Review: {spec.name}",
+                f"[bold]{escape(report.summary_line())}[/bold]",
+                title=f"Architecture Review: {escape(spec.name)}",
                 border_style=border,
             )
         )
 
         if not report.findings:
-            console.print("[green]No findings. This architecture passes every critic.[/green]")
+            if not report.not_covered:
+                console.print("[green]No findings. This architecture passes every critic.[/green]")
             return
 
         table = Table(title="Findings (severity-ranked)")
@@ -61,8 +63,8 @@ def review(
             table.add_row(
                 f"[{color}]{f.severity}[/{color}]",
                 f.source,
-                f.message,
-                (f.recommendation or "")[:80],
+                escape(f.message),
+                escape((f.recommendation or "")[:80]),
             )
         console.print(table)
 

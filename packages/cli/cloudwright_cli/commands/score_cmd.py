@@ -31,7 +31,7 @@ def score(
             from cloudwright.cost import CostEngine
 
             engine = CostEngine()
-            spec = engine.price(spec)
+            spec = engine.price(spec, require_known=True)
 
         scorer = Scorer()
         result = scorer.score(spec)

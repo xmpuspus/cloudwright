@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import CallToolResult, TextContent
 from pydantic import Field
 
 
@@ -48,7 +49,8 @@ def register(mcp: FastMCP) -> None:
         free, with no LLM call.
 
         Returns `{'score': float, 'grade': str, 'findings': [...], 'blocking_count': int,
-        'summary': str}`. Findings are severity-ranked (critical/high first) and each
+        'not_covered': [str], 'summary': str}`. `not_covered` lists each framework that
+        Cloudwright does not check. Findings are severity-ranked (critical/high first) and each
         carries `source` ('scorer' | 'linter' | 'validator'), `code`, `message`,
         `recommendation`, and an optional `component` id. `blocking_count` counts
         critical + high findings; a non-zero count means the architecture should not
@@ -73,3 +75,93 @@ def register(mcp: FastMCP) -> None:
 
         report = critique(spec, compliance=compliance, well_architected=well_architected)
         return report.as_dict()
+
+    @mcp.tool()
+    def review_change(
+        head: Annotated[dict, Field(description="Proposed ArchSpec to review.")],
+        base: Annotated[dict | None, Field(description="Baseline ArchSpec for the comparison.")] = None,
+        compliance: Annotated[
+            list[str] | None,
+            Field(description="Frameworks to assess: 'hipaa', 'pci-dss', 'soc2', 'fedramp', 'gdpr'."),
+        ] = None,
+        well_architected: bool = False,
+        pricing_tier: Annotated[
+            str,
+            Field(description="Tier for both quotes: 'on_demand', 'reserved_1yr', 'reserved_3yr' or 'spot'."),
+        ] = "on_demand",
+        workload_profile: Annotated[
+            str | None,
+            Field(description="Defaults for both quotes: 'small', 'medium', 'large' or 'enterprise'."),
+        ] = None,
+        saved: bool = False,
+        requirements: Annotated[
+            list[str] | None,
+            Field(description="Policies to decide on: 'no-introduced-blockers', 'preview'."),
+        ] = None,
+        base_sha: Annotated[
+            str | None,
+            Field(description="Full Git object ID of the baseline: 40 or 64 lowercase hex characters."),
+        ] = None,
+        head_sha: Annotated[
+            str | None,
+            Field(description="Full Git object ID of the proposal: 40 or 64 lowercase hex characters."),
+        ] = None,
+    ) -> CallToolResult:
+        """Compare two architecture revisions offline.
+
+        Returns a short text summary and structured review with current costs,
+        changed fields, findings, policy decisions, and evidence identity.
+        An omitted baseline preserves the current review and leaves the comparison unknown.
+        """
+        from cloudwright.change_review import (
+            ChangeReviewOptions,
+            DesignTooLarge,
+            GitShas,
+            InvalidReviewPricing,
+            option_problem,
+            validate_review_pricing,
+        )
+        from cloudwright.change_review import review_change as compare_revisions
+        from cloudwright.errors import SpecValueError
+        from cloudwright.exporter.text import plain_text
+        from cloudwright.spec import ArchSpec
+        from pydantic import ValidationError
+
+        try:
+            options = ChangeReviewOptions(
+                compliance=compliance,
+                well_architected=well_architected,
+                pricing_tier=pricing_tier,
+                workload_profile=workload_profile,
+                saved=saved,
+                requirements=requirements or [],
+            )
+            GitShas(base_sha=base_sha, head_sha=head_sha)
+        except ValidationError as exc:
+            field, reason = option_problem(exc)
+            message = f"Invalid {field}: {reason}"
+            return CallToolResult(content=[TextContent(type="text", text=message)], isError=True)
+        designs = []
+        for name, value in (("base", base), ("head", head)):
+            try:
+                designs.append(None if value is None else ArchSpec.model_validate(value))
+            except ValidationError as exc:
+                # The place only. The message can repeat a value of the design.
+                place = ".".join(str(part) for part in exc.errors()[0]["loc"][:3])
+                message = f"Invalid {name} design: check {plain_text(place) or 'its structure'}."
+                return CallToolResult(content=[TextContent(type="text", text=message)], isError=True)
+        baseline, proposal = designs
+        try:
+            validate_review_pricing(baseline, proposal, saved=options.saved)
+            result = compare_revisions(baseline, proposal, options, base_git_sha=base_sha, head_git_sha=head_sha)
+        except (SpecValueError, InvalidReviewPricing, DesignTooLarge) as exc:
+            return CallToolResult(content=[TextContent(type="text", text=str(exc))], isError=True)
+        except (ValueError, TypeError, ArithmeticError):
+            message = "Invalid architecture revision or review options."
+            return CallToolResult(content=[TextContent(type="text", text=message)], isError=True)
+        summary = result.summary_line()
+        return CallToolResult(
+            content=[TextContent(type="text", text=summary)],
+            structuredContent={"review": result.model_dump(mode="json"), "summary": summary},
+            isError=result.cost.pricing_failed,
+        )

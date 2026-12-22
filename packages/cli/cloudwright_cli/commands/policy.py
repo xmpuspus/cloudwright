@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 from typing import Annotated
 
 import typer
 from cloudwright import ArchSpec
 from cloudwright.cost import CostEngine
+from cloudwright.design_constraints import saved_design_options
 from cloudwright.policy import PolicyEngine
 from rich.console import Console
 from rich.table import Table
@@ -25,10 +27,18 @@ def policy(
         spec = ArchSpec.from_file(spec_file)
         engine = PolicyEngine()
 
-        cost_estimate = spec.cost_estimate
-        if not cost_estimate:
-            cost_engine = CostEngine()
-            cost_estimate = cost_engine.estimate(spec)
+        # A placeholder price for an unknown service would let a budget rule pass. A quote in the file can hold one.
+        saved = saved_design_options(spec)
+        try:
+            cost_estimate = CostEngine().estimate(
+                spec,
+                pricing_tier=saved.pricing_tier,
+                workload_profile=saved.workload_profile,
+                require_known=True,
+            )
+        except (OSError, sqlite3.Error):
+            err_console.print("[yellow]Warning:[/yellow] the price catalog is not available, so a budget rule fails.")
+            cost_estimate = None
 
         result = engine.evaluate_from_file(spec, rules, cost_estimate=cost_estimate)
 

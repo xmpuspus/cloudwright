@@ -4,6 +4,8 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from cloudwright.providers.gcp import has_standby
+
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec
 
@@ -113,14 +115,15 @@ class SecurityScanner:
         return []
 
     def _check_multi_az(self, c) -> list[SecurityFinding]:
-        if not c.config.get("multi_az"):
+        if not has_standby(c.service, c.config):
             return [
                 SecurityFinding(
                     severity="medium",
                     rule="no_multi_az",
                     component_id=c.id,
                     message=f"{c.id}: Database not configured for multi-AZ",
-                    remediation="Set multi_az=true for production database resilience",
+                    remediation=f"Set {'availability_type=REGIONAL' if c.service == 'cloud_sql' else 'multi_az=true'} "
+                    "for production database resilience",
                 )
             ]
         return []

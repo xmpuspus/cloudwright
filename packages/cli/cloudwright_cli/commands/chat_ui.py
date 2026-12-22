@@ -5,6 +5,8 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from cloudwright_cli.output import print_error
+
 console = Console()
 
 _HELP = """\
@@ -40,7 +42,7 @@ def print_diff(diff) -> None:
 
 
 def run_validate(spec: ArchSpec, framework: str | None) -> None:
-    from cloudwright.validator import Validator
+    from cloudwright.validator import COVERED_FRAMEWORKS, Validator, result_label
 
     if framework:
         results = Validator().validate(spec, compliance=[framework])
@@ -48,14 +50,15 @@ def run_validate(spec: ArchSpec, framework: str | None) -> None:
         results = Validator().validate(spec, well_architected=True)
 
     if not results:
-        console.print("[yellow]No validation results.[/yellow]")
+        print_error(f"Cloudwright has no checks for {framework}. Use one of these: {', '.join(COVERED_FRAMEWORKS)}.")
         return
 
     for result in results:
         passed = sum(1 for c in result.checks if c.passed)
         total = len(result.checks)
-        status = "[green]PASS[/green]" if result.passed else "[red]FAIL[/red]"
-        console.print(f"{result.framework}: {status}  ({passed}/{total} checks passed)")
+        label = result_label(result)
+        color = {"PASS": "green", "FAIL": "red"}.get(label, "yellow")
+        console.print(f"{result.framework}: [{color}]{label}[/{color}]  ({passed}/{total} checks passed)")
         for check in result.checks:
             icon = "[green]+[/green]" if check.passed else "[red]-[/red]"
             console.print(f"  {icon} {check.name}")

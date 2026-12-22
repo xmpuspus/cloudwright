@@ -13,10 +13,12 @@ runner = CliRunner()
 
 class TestList:
     def test_list_runs_and_names_harnesses(self):
-        result = runner.invoke(app, ["integrate", "--list"])
+        result = runner.invoke(app, ["integrate", "--list"], env={"COLUMNS": "160"})
         assert result.exit_code == 0
         for name in ["Claude Code", "Cursor", "Cline", "Windsurf", "GitHub Copilot", "Zed", "Codex", "Junie", "Aider"]:
             assert name in result.output
+        aider_row = next(line for line in result.output.splitlines() if "CLI pipe" in line and "Aider" in line)
+        assert "cloudwright --json <cmd>" in aider_row
 
     def test_list_mentions_discontinued_harnesses_honestly(self):
         result = runner.invoke(app, ["integrate", "--list"])
@@ -77,7 +79,7 @@ class TestHarnessDetail:
         result = runner.invoke(app, ["integrate", "--harness", "aider"])
         assert result.exit_code == 0
         assert "not an MCP client" in result.output
-        assert "cloudwright design" in result.output
+        assert "cloudwright --json design" in result.output
         assert '"mcpServers"' not in result.output
 
     def test_harness_kiro_and_antigravity_resolve(self):
@@ -110,16 +112,25 @@ class TestRules:
         result = runner.invoke(app, ["integrate", "--rules"])
         assert result.exit_code == 0
         assert "AGENTS.md" in result.output
-        assert "cloudwright design" in result.output
+        assert "cloudwright --json design" in result.output
         assert "cloudwright review" in result.output
         assert "cloudwright cost" in result.output
         assert "cloudwright compliance" in result.output
+
+    def test_machine_rules_offer_a_paired_change_review(self):
+        result = runner.invoke(app, ["--json", "integrate", "--rules"])
+        assert result.exit_code == 0, result.output
+        block = json.loads(result.stdout)["data"]["block"]
+        assert (
+            "cloudwright --json check base.yaml proposed.yaml --compliance soc2 --require no-introduced-blockers"
+            in block
+        )
 
     def test_rules_claude_agent_file(self):
         result = runner.invoke(app, ["integrate", "--rules", "--agent-file", "claude"])
         assert result.exit_code == 0
         assert "CLAUDE.md" in result.output
-        assert "cloudwright design" in result.output
+        assert "cloudwright --json design" in result.output
 
     def test_rules_gemini_agent_file(self):
         result = runner.invoke(app, ["integrate", "--rules", "--agent-file", "gemini"])
@@ -242,13 +253,34 @@ class TestWrite:
         assert "[mcp_servers.other]" in text
         assert "[mcp_servers.cloudwright]" in text
 
+    def test_write_codex_toml_names_the_conflicting_table_and_preserves_neighbors(self, tmp_path: Path):
+        import tomllib
+
+        out = tmp_path / "config.toml"
+        original = '[mcp_servers.cloudwright]\ncommand = "custom"\n\n[mcp_servers.other]\ncommand = "other"\n'
+        out.write_text(original)
+        args = ["integrate", "--harness", "codex", "--write", "--output", str(out)]
+
+        refused = runner.invoke(app, args)
+        assert refused.exit_code != 0
+        message = " ".join(refused.output.split())
+        assert "the mcp_servers.cloudwright table" in message
+        assert "--force to overwrite" in message
+        assert out.read_text() == original
+
+        replaced = runner.invoke(app, [*args, "--force"])
+        assert replaced.exit_code == 0, replaced.output
+        entries = tomllib.loads(out.read_text())["mcp_servers"]
+        assert entries["cloudwright"]["command"] == "cloudwright"
+        assert entries["other"] == {"command": "other"}
+
     def test_write_rules_creates_agents_md(self, tmp_path: Path):
         out = tmp_path / "AGENTS.md"
         result = runner.invoke(app, ["integrate", "--rules", "--write", "--output", str(out)])
         assert result.exit_code == 0
         assert out.exists()
         text = out.read_text()
-        assert "cloudwright design" in text
+        assert "cloudwright --json design" in text
 
     def test_write_rules_is_idempotent_guard(self, tmp_path: Path):
         out = tmp_path / "AGENTS.md"
@@ -270,4 +302,4 @@ class TestWrite:
         assert result.exit_code == 0
         text = out.read_text()
         assert "Some existing instructions." in text
-        assert "cloudwright design" in text
+        assert "cloudwright --json design" in text

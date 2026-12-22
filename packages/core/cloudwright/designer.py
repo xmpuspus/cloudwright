@@ -260,10 +260,18 @@ class Architect:
         self, spec: ArchSpec, description: str, constraints: Constraints | None, report
     ) -> ArchSpec | None:
         """One LLM repair pass: feed the blocking findings back and re-parse."""
-        findings_text = "\n".join(
-            f"- [{f.severity}] {f.message}" + (f" — fix: {f.recommendation}" if f.recommendation else "")
-            for f in report.blocking[:12]
-        )
+
+        # A finding quotes values from the design. On a line of its own, such a value reads as an instruction.
+        def one_line(text: str) -> str:
+            return " ".join(text.split())[:300]
+
+        lines = [
+            f"- [{f.severity}] {one_line(f.message)}"
+            + (f" — fix: {one_line(f.recommendation)}" if f.recommendation else "")
+            for f in report.blocking
+        ]
+        # One finding for each plain connection gives equal lines, which would push out the other findings.
+        findings_text = "\n".join(list(dict.fromkeys(lines))[:12])
         user = (
             f"Original request:\n{description}\n\n"
             f"Current ArchSpec JSON:\n{spec.to_json()}\n\n"
@@ -741,7 +749,8 @@ def _adds_blocker(before: CritiqueReport, after: CritiqueReport) -> bool:
     """A repair must not add a blocker under any rule, or raise one from high to critical."""
 
     def tally(report, levels):
-        return Counter((f.source, f.code, f.component) for f in report.findings if f.severity in levels)
+        # Without the rule_id, because it changes with a label, and a new label is not a problem.
+        return Counter((f.source, f.code, f.component, f.connection) for f in report.findings if f.severity in levels)
 
     return any(tally(after, levels) - tally(before, levels) for levels in (("critical",), ("critical", "high")))
 

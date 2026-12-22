@@ -9,7 +9,7 @@ cloudwright design 'AWS three-tier 3-tier web app with RDS and ALB' \
   --budget 500 --availability 99.99 --compliance soc2 --output architecture.yaml
 ```
 
-This prompt matches the bundled AWS design and can run without model credentials. The bundled catalog estimates it at $541.59 per month, $41.59 above the $500 budget. The JSON response includes `data.requirements`. Saved YAML carries the same assessment under `metadata.requirements`.
+This prompt matches the bundled AWS design and can run without model credentials. The bundled catalog estimates it at $541.59 per month, $41.59 above the $500 budget. The baseline in `examples/change-review/base.yaml` has a larger CDN workload and costs $575.59 per month with the same catalog. The JSON response includes `data.requirements`. Saved YAML carries the same assessment under `metadata.requirements`.
 
 Explicit comparison, migration, and infrastructure import descriptions use their corresponding model prompts. The `--provider` option accepts `aws`, `gcp`, `azure`, and `databricks` and takes precedence over the description. A new design that mentions one provider uses that provider. When the request names multiple providers, supply `--provider` to constrain the result.
 
@@ -44,6 +44,6 @@ Cloudwright keeps the design from before in these cases:
 - The repair gives a component a size that the catalog cannot price.
 - A requirement result gets worse. `met` is best, then `unknown`, then `violated`.
 
-A check that already fails counts once. A repair can add another part that fails the same check, without a message.
+A check that already fails counts once. A repair can add another part that fails the same check, without a message. The check for encryption in transit counts each connection. So a repair cannot add a second plain HTTP connection.
 
 The `design` command, the web design routes and the MCP design tool give these results. A later `modify` checks them again. If your edit mentions another cloud and brings in a part on it, the first provider does not apply any more. A design that the chat model writes does not have the results, and the web canvas does not show them.

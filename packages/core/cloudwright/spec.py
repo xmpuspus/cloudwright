@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from datetime import date
+from io import StringIO
 from pathlib import Path
 from typing import Any, Literal
 
@@ -182,6 +183,13 @@ class ValidationCheck(BaseModel):
     severity: str = "medium"
     detail: str = ""
     recommendation: str = ""
+    subjects: list[str] = Field(default_factory=list, exclude=True)
+    subject_kind: Literal["component", "region"] = Field(default="component", exclude=True)
+    region_subjects: list[tuple[str, str]] = Field(default_factory=list, exclude=True)
+    region_component: str | None = Field(default=None, exclude=True)
+    connection_subjects: list[tuple[str, str, int | None]] = Field(default_factory=list, exclude=True)
+    connection_qualifiers: list[tuple[ConnectionKind, str]] = Field(default_factory=list, exclude=True)
+    parts: list[ValidationCheck] = Field(default_factory=list, exclude=True)
 
 
 class ValidationResult(BaseModel):
@@ -253,7 +261,8 @@ class ArchSpec(BaseModel):
 
     @classmethod
     def from_yaml(cls, yaml_str: str) -> ArchSpec:
-        data = yaml.safe_load(yaml_str)
+        # The error for a string prints the line, which can hold a password. The error for a stream does not.
+        data = yaml.safe_load(StringIO(yaml_str))
         return cls.model_validate(data)
 
     @classmethod

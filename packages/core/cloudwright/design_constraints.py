@@ -22,7 +22,7 @@ from cloudwright.errors import SpecValueError
 from cloudwright.prompts import DATABASE_SERVICES
 from cloudwright.providers.gcp import cloud_sql_availability
 from cloudwright.spec import ArchSpec, Component, Constraints
-from cloudwright.validator import Validator
+from cloudwright.validator import Validator, canonical_frameworks
 
 log = logging.getLogger(__name__)
 
@@ -81,11 +81,13 @@ def design_options(
 
 
 def saved_design_options(spec: ArchSpec) -> DesignOptions:
-    """Read the provider, the rate and the workload that the last assessment used. An older design has only its quote."""
+    """Read the provider, the rate and the workload of the last price. An older quote does not have its rate."""
     saved = spec.metadata.get("design_pricing")
     quote = spec.cost_estimate
     if not isinstance(saved, dict):
-        saved = {"pricing_tier": quote.pricing_tier, "workload_profile": quote.workload_profile} if quote else {}
+        saved = {}
+    if quote and quote.pricing_tier:  # A later price of the same design does not change the metadata.
+        saved = {**saved, "pricing_tier": quote.pricing_tier, "workload_profile": quote.workload_profile}
     provider, tier, profile = saved.get("provider"), saved.get("pricing_tier"), saved.get("workload_profile")
     return design_options(
         spec,
@@ -310,12 +312,10 @@ def _availability(spec: ArchSpec, constraints: Constraints) -> RequirementResult
 
 def _policy(spec: ArchSpec, constraints: Constraints) -> RequirementResult:
     name = "policy"
-    if not constraints.compliance:
+    requested = canonical_frameworks(constraints.compliance)
+    if not requested:
         return RequirementResult(name=name, status="unknown", reason="No compliance framework was selected.")
-    aliases = {"soc 2": "soc2", "pci_dss": "pci-dss", "pci dss": "pci-dss"}
-    frameworks = [item.strip().lower() for item in constraints.compliance]
-    requested = {aliases.get(item, item) for item in frameworks}
-    results = Validator().validate(spec, compliance=sorted(requested))
+    results = Validator().validate(spec, compliance=requested)
     if any(not result.passed or any(not check.passed for check in result.checks) for result in results):
         return RequirementResult(
             name=name, status="violated", reason="One or more selected design-control checks failed."

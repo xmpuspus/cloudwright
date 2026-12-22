@@ -260,6 +260,74 @@ cloudwright --json review spec.yaml
 
 ---
 
+### `check`
+
+Compares a proposed design with its baseline. Cloudwright prices both files with the same catalog and runs the
+same checks on both. It does not call a model and does not run an infrastructure preview.
+
+```bash
+cloudwright check <base.yaml> <proposed.yaml> [options]
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--compliance` | from the designs | Framework to assess: `hipaa`, `pci-dss`, `soc2`, `fedramp`, `gdpr`. Repeatable. |
+| `--require` | none | `no-introduced-blockers` or `preview`. Repeatable. |
+| `--pricing-tier` | `on_demand` | `on_demand`, `reserved_1yr`, `reserved_3yr` or `spot`, for both files |
+| `--workload-profile` | none | `small`, `medium`, `large` or `enterprise`, for both files. Without it, each file keeps its own values. |
+| `--saved` | off | Compare the two quotes in the files. Do not use it with a tier or a profile. |
+| `--well-architected` | off | Include Well-Architected checks |
+| `--base-sha`, `--head-sha` | none | Full Git object ID of each file |
+
+Without `--compliance`, the review assesses the frameworks that the two designs declare. With
+`--require no-introduced-blockers`, it also assesses those frameworks when you select others.
+
+A blocker is a finding of high or critical severity. An introduced blocker is one that is new in the proposed
+design, or that rose to that severity.
+
+A missing or partial price does not change the decision of `no-introduced-blockers`, because a price does not
+make a blocker. A price calculation that fails gives `missing-evidence`, or `violated` if the change also adds a
+blocker.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The advisory run completed, or the required policy is met. |
+| 1 | The policy is violated, or required evidence is missing. |
+| 2 | The input is bad, or the run or a price calculation failed. |
+
+`check` does not run a preview, so `--require preview` never passes. It exits 1, or 2 if the input is bad.
+
+`--json` returns the report in `data.review`:
+
+- `decision`: `advisory`, `satisfied`, `violated` or `missing-evidence`.
+- `fingerprint`: the same for the same designs, options, Git IDs, catalog and Cloudwright version.
+- `findings`: each with an `id` and a `disposition`. The `id` stays the same when you run the same comparison again.
+- `changes`: each added, removed or updated field. A text under a name such as `password` or `api_key` shows as
+  `[removed]`. A number there still shows.
+- `cost`: both prices and `delta_monthly`. A total is `null` when a component or a transfer does not have a price.
+  If both designs leave out the volume of the same transfers, the difference covers the priced parts and
+  `delta_basis` is `priced-subtotal`. If the change adds, removes or alters a transfer without a volume, or if a part does
+  not have a price, the difference is unknown.
+- `checks`: what ran, and why a check did not pass.
+
+Examples, with the files in `examples/change-review/`:
+
+```bash
+cloudwright check examples/change-review/base.yaml examples/change-review/head-saved.yaml --compliance soc2
+cloudwright --json check examples/change-review/with-controls.yaml examples/change-review/with-logging.yaml \
+  --compliance soc2 --require no-introduced-blockers
+```
+
+The first command exits 0. The second exits 1, because the change removes access controls.
+
+The web API gives the same report at `POST /api/review/change`. Send `head`, and optionally `base`,
+`compliance`, `well_architected`, `pricing_tier`, `workload_profile`, `saved`, `requirements`, `base_sha` and
+`head_sha`. It returns `review` and a one-line `summary` with status 200, also when the policy is violated.
+It returns 400 for a bad design or too much text, and 503 when a price calculation fails. It returns 422 for more
+than 200 parts, bad options, unknown fields or price values.
+
+---
+
 ## Export and plan
 
 ### `export`
@@ -545,7 +613,8 @@ Runs offline.
 cloudwright policy <spec.yaml> --rules <rules.yaml>
 ```
 
-Exit code 1 when any `deny` rule fires.
+Exit code 1 when any `deny` rule fires. A budget rule uses current catalog prices. It keeps the pricing tier and
+the workload profile that the file holds.
 
 ---
 

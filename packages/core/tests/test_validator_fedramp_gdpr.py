@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from cloudwright.spec import ArchSpec, Component, Connection, Constraints
 from cloudwright.validator import Validator
 
@@ -510,3 +511,38 @@ class TestGDPRValidator:
         result = Validator().validate(spec, compliance=["gdpr"])[0]
         check = next(c for c in result.checks if c.name == "data_residency")
         assert check.passed
+
+
+def _bucket_check(framework, provider_region, location):
+    spec = ArchSpec(
+        name="Bucket",
+        provider="gcp",
+        region=provider_region,
+        components=[
+            Component(
+                id="files",
+                provider="gcp",
+                service="cloud_storage",
+                label="Files",
+                config={"location": location, "encryption": True},
+            )
+        ],
+    )
+    [result] = Validator().validate(spec, compliance=[framework])
+    name = {"gdpr": "data_residency", "fedramp": "authorized_regions"}[framework]
+    return next(check for check in result.checks if check.name == name)
+
+
+@pytest.mark.parametrize(
+    ("framework", "region", "location"),
+    [("gdpr", "europe-west1", "europe-unknown"), ("fedramp", "us-central1", "us-unknown")],
+)
+def test_a_location_with_only_a_known_prefix_is_unknown(framework, region, location):
+    check = _bucket_check(framework, region, location)
+    assert not check.passed
+    assert check.detail == "Deployment location is unknown for: gcp"
+
+
+@pytest.mark.parametrize("location", ["EU", "europe-west4", "europe-west1-b", "eu-west-1", "westeurope"])
+def test_a_region_a_zone_and_a_multi_region_stay_in_the_eu(location):
+    assert _bucket_check("gdpr", "europe-west1", location).passed

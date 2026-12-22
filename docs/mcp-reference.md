@@ -1,6 +1,6 @@
 # MCP Reference
 
-Cloudwright exposes 24 tools across 10 groups through a Model Context Protocol (MCP) server. Supported clients include Claude Code, Cursor, Cline, Windsurf, GitHub Copilot, Zed, Codex CLI, Junie, Kiro, and Antigravity. Run `cloudwright integrate --harness <name>` to generate the wiring for your client. See [integrations.md](integrations.md).
+Cloudwright exposes 25 tools across 10 groups through a Model Context Protocol (MCP) server. Supported clients include Claude Code, Cursor, Cline, Windsurf, GitHub Copilot, Zed, Codex CLI, Junie, Kiro, and Antigravity. Run `cloudwright integrate --harness <name>` to generate the wiring for your client. See [integrations.md](integrations.md).
 
 Related: [Getting Started](getting-started.md) | [CLI Reference](cli-reference.md) | [Troubleshooting](troubleshooting.md) | [README](../README.md)
 
@@ -47,7 +47,7 @@ Restart Claude Desktop after editing the file.
 ## Start the server manually
 
 ```bash
-# All 24 tools, stdio transport (default)
+# All 25 tools, stdio transport (default)
 cloudwright mcp
 
 # Subset of tool groups
@@ -140,13 +140,14 @@ Stateful multi-turn conversation sessions. `chat_send` calls an LLM and needs an
 
 ---
 
-### review (1 tool)
+### review (2 tools)
 
 Offline architecture critique. No LLM, no network, no API key.
 
 | Tool | Description |
 |---|---|
 | `review_architecture` | Run the deterministic critics (scorer, linter, validator) against an ArchSpec and return a severity-ranked report: `{score, grade, findings, blocking_count, summary}`. Accepts optional `compliance` frameworks and a `well_architected` flag. This is the same engine as the `cloudwright review` CLI command. |
+| `review_change` | Compare a proposed ArchSpec (`head`) with its baseline (`base`, optional) on one catalog and policy. Returns a one-line summary and a structured `review` with prices, field changes, findings and a decision. It is the report of `cloudwright check`. The result is an error for bad input or a failed price calculation. |
 
 ---
 

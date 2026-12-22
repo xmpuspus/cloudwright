@@ -4,6 +4,7 @@ stderr diagnostics, dry-run previews, and path validation."""
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +19,10 @@ err_console = Console(stderr=True)
 _BLOCKED_PREFIXES = ("/etc", "/usr", "/var", "/System", "/Library")
 
 
-def print_error(text: object) -> None:
+def print_error(error: object) -> None:
     """Print an error on stderr. Text in square brackets, such as "cloudwright-ai[web]", shows as written."""
-    err_console.print(f"[red]Error:[/red] {escape(str(text))}")
+    text = _friendly_message(error) if isinstance(error, Exception) else str(error)
+    err_console.print(f"[red]Error:[/red] {escape(text)}")
 
 
 def emit_success(ctx: typer.Context, data: Any) -> None:
@@ -35,8 +37,9 @@ def emit_error(
     *,
     code: str | None = None,
     action: str = "",
+    exit_code: int = 1,
 ) -> None:
-    """Emit structured error and exit 1.
+    """Emit a structured error and exit.
 
     JSON mode: {"error": {"code": ..., "message": ..., "action": ...}} to stdout.
     Human mode: colored error to stderr.
@@ -62,10 +65,10 @@ def emit_error(
         if action:
             err_console.print(f"[dim]Fix: {action}[/dim]")
 
-    if verbose:
+    if verbose and sys.exc_info()[0]:
         err_console.print_exception()
 
-    raise typer.Exit(1)
+    raise typer.Exit(exit_code)
 
 
 def emit_stream(item: dict) -> None:
@@ -150,8 +153,12 @@ def _friendly_message(e: Exception) -> str:
     Pydantic ValidationError (raised by ArchSpec.from_file on a malformed
     spec) dumps a multi-line repr with a docs URL — turn its first error
     into a one-line "Invalid spec file: field 'x' is required" instead.
+    A YAML error gives only its line and column.
     Anything else falls back to str(e).
     """
+    if mark := getattr(e, "problem_mark", None):
+        # The full message of the YAML parser quotes the line, which can hold a password.
+        return f"The file is not valid YAML. See line {mark.line + 1}, column {mark.column + 1}."
     errors_fn = getattr(e, "errors", None)
     if not callable(errors_fn):
         return str(e)

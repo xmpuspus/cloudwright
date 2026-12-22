@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+from cloudwright.providers.gcp import has_standby
 from cloudwright.spec import ArchSpec
 
 log = logging.getLogger(__name__)
@@ -18,6 +19,18 @@ class DimensionScore:
     weight: float
     details: list[str] = field(default_factory=list)
     recommendations: list[str] = field(default_factory=list)
+    recommendation_rules: list[tuple[str, str | None]] = field(default_factory=list)
+
+
+def _dimension(name, score, weight, details, recommendations) -> DimensionScore:
+    return DimensionScore(
+        name,
+        score,
+        weight,
+        details,
+        [message for _, _, message in recommendations],
+        [(rule, subject) for rule, subject, _ in recommendations],
+    )
 
 
 @dataclass
@@ -48,12 +61,12 @@ class ScoreResult:
 class Scorer:
     """Scores an ArchSpec on 5 quality dimensions."""
 
-    def score(self, spec: ArchSpec) -> ScoreResult:
+    def score(self, spec: ArchSpec, all_checks: bool = False) -> ScoreResult:
         dimensions = [
             self._score_reliability(spec),
             self._score_security(spec),
             self._score_cost_efficiency(spec),
-            self._score_compliance(spec),
+            self._score_compliance(spec, all_checks),
             self._score_complexity(spec),
         ]
 
@@ -89,19 +102,18 @@ class Scorer:
             passed += 1
             details.append("Load balancer present")
         else:
-            recs.append("Add a load balancer for high availability")
+            recs.append(("load-balancer", None, "Add a load balancer for high availability"))
 
         # Check: multi-AZ on databases
         checks += 1
         db_services = {"rds", "aurora", "cloud_sql", "azure_sql"}
         db_components = [c for c in components if c.service in db_services]
         if db_components:
-            multi_az = any(c.config.get("multi_az", False) for c in db_components if c.config)
-            if multi_az:
+            if any(has_standby(c.service, c.config) for c in db_components):
                 passed += 1
                 details.append("Database Multi-AZ enabled")
             else:
-                recs.append("Enable Multi-AZ for database redundancy")
+                recs.append(("multi-az-database", None, "Enable Multi-AZ for database redundancy"))
         else:
             passed += 1  # no DB = no issue
 
@@ -120,7 +132,7 @@ class Scorer:
                 passed += 1
                 details.append("Compute redundancy/scaling configured")
             else:
-                recs.append("Configure auto-scaling or multiple instances for compute")
+                recs.append(("compute-redundancy", None, "Configure auto-scaling or multiple instances for compute"))
         else:
             passed += 1
 
@@ -131,7 +143,7 @@ class Scorer:
             passed += 1
             details.append("CDN configured for edge caching")
         else:
-            recs.append("Add a CDN for improved availability and latency")
+            recs.append(("cdn", None, "Add a CDN for improved availability and latency"))
 
         # Check: cache layer
         checks += 1
@@ -140,10 +152,10 @@ class Scorer:
             passed += 1
             details.append("Cache layer present")
         else:
-            recs.append("Add a cache layer to reduce database load")
+            recs.append(("cache-layer", None, "Add a cache layer to reduce database load"))
 
         score = (passed / checks * 100) if checks > 0 else 50.0
-        return DimensionScore("Reliability", score, 0.30, details, recs)
+        return _dimension("Reliability", score, 0.30, details, recs)
 
     def _score_security(self, spec: ArchSpec) -> DimensionScore:
         """Security (25%): encryption, WAF, private subnets, auth."""
@@ -161,7 +173,7 @@ class Scorer:
             passed += 1
             details.append("WAF protection enabled")
         else:
-            recs.append("Add a WAF for web application protection")
+            recs.append(("waf", None, "Add a WAF for web application protection"))
 
         # Check: auth service
         checks += 1
@@ -170,7 +182,7 @@ class Scorer:
             passed += 1
             details.append("Authentication service present")
         else:
-            recs.append("Add an authentication service")
+            recs.append(("authentication", None, "Add an authentication service"))
 
         # Check: encryption on data stores
         checks += 1
@@ -195,9 +207,9 @@ class Scorer:
             elif encrypted > 0:
                 passed += 0.5
                 details.append(f"{encrypted}/{len(data_comps)} data stores encrypted")
-                recs.append("Enable encryption on all data stores")
+                recs.append(("encryption-at-rest", None, "Enable encryption on all data stores"))
             else:
-                recs.append("Enable encryption at rest on data stores")
+                recs.append(("encryption-at-rest", None, "Enable encryption at rest on data stores"))
         else:
             passed += 1
 
@@ -211,11 +223,11 @@ class Scorer:
                 details.append("All connections use HTTPS")
             else:
                 details.append(f"{len(https_conns)}/{len(spec.connections)} connections use HTTPS")
-                recs.append("Use HTTPS for all connections")
+                recs.append(("https-connections", None, "Use HTTPS for all connections"))
         elif not spec.connections:
             passed += 1
         else:
-            recs.append("Configure HTTPS protocol on connections")
+            recs.append(("https-connections", None, "Configure HTTPS protocol on connections"))
 
         # Check: DNS service (implies domain management)
         checks += 1
@@ -227,7 +239,7 @@ class Scorer:
             passed += 0.5  # not critical
 
         score = (passed / checks * 100) if checks > 0 else 50.0
-        return DimensionScore("Security", score, 0.25, details, recs)
+        return _dimension("Security", score, 0.25, details, recs)
 
     def _score_cost_efficiency(self, spec: ArchSpec) -> DimensionScore:
         """Cost efficiency (20%): cost per component vs expectations."""
@@ -236,29 +248,42 @@ class Scorer:
         score = 60.0  # base score
 
         if spec.cost_estimate and spec.cost_estimate.breakdown:
-            total = spec.cost_estimate.monthly_total
+            estimate = spec.cost_estimate
+            total = estimate.monthly_total
+            incomplete = bool(estimate.unpriced_components or estimate.omitted_transfer_connections)
             n_comps = len(spec.components)
 
-            avg = total / n_comps if n_comps > 0 else 0
-            details.append(f"${total:,.2f}/mo across {n_comps} components (avg ${avg:,.2f}/component)")
+            if incomplete:
+                details.append(f"Priced subtotal: ${total:,.2f}/mo. The full cost is unknown.")
+            else:
+                avg = total / n_comps if n_comps > 0 else 0
+                details.append(f"${total:,.2f}/mo across {n_comps} components (avg ${avg:,.2f}/component)")
 
             # Flag components consuming >40% of budget
             for item in spec.cost_estimate.breakdown:
                 if total > 0 and item.monthly / total > 0.4:
                     recs.append(
-                        f"{item.component_id} is {item.monthly / total:.0%} of total cost — consider optimization"
+                        (
+                            "cost-share",
+                            item.component_id,
+                            f"{item.component_id} is {item.monthly / total:.0%} of "
+                            f"{'the priced subtotal' if incomplete else 'total cost'} — consider optimization",
+                        )
                     )
                     score -= 10
 
             # Budget check
-            if spec.constraints and spec.constraints.budget_monthly:
+            if spec.constraints and spec.constraints.budget_monthly is not None:
                 budget = spec.constraints.budget_monthly
-                if total <= budget:
+                if total > budget:
+                    score -= 20
+                    qualification = "at least " if incomplete else ""
+                    recs.append(("over-budget", None, f"Over budget by {qualification}${total - budget:,.2f}"))
+                elif incomplete:
+                    details.append("Budget status is unknown until the full cost is available.")
+                else:
                     score += 20
                     details.append(f"Under budget (${total:,.2f} / ${budget:,.2f})")
-                else:
-                    score -= 20
-                    recs.append(f"Over budget by ${total - budget:,.2f}")
 
             # Free-tier services boost
             free_count = sum(1 for item in spec.cost_estimate.breakdown if item.monthly == 0)
@@ -267,12 +292,12 @@ class Scorer:
                 details.append(f"{free_count} component(s) using free tier")
         else:
             details.append("No cost estimate available — run cost analysis first")
-            recs.append("Run `cloudwright cost` to get cost breakdown")
+            recs.append(("missing-estimate", None, "Run `cloudwright cost` to get cost breakdown"))
 
         score = max(0.0, min(100.0, score))
-        return DimensionScore("Cost Efficiency", score, 0.20, details, recs)
+        return _dimension("Cost Efficiency", score, 0.20, details, recs)
 
-    def _score_compliance(self, spec: ArchSpec) -> DimensionScore:
+    def _score_compliance(self, spec: ArchSpec, all_checks: bool = False) -> DimensionScore:
         """Compliance (15%): uses existing Validator if compliance constraints are set."""
         details = []
         recs = []
@@ -290,14 +315,11 @@ class Scorer:
                     for r in results:
                         status = "passed" if r.passed else "failed"
                         details.append(f"{r.framework}: {status} ({r.score:.0%})")
-                        if not r.passed:
+                        if all_checks or not r.passed:
                             failed_checks = [c for c in r.checks if not c.passed]
-                            for fc in failed_checks[:2]:
-                                recs.append(
-                                    f"[{r.framework}] {fc.recommendation}"
-                                    if fc.recommendation
-                                    else f"[{r.framework}] Fix: {fc.name}"
-                                )
+                            for fc in failed_checks[: None if all_checks else 2]:
+                                message = fc.recommendation or f"Fix: {fc.name}"
+                                recs.append((f"{r.framework}:{fc.name}", None, f"[{r.framework}] {message}"))
             except (ValueError, KeyError, ImportError) as e:
                 log.warning("Compliance scoring failed: %s", e)
                 details.append(f"Compliance validation error: {e}")
@@ -305,7 +327,7 @@ class Scorer:
             details.append("No compliance requirements specified")
             score = 70.0
 
-        return DimensionScore("Compliance", score, 0.15, details, recs)
+        return _dimension("Compliance", score, 0.15, details, recs)
 
     def _score_complexity(self, spec: ArchSpec) -> DimensionScore:
         """Complexity (10%): component count, connection density, provider count."""
@@ -319,7 +341,9 @@ class Scorer:
         services = {c.service for c in spec.components}
 
         if n_components == 0:
-            return DimensionScore("Complexity", 50.0, 0.10, ["No components"], ["Add components"])
+            return _dimension(
+                "Complexity", 50.0, 0.10, ["No components"], [("missing-components", None, "Add components")]
+            )
 
         density = n_connections / n_components
         details.append(f"{n_components} components, {n_connections} connections (density: {density:.1f})")
@@ -329,20 +353,34 @@ class Scorer:
 
         if n_components > 15:
             score -= 20
-            recs.append("Consider splitting into separate microservices or modules")
+            recs.append(("component-count-high", None, "Consider splitting into separate microservices or modules"))
         elif n_components > 10:
             score -= 10
-            recs.append("Architecture is moderately complex — ensure each component is necessary")
+            recs.append(
+                (
+                    "component-count-high",
+                    None,
+                    "Architecture is moderately complex — ensure each component is necessary",
+                )
+            )
         elif n_components < 3:
             score -= 10
-            recs.append("Architecture may be too simple for production use")
+            recs.append(("component-count-low", None, "Architecture may be too simple for production use"))
 
         if density > 3.0:
             score -= 15
-            recs.append("High connection density — consider introducing a message bus to decouple")
+            recs.append(
+                (
+                    "connection-density-high",
+                    None,
+                    "High connection density — consider introducing a message bus to decouple",
+                )
+            )
         elif density < 0.5 and n_components > 2:
             score -= 10
-            recs.append("Low connection density — some components may be disconnected")
+            recs.append(
+                ("connection-density-low", None, "Low connection density — some components may be disconnected")
+            )
 
         if n_providers > 2:
             score -= 10
@@ -354,7 +392,7 @@ class Scorer:
             details.append("Good tier separation")
 
         score = max(0.0, min(100.0, score))
-        return DimensionScore("Complexity", score, 0.10, details, recs)
+        return _dimension("Complexity", score, 0.10, details, recs)
 
     @staticmethod
     def _grade(score: float) -> str:

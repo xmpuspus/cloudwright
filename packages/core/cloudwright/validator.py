@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
-from cloudwright.spec import ArchSpec, ValidationCheck, ValidationResult
+import re
+from collections import Counter
+from dataclasses import dataclass
+
+from cloudwright.catalog.store import is_azure_region
+from cloudwright.compliance import normalize_framework
+from cloudwright.providers.gcp import has_standby
+from cloudwright.spec import ArchSpec, Connection, ValidationCheck, ValidationResult
 
 # Services that qualify for BAA / regulated workloads per provider
 _BAA_ELIGIBLE = {
@@ -214,6 +221,43 @@ _FEDRAMP_REGIONS: dict[str, set[str]] = {
 }
 
 
+COVERED_FRAMEWORKS = ("HIPAA", "PCI-DSS", "SOC2", "FedRAMP", "GDPR")
+
+_EU_PREFIXES = (
+    "eu-",
+    "europe-",
+    "northeurope",
+    "westeurope",
+    *"austria belgium denmark finland france germany greece italy norway poland spain sweden switzerland".split(),
+    "uksouth",
+    "ukwest",
+)
+_SIDE = "(?:north|south|east|west|central){1,2}"
+# The names of an AWS region or zone, of a GCP region or zone, and of a part of the world such as US or EUR4.
+_REGION_OR_ZONE = re.compile(
+    rf"[a-z]{{2,4}}(?:-[a-z]{{2,4}}){{0,2}}-{_SIDE}-[0-9]+(?:[a-z]|-[a-z]+-[0-9]+[a-z])?"
+    rf"|[a-z]+-{_SIDE}[0-9]+(?:-[a-z])?|[A-Z]{{2,4}}[0-9]?"
+)
+
+
+def canonical_frameworks(names: list[str]) -> list[str]:
+    """Each listed framework once, under the name that Cloudwright uses if it knows one."""
+    return list(dict.fromkeys(normalize_framework(name) or name.strip() for name in names if name.strip()))
+
+
+def uncovered_frameworks(names: list[str]) -> list[str]:
+    """The listed frameworks that ``Validator`` has no checks for. A caller must not show them as passed."""
+    return [name for name in canonical_frameworks(names) if name not in COVERED_FRAMEWORKS]
+
+
+def result_label(result: ValidationResult) -> str:
+    """The result as text. ``result.passed`` reads only the most severe checks, so "PASS" needs all of them."""
+    failed = sum(not check.passed for check in result.checks)
+    if not result.passed:
+        return "FAIL"
+    return f"PARTIAL, {failed} of {len(result.checks)} checks failed" if failed else "PASS"
+
+
 class Validator:
     def validate(
         self,
@@ -221,16 +265,17 @@ class Validator:
         compliance: list[str] | None = None,
         well_architected: bool = False,
     ) -> list[ValidationResult]:
+        """One result for each covered framework. ``uncovered_frameworks`` lists what this leaves out."""
         results = []
-        frameworks = [f.upper() for f in (compliance or [])]
+        frameworks = canonical_frameworks(compliance or [])
 
         if "HIPAA" in frameworks:
             results.append(_check_hipaa(spec))
-        if "PCI-DSS" in frameworks or "PCI_DSS" in frameworks:
+        if "PCI-DSS" in frameworks:
             results.append(_check_pci_dss(spec))
-        if "SOC2" in frameworks or "SOC 2" in frameworks:
+        if "SOC2" in frameworks:
             results.append(_check_soc2(spec))
-        if "FEDRAMP" in frameworks:
+        if "FedRAMP" in frameworks:
             results.append(_check_fedramp(spec))
         if "GDPR" in frameworks:
             results.append(_check_gdpr(spec))
@@ -247,16 +292,59 @@ def _services(spec: ArchSpec) -> set[str]:
     return {c.service for c in spec.components}
 
 
-def _has_encryption_in_transit(spec: ArchSpec) -> bool:
-    """True if all connections use HTTPS/TLS, or no connections exist."""
-    if not spec.connections:
-        return True
+ConnectionSubject = tuple[str, str, int | None]
+LabelledConnectionSubject = tuple[ConnectionSubject, str, str]
+
+
+@dataclass(frozen=True)
+class ConnectionReviewScope:
+    parallel: frozenset[ConnectionSubject]
+    stable_labels: frozenset[LabelledConnectionSubject] | None = None
+
+
+def _connection_subject(connection: Connection) -> ConnectionSubject:
+    return connection.source, connection.target, connection.port
+
+
+def _parallel_connection_subjects(spec: ArchSpec) -> frozenset[ConnectionSubject]:
+    counts = Counter(_connection_subject(connection) for connection in spec.connections)
+    return frozenset(subject for subject, count in counts.items() if count > 1)
+
+
+def _labelled_subject(connection: Connection) -> LabelledConnectionSubject:
+    return _connection_subject(connection), connection.kind or "sync_request", connection.label
+
+
+def _unique_connection_labels(spec: ArchSpec, parallel: frozenset[ConnectionSubject]) -> set[LabelledConnectionSubject]:
+    counts = Counter(
+        _labelled_subject(connection)
+        for connection in spec.connections
+        if _connection_subject(connection) in parallel and connection.label
+    )
+    return {identity for identity, count in counts.items() if count == 1}
+
+
+def connection_review_scope(head: ArchSpec, base: ArchSpec | None = None) -> ConnectionReviewScope:
+    """Qualify parallel links using only labels that uniquely match across both revisions."""
+    parallel = _parallel_connection_subjects(head)
+    if base is None:
+        return ConnectionReviewScope(parallel)
+    parallel |= _parallel_connection_subjects(base)
+    if not parallel:
+        return ConnectionReviewScope(parallel)
+    stable = _unique_connection_labels(base, parallel) & _unique_connection_labels(head, parallel)
+    cleartext = {_labelled_subject(connection) for connection in _unencrypted_connections(head)}
+    # A cleartext link with a label that the base lacks has a new name. A secure link can then take its old label.
+    renamed = {item[0] for item in cleartext - {_labelled_subject(connection) for connection in base.connections}}
+    return ConnectionReviewScope(
+        parallel, frozenset(item for item in stable if item[0] not in renamed or item in cleartext)
+    )
+
+
+def _unencrypted_connections(spec: ArchSpec) -> list[Connection]:
+    """Identify each connection using a known cleartext protocol."""
     insecure = {"HTTP", "PLAIN", "FTP"}
-    for conn in spec.connections:
-        proto = (conn.protocol or "").upper()
-        if proto in insecure:
-            return False
-    return True
+    return [conn for conn in spec.connections if (conn.protocol or "").strip().upper() in insecure]
 
 
 def _count(value: object) -> int:
@@ -301,6 +389,7 @@ def _check_hipaa(spec: ArchSpec) -> ValidationResult:
             name="encryption_at_rest",
             category="data_protection",
             passed=len(unencrypted) == 0,
+            subjects=sorted(unencrypted),
             severity="critical",
             detail=(
                 "All data stores have encryption enabled"
@@ -312,16 +401,18 @@ def _check_hipaa(spec: ArchSpec) -> ValidationResult:
     )
 
     # encryption in transit
-    in_transit = _has_encryption_in_transit(spec)
+    unencrypted_edges = _unencrypted_connections(spec)
     checks.append(
         ValidationCheck(
             name="encryption_in_transit",
             category="data_protection",
-            passed=in_transit,
+            passed=not unencrypted_edges,
+            connection_subjects=[_connection_subject(edge) for edge in unencrypted_edges],
+            connection_qualifiers=[(edge.kind or "sync_request", edge.label) for edge in unencrypted_edges],
             severity="critical",
             detail=(
                 "All connections use encrypted protocols"
-                if in_transit
+                if not unencrypted_edges
                 else "One or more connections use unencrypted protocols"
             ),
             recommendation="Use HTTPS or TLS for all connections. Avoid plain HTTP or FTP.",
@@ -362,6 +453,7 @@ def _check_hipaa(spec: ArchSpec) -> ValidationResult:
             name="baa_eligible",
             category="compliance",
             passed=len(non_baa) == 0,
+            subjects=sorted(non_baa),
             severity="high",
             detail=(
                 "All services are BAA-eligible"
@@ -426,20 +518,23 @@ def _check_pci_dss(spec: ArchSpec) -> ValidationResult:
             name="encryption",
             category="data_protection",
             passed=len(unencrypted) == 0,
+            subjects=sorted(unencrypted),
             severity="critical",
             detail=("Data stores encrypted" if not unencrypted else f"Unencrypted stores: {', '.join(unencrypted)}"),
             recommendation="Enable encryption at rest on all storage and database components.",
         )
     )
 
-    in_transit = _has_encryption_in_transit(spec)
+    unencrypted_edges = _unencrypted_connections(spec)
     checks.append(
         ValidationCheck(
             name="encryption_in_transit",
             category="data_protection",
-            passed=in_transit,
+            passed=not unencrypted_edges,
+            connection_subjects=[_connection_subject(edge) for edge in unencrypted_edges],
+            connection_qualifiers=[(edge.kind or "sync_request", edge.label) for edge in unencrypted_edges],
             severity="critical",
-            detail=("Connections use TLS/HTTPS" if in_transit else "Unencrypted connections present"),
+            detail=("Connections use TLS/HTTPS" if not unencrypted_edges else "Unencrypted connections present"),
             recommendation="Enforce TLS 1.2+ on all service connections.",
         )
     )
@@ -503,6 +598,7 @@ def _check_soc2(spec: ArchSpec) -> ValidationResult:
             name="encryption_at_rest",
             category="data_protection",
             passed=len(unencrypted) == 0,
+            subjects=sorted(unencrypted),
             severity="high",
             detail=(
                 "All data stores have encryption enabled"
@@ -514,7 +610,7 @@ def _check_soc2(spec: ArchSpec) -> ValidationResult:
     )
 
     # Availability — multi-AZ or multi-region
-    multi_az = any(c.config.get("multi_az") or c.config.get("multi_region") for c in spec.components)
+    multi_az = any(has_standby(c.service, c.config) or c.config.get("multi_region") for c in spec.components)
     has_lb = bool(svcs & _LB_SERVICES)
     availability_ok = multi_az or has_lb
     checks.append(
@@ -528,7 +624,8 @@ def _check_soc2(spec: ArchSpec) -> ValidationResult:
                 if availability_ok
                 else "No multi-AZ or load balancer found — single point of failure risk"
             ),
-            recommendation="Enable multi_az on databases, use a load balancer, and configure auto-scaling.",
+            recommendation="Enable multi_az on databases (on Cloud SQL, availability_type: REGIONAL), use a load balancer, "
+            "and configure auto-scaling.",
         )
     )
 
@@ -559,7 +656,7 @@ def _check_well_architected(spec: ArchSpec) -> ValidationResult:
     checks = []
 
     # Multi-AZ
-    has_multi_az = any(c.config.get("multi_az") for c in spec.components)
+    has_multi_az = any(has_standby(c.service, c.config) for c in spec.components)
     checks.append(
         ValidationCheck(
             name="multi_az",
@@ -569,7 +666,8 @@ def _check_well_architected(spec: ArchSpec) -> ValidationResult:
             detail=(
                 "Multi-AZ enabled on one or more components" if has_multi_az else "No multi-AZ configuration found"
             ),
-            recommendation="Enable multi_az=true on RDS, caches, and other stateful components.",
+            recommendation="Enable multi_az=true on RDS, caches, and other stateful components. "
+            "On Cloud SQL, set availability_type: REGIONAL.",
         )
     )
 
@@ -617,7 +715,7 @@ def _check_well_architected(spec: ArchSpec) -> ValidationResult:
     # No single point of failure: LB in front of compute + replicated DB
     has_lb = bool(svcs & _LB_SERVICES)
     has_replicated_db = any(
-        c.config.get("multi_az") or _count(c.config.get("replicas")) > 1
+        has_standby(c.service, c.config) or _count(c.config.get("replicas")) > 1
         for c in spec.components
         if c.service in _DATA_STORE_SERVICES
     )
@@ -663,12 +761,36 @@ def _check_well_architected(spec: ArchSpec) -> ValidationResult:
     has_auth = bool(svcs & _AUTH_SERVICES)
     unencrypted = _stores_encrypted(spec)
     security_ok = has_waf and has_auth and len(unencrypted) == 0
+    # A paired review needs one finding for each control, so that a second missing control shows as new.
+    parts = [
+        ValidationCheck(
+            name=name,
+            category="security",
+            passed=passed,
+            severity="high",
+            subjects=subjects,
+            detail=detail,
+            recommendation=recommendation,
+        )
+        for name, passed, subjects, detail, recommendation in (
+            ("waf", has_waf, [], "No WAF service found", "Add a web application firewall."),
+            ("authentication", has_auth, [], "No authentication service found", "Add an authentication service."),
+            (
+                "encryption_at_rest",
+                not unencrypted,
+                sorted(unencrypted),
+                f"Missing encryption on: {', '.join(unencrypted)}",
+                "Enable encryption at rest on all data stores.",
+            ),
+        )
+    ]
     checks.append(
         ValidationCheck(
             name="security",
             category="security",
             passed=security_ok,
             severity="high",
+            parts=parts,
             detail=(
                 "WAF, auth, and encryption all present"
                 if security_ok
@@ -697,10 +819,88 @@ def _check_well_architected(spec: ArchSpec) -> ValidationResult:
     )
 
 
-def _get_regions(spec: ArchSpec) -> list[str]:
-    """Return the region of the design and each region that the user asked for."""
-    requested = spec.constraints.regions if spec.constraints else []
-    return list(dict.fromkeys([spec.region, *requested]))
+def _readable_region(value: str | None) -> str | None:
+    """``value``, or None if it does not have the form of a region. ``europe-unknown`` is an example.
+
+    A finding shows this value, and a model reads the finding. So another text from the design cannot go into it.
+    """
+    return value if value and (is_azure_region(value) or _REGION_OR_ZONE.fullmatch(value)) else None
+
+
+def _get_locations(spec: ArchSpec) -> set[tuple[str, str | None]]:
+    """Keep the cloud provider and any unresolved location in deployment evidence."""
+    from cloudwright.deployment_regions import deployment_locations
+
+    locations = {(provider.lower(), _readable_region(region)) for provider, region in deployment_locations(spec)}
+    actual_regions = {region for _, region in locations}
+    providers = sorted({provider for provider, _ in locations})
+    declared = spec.constraints.regions if spec.constraints else []
+    # A region listed only as a design constraint has no resource provider.
+    # Attribute it to a provider in scope that recognizes it, when one exists.
+    for region in declared:
+        if region not in actual_regions:
+            owner = next(
+                (provider for provider in providers if region in _FEDRAMP_REGIONS.get(provider, ())),
+                spec.provider.lower(),
+            )
+            locations.add((owner, _readable_region(region)))
+    return locations
+
+
+def provider_name(provider: str) -> str:
+    """The provider for a finding. A design can hold any text there, and a model reads the finding."""
+    return provider if provider.isalpha() and len(provider) < 20 else "an unknown provider"
+
+
+def _location_issues(unauthorized: set[str], unresolved: set[str], failure: str, success: str) -> str:
+    issues = []
+    if unauthorized:
+        issues.append(f"{failure}: {', '.join(sorted(unauthorized))}")
+    if unresolved:
+        issues.append(f"Deployment location is unknown for: {', '.join(sorted(map(provider_name, unresolved)))}")
+    return ". ".join(issues) or success
+
+
+def _location_parts(spec: ArchSpec, check: ValidationCheck) -> list[ValidationCheck]:
+    """One finding for each component with a bad location, so that a second one shows as new."""
+    from cloudwright.deployment_regions import deployment_locations, gcp_provider_region
+
+    unknown, parts, placed = [], [], set()
+    listed = {(provider, region) for provider, region in check.region_subjects}
+    # The design itself can be in the region or list it. That finding stays when the last component leaves.
+    declared = spec.constraints.regions if spec.constraints else []
+    for component in spec.components:
+        once = deployment_locations(spec.model_copy(update={"components": [component]}))
+        twice = deployment_locations(spec.model_copy(update={"components": [component, component]}))
+        # The second copy adds only the locations of the component itself.
+        own = {(provider.lower(), _readable_region(region)) for provider, region in twice[len(once) :]}
+        if bad := sorted((provider, region) for provider, region in own if (provider, region) in listed):
+            parts.append(check.model_copy(update={"region_subjects": bad, "region_component": component.id}))
+            placed.update(bad)
+        if any(region is None for _, region in own):
+            unknown.append(component.id)
+    # A provider keeps its own finding when the design names an unknown location outside its components.
+    outside = _get_locations(spec.model_copy(update={"components": []}))
+    providers = {provider for provider, region in outside if region is None}
+    if "gcp_region" in spec.metadata:
+        override = gcp_provider_region(spec)
+        if not isinstance(override, str) or _readable_region(override) is None:
+            providers.add("gcp")
+    regions = [
+        (provider, region)
+        for provider, region in check.region_subjects
+        if (
+            provider in providers
+            if region.endswith(" (location unknown)")
+            else region in declared or (provider, region) in outside or (provider, region) not in placed
+        )
+    ]
+    if unknown:
+        update = {"subjects": sorted(unknown), "subject_kind": "component", "region_subjects": []}
+        parts.append(check.model_copy(update=update))
+    if regions:
+        parts.append(check.model_copy(update={"region_subjects": regions}))
+    return parts
 
 
 def _check_fedramp(spec: ArchSpec) -> ValidationResult:
@@ -714,6 +914,7 @@ def _check_fedramp(spec: ArchSpec) -> ValidationResult:
             name="fips_encryption",
             category="data_protection",
             passed=len(unencrypted) == 0,
+            subjects=sorted(unencrypted),
             severity="critical",
             detail=(
                 "All data stores have FIPS-compliant encryption"
@@ -727,19 +928,26 @@ def _check_fedramp(spec: ArchSpec) -> ValidationResult:
     # Authorized regions — must be in the FedRAMP allowlist for this provider.
     # NOTE: a startswith("us-") heuristic is incorrect (e.g. us-iso-* and
     # us-west-1 are NOT FedRAMP-authorized). We use explicit allowlists.
-    regions = _get_regions(spec)
-    allowed = _FEDRAMP_REGIONS.get(spec.provider.lower(), set())
-    unauthorized = [r for r in regions if r not in allowed]
+    locations = _get_locations(spec)
+    unresolved = {provider for provider, region in locations if region is None}
+    unauthorized_locations = {
+        (provider, region)
+        for provider, region in locations
+        if region is not None and region not in _FEDRAMP_REGIONS.get(provider, set())
+    }
+    unauthorized = {region for _, region in unauthorized_locations}
+    unknown_locations = {(provider, f"{provider} (location unknown)") for provider in unresolved}
     checks.append(
         ValidationCheck(
             name="authorized_regions",
             category="compliance",
-            passed=len(unauthorized) == 0,
+            passed=not (unauthorized or unresolved),
+            subjects=sorted(unauthorized | {region for _, region in unknown_locations}),
+            subject_kind="region",
+            region_subjects=sorted(unauthorized_locations | unknown_locations),
             severity="critical",
-            detail=(
-                "All regions are FedRAMP-authorized for this provider"
-                if not unauthorized
-                else f"Unauthorized regions: {', '.join(unauthorized)}"
+            detail=_location_issues(
+                unauthorized, unresolved, "Unauthorized regions", "All regions are FedRAMP-authorized for this provider"
             ),
             recommendation=(
                 "Deploy only in FedRAMP-authorized regions for the chosen provider "
@@ -747,6 +955,8 @@ def _check_fedramp(spec: ArchSpec) -> ValidationResult:
             ),
         )
     )
+
+    checks[-1].parts = _location_parts(spec, checks[-1])
 
     # Multi-factor auth — auth service present
     has_auth = bool(svcs & _AUTH_SERVICES)
@@ -826,30 +1036,36 @@ def _check_gdpr(spec: ArchSpec) -> ValidationResult:
     checks = []
 
     # Data residency — regions must be EU (across all providers)
-    regions = _get_regions(spec)
-    _eu_prefixes = (
-        "eu-",
-        "europe-",
-        "northeurope",
-        "westeurope",
-        "germanywestcentral",
-        "swedencentral",
-        "francesouth",
-        "francecentral",
-        "switzerlandnorth",
-        "norwayeast",
-    )
-    non_eu = [r for r in regions if not any(r.startswith(p) for p in _eu_prefixes)]
+    locations = _get_locations(spec)
+    unresolved = {provider for provider, region in locations if region is None}
+    non_eu_locations = {
+        (provider, region)
+        for provider, region in locations
+        if region is not None and not (region.startswith(_EU_PREFIXES) or (provider == "gcp" and region == "EU"))
+    }
+    non_eu = {region for _, region in non_eu_locations}
+    unknown_locations = {(provider, f"{provider} (location unknown)") for provider in unresolved}
     checks.append(
         ValidationCheck(
             name="data_residency",
             category="data_protection",
-            passed=len(non_eu) == 0,
+            passed=not (non_eu or unresolved),
+            subjects=sorted(non_eu | {region for _, region in unknown_locations}),
+            subject_kind="region",
+            region_subjects=sorted(non_eu_locations | unknown_locations),
             severity="critical",
-            detail=("All regions are within the EU" if not non_eu else f"Non-EU regions detected: {', '.join(non_eu)}"),
+            detail=_location_issues(
+                non_eu,
+                unresolved,
+                "Regions outside Europe",
+                # The EU accepts transfers to the UK and Switzerland, so London and Zurich also pass.
+                "All regions are in the EU, Norway, the UK or Switzerland",
+            ),
             recommendation="Deploy all components in EU regions (eu-west-1, eu-central-1, etc.).",
         )
     )
+
+    checks[-1].parts = _location_parts(spec, checks[-1])
 
     # Encryption at rest
     unencrypted = _stores_encrypted(spec)
@@ -858,6 +1074,7 @@ def _check_gdpr(spec: ArchSpec) -> ValidationResult:
             name="encryption_at_rest",
             category="data_protection",
             passed=len(unencrypted) == 0,
+            subjects=sorted(unencrypted),
             severity="critical",
             detail=(
                 "All data stores encrypted at rest"
@@ -869,14 +1086,20 @@ def _check_gdpr(spec: ArchSpec) -> ValidationResult:
     )
 
     # Encryption in transit
-    in_transit = _has_encryption_in_transit(spec)
+    unencrypted_edges = _unencrypted_connections(spec)
     checks.append(
         ValidationCheck(
             name="encryption_in_transit",
             category="data_protection",
-            passed=in_transit,
+            passed=not unencrypted_edges,
+            connection_subjects=[_connection_subject(edge) for edge in unencrypted_edges],
+            connection_qualifiers=[(edge.kind or "sync_request", edge.label) for edge in unencrypted_edges],
             severity="critical",
-            detail=("All connections use encrypted protocols" if in_transit else "Unencrypted connections detected"),
+            detail=(
+                "All connections use encrypted protocols"
+                if not unencrypted_edges
+                else "Unencrypted connections detected"
+            ),
             recommendation="Use HTTPS or TLS for all connections. Remove any plain HTTP or FTP connections.",
         )
     )

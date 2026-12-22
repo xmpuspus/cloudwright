@@ -15,7 +15,7 @@ from cloudwright.prompts import COMPARISON_SYSTEM, EDIT_RULE, IMPORT_SYSTEM, MIG
 from cloudwright.spec import ArchSpec, Component, Connection, Constraints
 from cloudwright.validator import Validator
 
-FIXTURES = Path(__file__).parent / "fixtures/design"
+FIXTURES = Path(__file__).resolve().parents[3] / "examples/change-review"
 TEMPLATE_DESCRIPTION = "AWS three-tier 3-tier web app with RDS and ALB"
 GENERATED_DESCRIPTION = "Build the architecture described in the supplied model output."
 
@@ -1164,7 +1164,8 @@ def test_cloud_sql_availability_prefers_the_explicit_mode(availability_type, leg
         assert "single-zone" in result["reason"]
 
 
-def test_repair_can_add_an_encrypted_link_beside_one_that_already_fails(monkeypatch):
+@pytest.mark.parametrize(("protocol", "accepted"), [("HTTPS", True), ("HTTP", False)])
+def test_repair_checks_parallel_links_without_reclassifying_an_existing_blocker(monkeypatch, protocol, accepted):
     base = ArchSpec.from_file(FIXTURES / "with-controls.yaml")
     base.connections = [
         Connection(
@@ -1183,7 +1184,7 @@ def test_repair_can_add_an_encrypted_link_beside_one_that_already_fails(monkeypa
         Connection(
             source="web",
             target="db",
-            protocol="HTTPS",
+            protocol=protocol,
             port=8080,
             label="Events",
             kind="async_event",
@@ -1195,9 +1196,9 @@ def test_repair_can_add_an_encrypted_link_beside_one_that_already_fails(monkeypa
     result = Architect(llm=llm, two_stage=False, max_repair_iters=1).design(
         GENERATED_DESCRIPTION, Constraints(compliance=["hipaa"])
     )
-    assert result.name == repair.name
+    assert result.name == (repair.name if accepted else base.name)
     links = [(edge.label, edge.protocol) for edge in result.connections if (edge.source, edge.target) == ("web", "db")]
-    assert links == [("API", "HTTP"), ("Events", "HTTPS")]
+    assert links == ([("API", "HTTP"), ("Events", "HTTPS")] if accepted else [("API", "HTTP")])
     assert result.metadata["critique"]["repair_iterations"] == 1
 
 
@@ -1278,3 +1279,10 @@ def test_accepted_repair_cannot_replace_the_caller_workload_with_model_metadata(
     assert result.metadata["critique"]["repair_iterations"] == 1
     assert result.metadata["design_pricing"]["workload_profile"] == "large"
     assert next(component for component in result.components if component.id == "db").config["encryption"] is True
+
+
+def test_a_blank_framework_selects_no_policy():
+    design = _small_design().model_copy(update={"constraints": Constraints(compliance=[" "])})
+    spec = assess_design(design, DesignOptions())
+    policy = next(item for item in spec.metadata["requirements"] if item["name"] == "policy")
+    assert (policy["status"], policy["reason"]) == ("unknown", "No compliance framework was selected.")

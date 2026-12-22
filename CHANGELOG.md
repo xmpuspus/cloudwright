@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Compare a change with its baseline
+
+- **`cloudwright check base.yaml proposed.yaml` compares two designs** with the same prices and checks. It shows
+  what the change adds, removes and costs, and which findings are new, worse or resolved.
+  `--require no-introduced-blockers` and `--require preview` set a policy.
+- Exit code 0 means that the run completed or the policy is met. Exit code 1 means a violated policy or missing
+  evidence. Exit code 2 means bad input or a failed run. `check` does not run a preview, so `--require preview` never passes.
+- The web API has a new route, `POST /api/review/change`. The MCP server has a new tool, `review_change`, and
+  now has 25 tools in 10 groups.
+- `examples/change-review/` has five designs to try it on.
+- The FedRAMP and GDPR region checks now read where each part deploys, not only the regions that the design lists.
+  A part whose location is unknown fails the check.
+- Each check for a second zone now reads `availability_type` of a Cloud SQL database. Before, a regional database could
+  fail the check.
+- The GDPR region check now says that it also accepts Norway, the UK and Switzerland. Before, it said that London and
+  Zurich are in the EU. It also accepts more Azure regions, such as `uksouth`, `italynorth` and `polandcentral`.
+- **A budget policy does not pass when a component does not have a price.** `cloudwright policy` now calculates the
+  price again, because a saved price can hold a guess. It keeps the pricing tier and the workload profile of the file.
+  The cost score of such a design also changes, because the score does not guess the missing price. So its total
+  score can go down.
+- A report hides each text under a name such as `password`, `token` or `api_key`, and a password in a URL. It shows
+  only that the value changed.
+- An error about a YAML file gives the line number. Before, it also printed the line, which can hold a password.
+- Findings in JSON output now show the connection or the scorer rule. The transport check reports each plain
+  connection.
+
+### A compliance result says what it did not check
+
+- **A report says `PARTIAL` if some checks failed.** Before, it said `PASS` if only less severe checks failed. The
+  chat command `/validate` does the same.
+- **A framework without checks is no longer silent.** Cloudwright checks HIPAA, PCI-DSS, SOC2, FedRAMP and GDPR. For
+  another name, such as `iso27001`, `cloudwright validate` now exits 1 and shows the name. The MCP tool
+  `validate_compliance` refuses it. The web API lists it in `not_covered`. `cloudwright review`, `POST /api/review` and
+  the MCP tool `review_architecture` also show it.
+- `cloudwright validate --compliance ""` now exits 1, because it does not check anything.
+- Every command accepts the same spellings, such as `SOC-2`, `PCI` and `FedRAMP Moderate`.
+
 ### Upgrade warning for exports over existing resources
 
 Read the plan before you apply a new export over old resources.

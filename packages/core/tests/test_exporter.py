@@ -853,3 +853,12 @@ def test_the_report_table_reads_encryption_at_rest():
     assert "| db | rds | aws | 2 | Yes |" in report
     assert "- `db`: encrypts data" in report
     assert "needs encryption" not in report
+
+
+def test_compliance_export_keeps_the_order_of_the_design():
+    from cloudwright.exporter import export_spec
+
+    spec = _sample_spec()
+    spec.constraints = Constraints(compliance=["gdpr", "hipaa"])
+    report = export_spec(spec, "compliance")
+    assert re.findall(r"\*\*Framework:\*\* (.+)", report) == ["GDPR", "HIPAA"]

@@ -5,11 +5,13 @@ from typing import Annotated
 
 import typer
 from cloudwright import ArchSpec, Validator
+from cloudwright.exporter.text import quoted_names
+from cloudwright.validator import COVERED_FRAMEWORKS, uncovered_frameworks
 from rich.console import Console
 from rich.rule import Rule
 from rich.text import Text
 
-from cloudwright_cli.output import emit_stream, emit_success, err_console, is_json_mode, should_stream
+from cloudwright_cli.output import emit_stream, emit_success, err_console, is_json_mode, print_error, should_stream
 
 console = Console()
 
@@ -18,7 +20,7 @@ def validate(
     ctx: typer.Context,
     spec_file: Annotated[Path, typer.Argument(help="Path to spec YAML file", exists=True)],
     compliance: Annotated[
-        str | None, typer.Option(help="Comma-separated compliance frameworks (hipaa, pci-dss, soc2)")
+        str | None, typer.Option(help="Comma-separated compliance frameworks (hipaa, pci-dss, soc2, fedramp, gdpr)")
     ] = None,
     well_architected: Annotated[bool, typer.Option("--well-architected", help="Run well-architected review")] = False,
     report: Annotated[
@@ -27,30 +29,26 @@ def validate(
     pdf_report: Annotated[Path | None, typer.Option("--pdf", help="Write a PDF compliance report to this path")] = None,
 ) -> None:
     """Validate an architecture spec against compliance frameworks or well-architected principles."""
-    if not compliance and not well_architected:
+    frameworks = [name.strip() for name in (compliance or "").split(",") if name.strip()]
+    if well_architected:
+        frameworks.append("well-architected")
+    if not frameworks:
         err_console.print("[yellow]Specify --compliance and/or --well-architected.[/yellow]")
         raise typer.Exit(1)
 
     spec = ArchSpec.from_file(spec_file)
-    frameworks: list[str] = []
-
-    if compliance:
-        frameworks.extend(f.strip() for f in compliance.split(",") if f.strip())
-    if well_architected:
-        frameworks.append("well-architected")
 
     wa = "well-architected" in frameworks
     compliance_only = [f for f in frameworks if f != "well-architected"]
 
     with console.status("Running validation..."):
         results = Validator().validate(spec, compliance_only, well_architected=wa)
+    not_covered = uncovered_frameworks(compliance_only)
 
     if report and results:
-        from cloudwright.exporter.compliance_report import render as render_report
+        from cloudwright.exporter.compliance_report import render_all
 
-        # Generate one report per framework; if multiple, use the first or merge
-        report_text = "\n\n---\n\n".join(render_report(spec, r) for r in results)
-        report.write_text(report_text)
+        report.write_text(render_all(spec, results, not_covered))
         console.print(f"[green]Compliance report written to {report}[/green]")
 
     if pdf_report and results:
@@ -61,7 +59,7 @@ def validate(
                 out_path = pdf_report.parent / f"{pdf_report.stem}_{r.framework}{pdf_report.suffix}"
             else:
                 out_path = pdf_report
-            render_pdf(spec, r, str(out_path))
+            render_pdf(spec, r, str(out_path), not_covered)
             console.print(f"[green]PDF compliance report written to {out_path}[/green]")
 
     if is_json_mode(ctx):
@@ -77,8 +75,13 @@ def validate(
                             "recommendation": check.recommendation,
                         }
                     )
+            if not_covered:
+                emit_stream({"not_covered": not_covered})
         else:
-            emit_success(ctx, {"results": [r.model_dump(exclude_none=True) for r in results]})
+            data = {"results": [r.model_dump(exclude_none=True) for r in results], "not_covered": not_covered}
+            emit_success(ctx, data)
+        if not_covered:
+            raise typer.Exit(1)
         return
 
     any_failed = False
@@ -105,7 +108,11 @@ def validate(
         pct = int(result.score * 100) if result.score <= 1 else int(result.score)
         console.print(f"Score: {passed_count}/{total} ({pct}%)\n")
 
-    if any_failed:
+    if not_covered:
+        print_error(
+            f"Not checked: {quoted_names(not_covered)}. Cloudwright has checks for {', '.join(COVERED_FRAMEWORKS)}."
+        )
+    if any_failed or not_covered:
         raise typer.Exit(1)
 
 

@@ -28,7 +28,16 @@ from types import SimpleNamespace
 import pytest
 import yaml
 from cloudwright.differ import Differ
-from cloudwright.exporter import c4, compliance_report, d2, html_report, mermaid, presentation
+from cloudwright.exporter import (
+    c4,
+    cloudformation,
+    compliance_report,
+    d2,
+    export_spec,
+    html_report,
+    mermaid,
+    presentation,
+)
 from cloudwright.exporter.diff_diagram import render_diff_d2
 from cloudwright.exporter.pulumi import (
     aws_python,
@@ -49,6 +58,7 @@ from cloudwright.spec import (
     Component,
     ComponentCost,
     Connection,
+    Constraints,
     CostEstimate,
     ValidationCheck,
     ValidationResult,
@@ -702,6 +712,35 @@ def test_user_text_adds_no_markup_to_the_compliance_report(text):
         return report.count("\n"), re.findall(r"[<>`\[\]*]", report)
 
     assert shape(text) == shape("x")
+
+
+@pytest.mark.parametrize("frameworks", [[], ["hipaa", "pci-dss", "soc2", "fedramp", "gdpr"]])
+def test_user_text_adds_no_markup_to_the_compliance_export(frameworks):
+    def shape(value):
+        spec = _diagram_spec(lambda: value)
+        for component in spec.components:
+            component.config = {}
+        spec.constraints = Constraints(compliance=[*frameworks, value])
+        report = export_spec(spec, "compliance")
+        return report.count("\n"), re.findall(r"[<>`\[\]*]", report)
+
+    harmless = shape("x")
+    for text in (*HOSTILE_TEXT, *MARKDOWN_TEXT):
+        assert shape(text) == harmless, text
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_cloudformation_keeps_each_component(seed):
+    rng = random.Random(seed)
+    ids = ["orders_db", "orders-db", "Orders_DB", "ORDERS-db", "orders__db", "OrdersDb", "ordersdb", "orders_db2"]
+    rng.shuffle(ids)
+    types = cloudformation._CFN_TYPES
+    parts = [Component(id=i, service=rng.choice(sorted(types)), provider="aws", label=i) for i in ids]
+    spec = ArchSpec(name="x", provider="aws", region="us-east-1", components=parts)
+    resources = yaml.safe_load(cloudformation.render(spec))["Resources"]
+
+    assert [resource["Type"] for resource in resources.values()] == [types[part.service] for part in parts]
+    assert all(re.fullmatch(r"[A-Za-z0-9]+", key) for key in resources)
 
 
 def test_compliance_report_keeps_plain_names():

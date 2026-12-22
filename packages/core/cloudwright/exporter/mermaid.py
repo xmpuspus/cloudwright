@@ -39,6 +39,7 @@ _KEYWORDS = frozenset(
     """
     end subgraph graph flowchart class classdef click style linkstyle default interpolate direction href call
     _self _blank _parent _top
+    __proto__ constructor tostring valueof hasownproperty __definegetter__
     """.split()
 )
 

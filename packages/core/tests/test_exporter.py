@@ -4,7 +4,16 @@ import json
 import re
 
 import pytest
-from cloudwright.spec import ArchSpec, Boundary, Component, Connection, ValidationCheck, ValidationResult
+import yaml
+from cloudwright.spec import (
+    ArchSpec,
+    Boundary,
+    Component,
+    Connection,
+    Constraints,
+    ValidationCheck,
+    ValidationResult,
+)
 
 
 def _spec_with_boundaries() -> ArchSpec:
@@ -97,6 +106,40 @@ class TestTerraformExporter:
         assert "  project = " not in render(spec)
         spec.metadata["gcp_project"] = "web-1"
         assert '  project = "web-1"' in render(spec)
+
+    @pytest.mark.parametrize(
+        ("region", "metadata", "expected"),
+        [
+            ("us-east-1", {}, []),
+            ("us-east-1", {"gcp_region": "us-west1"}, ["us-west1"]),
+            ("europe-west4", {}, ["europe-west4"]),
+            ("us-east1", {}, ["us-east1"]),
+            ("northamerica-northeast1", {}, ["northamerica-northeast1"]),
+            ("eastus", {}, []),
+            ("westus2", {}, []),
+            ("us-central1-a", {}, []),
+        ],
+    )
+    def test_the_google_provider_gets_only_a_gcp_region(self, region, metadata, expected):
+        from cloudwright.exporter.terraform.common import provider_block
+
+        block = provider_block("gcp", ArchSpec(name="x", provider="aws", region=region, metadata=metadata))
+        assert re.findall(r'region  = "(.*)"', block) == expected
+
+    @pytest.mark.parametrize(
+        ("fmt", "line"),
+        [
+            ("terraform", 'identifier              = "orders-db"'),
+            ("pulumi-python", 'identifier="orders-db",'),
+            ("pulumi-ts", 'identifier: "orders-db",'),
+            ("cloudformation", "DBInstanceIdentifier: orders-db\n"),
+        ],
+    )
+    def test_an_aws_database_identifier_has_no_underscore(self, fmt, line):
+        from cloudwright.exporter import export_spec
+
+        db = Component(id="orders_db", service="rds", provider="aws", label="Orders")
+        assert line in export_spec(ArchSpec(name="x", provider="aws", region="us-east-1", components=[db]), fmt)
 
     def test_writes_to_dir(self, tmp_path):
         from cloudwright.exporter.terraform import render
@@ -228,7 +271,26 @@ class TestCloudFormationExporter:
         assert "AWSTemplateFormatVersion" in cfn
 
 
+def test_a_cloudformation_component_keeps_the_key_that_it_had():
+    from cloudwright.exporter.cloudformation import render
+
+    ids = ["orders_db", "orders-db", "orders_db2"]
+    parts = [Component(id=i, service="sqs", provider="aws", label=i) for i in ids]
+    resources = yaml.safe_load(render(ArchSpec(name="x", components=parts)))["Resources"]
+    named = {key: resource["Properties"]["Tags"][0]["Value"] for key, resource in resources.items()}
+    assert named == {"OrdersDb": "orders-db", "OrdersDb3": "orders_db", "OrdersDb2": "orders_db2"}
+
+
 class TestMermaidExporter:
+    @pytest.mark.parametrize(
+        "word", ["__proto__", "constructor", "toString", "valueOf", "hasOwnProperty", "__defineGetter__"]
+    )
+    def test_a_javascript_object_name_is_not_a_node_id(self, word):
+        from cloudwright.exporter.mermaid import render
+
+        part = Component(id=word, service="ec2", provider="aws", label="Part")
+        assert f"{word}_[" in render(ArchSpec(name="x", components=[part]))
+
     def test_renders_flowchart(self):
         from cloudwright.exporter.mermaid import render
 
@@ -473,6 +535,50 @@ class TestComplianceReportExporter:
         from cloudwright.exporter import FORMATS
 
         assert "compliance" in FORMATS
+
+
+def _databases(*ids):
+    parts = [Component(id=i, service="rds", provider="aws", label="DB") for i in ids]
+    return ArchSpec(name="x", provider="aws", region="us-east-1", components=parts)
+
+
+@pytest.mark.parametrize("fmt", ["terraform", "pulumi-python", "pulumi-ts"])
+@pytest.mark.parametrize(
+    ("ids", "names"),
+    [
+        (["orders_db", "orders-db"], ["orders-db-2", "orders-db"]),
+        (["a-b_c", "a_b-c"], ["a-b-c", "a-b-c-2"]),
+        (["Orders_DB", "orders-db"], ["orders-db-2", "orders-db"]),
+        (["_main__db_", "OrdersDB"], ["main-db", "ordersdb"]),
+        (["_1", "db"], ["db-1", "db"]),
+    ],
+)
+def test_two_databases_never_share_an_aws_identifier(fmt, ids, names):
+    from cloudwright.exporter import export_spec
+
+    source = export_spec(_databases(*ids), fmt)
+    assert re.findall(r'\bidentifier(?: *=|:) *"(.*)"', source) == names
+
+
+def test_cloudformation_keeps_the_capitals_of_a_database_identifier():
+    from cloudwright.exporter import export_spec
+
+    template = export_spec(_databases("Orders_DB", "OrdersDB2"), "cloudformation")
+    assert re.findall(r"DBInstanceIdentifier: (.+)", template) == ["Orders-DB", "OrdersDB2"]
+
+
+@pytest.mark.parametrize(
+    ("frameworks", "reported"),
+    [(["hipaa", "soc2"], ["HIPAA", "SOC 2"]), ([], ["Well-Architected"]), (["iso27001"], ["Well-Architected"])],
+)
+def test_compliance_export_reports_each_framework(tmp_path, frameworks, reported):
+    from cloudwright.exporter import export_spec
+
+    spec = _sample_spec()
+    spec.constraints = Constraints(compliance=frameworks)
+    report = export_spec(spec, "compliance", output=str(tmp_path / "report.md"))
+    assert re.findall(r"\*\*Framework:\*\* (.+)", report) == reported
+    assert (tmp_path / "report.md").read_text() == report
 
 
 class TestTerraformSecurity:

@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import json
 import re
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from cloudwright.spec import Component
 
 # Controls, line separators, lone surrogates, two code points that YAML refuses, and the marks that change
 # the order that an editor shows. Joiners stay, because emoji and some scripts need them.
@@ -57,6 +61,36 @@ def d2_id(value: str) -> str:
     # "link_" also gets one, so that it stays apart from "link".
     word = name.rstrip("_").lower()
     return f"{name}_" if word in _D2_KEYWORDS or not word else name
+
+
+def _db_name(value: str) -> str:
+    """``value`` changed to follow the AWS rules for a database identifier that an id can break."""
+    name = re.sub(r"[-_]+", "-", value).strip("-")
+    return name if name[:1].isalpha() else f"db-{name}".rstrip("-")
+
+
+def db_identifier(component: Component, components: list[Component], *, lower: bool) -> str:
+    """The AWS database identifier of ``component``. ``lower`` is for a tool that refuses capitals.
+
+    An id that is valid as written keeps it. Another id that would get the same name gets a number.
+    """
+    databases = [c for c in components if c.service == "rds" and c.provider.lower() == "aws"]
+
+    def wanted(identifier: str) -> str:
+        return _db_name(identifier.lower() if lower else identifier)
+
+    # AWS ignores the case of an identifier.
+    taken = {c.id.lower() for c in databases if wanted(c.id) == c.id}
+    for other in databases:
+        name = base = wanted(other.id)
+        if name != other.id:
+            number = 2
+            while name.lower() in taken:
+                name, number = f"{base}-{number}", number + 1
+            taken.add(name.lower())
+        if other is component:
+            return name
+    raise ValueError(f"{component.id!r} is not an AWS database of this design")
 
 
 def comment_text(value: str | None) -> str:

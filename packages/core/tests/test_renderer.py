@@ -168,12 +168,11 @@ def test_render_svg_tries_again_without_icons(monkeypatch, first):
     assert ["icon:" in source for source in stub.sources] == [True, False]
 
 
-@pytest.mark.parametrize(("second", "reason"), [("still broken", "still broken"), ("timeout", "timed out after 30")])
-def test_render_svg_reports_the_second_error(monkeypatch, second, reason):
-    stub = _stub_d2(monkeypatch, "icon site answered 403", second)
+def test_render_svg_reports_the_second_error(monkeypatch):
+    stub = _stub_d2(monkeypatch, "icon site answered 403", "still broken")
 
     comment, source = DiagramRenderer().render_svg(_sample_spec()).split("\n", 1)
-    assert comment.startswith("<!-- D2 render error: ") and reason in comment
+    assert comment.startswith("<!-- D2 render error: ") and "still broken" in comment
     assert "403" not in comment
     assert source == stub.sources[0]
 
@@ -198,3 +197,14 @@ def test_render_png_raises_a_d2_error(monkeypatch, outcome):
 
     with pytest.raises(D2Error, match="D2 render failed: "):
         DiagramRenderer().render_png(_sample_spec())
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("timeout", "timeout"), ("timeout", "still broken"), ("icon site answered 403", "timeout")],
+)
+def test_render_svg_raises_when_a_run_times_out(monkeypatch, first, second):
+    _stub_d2(monkeypatch, first, second)
+
+    with pytest.raises(D2Error, match="timed out after 30"):
+        DiagramRenderer().render_svg(_sample_spec())

@@ -129,6 +129,18 @@ class TestDiagramReportsAD2Failure:
         assert resp.headers.get("content-type") == "application/json"
         assert "d2 broke" in resp.json()["message"]
 
+    @pytest.mark.parametrize("route", ["/api/export", "/api/download"])
+    def test_failed_d2_export_is_a_502(self, client, route):
+        with patch("shutil.which", return_value="/fake/d2"), patch("subprocess.run", _fake_d2(1)):
+            resp = client.post(route, json={"spec": _spec(), "format": "svg"})
+        assert resp.status_code == 502
+        assert resp.json()["code"] == "render_failed"
+        assert "d2 broke" in resp.json()["message"]
+
+    def test_a_downloaded_compliance_report_is_a_markdown_file(self, client):
+        resp = client.post("/api/download", json={"spec": _spec(), "format": "compliance"})
+        assert resp.headers["content-disposition"].endswith(".md")
+
     def test_good_d2_returns_the_diagram(self, client):
         with patch("shutil.which", return_value="/fake/d2"), patch("subprocess.run", _fake_d2(0)):
             resp = self._post(client)

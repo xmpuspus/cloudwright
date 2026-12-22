@@ -36,6 +36,10 @@ class D2Error(RuntimeError):
         super().__init__(message)
         self.detail = detail
 
+    @property
+    def timed_out(self) -> bool:
+        return isinstance(self.__cause__, subprocess.TimeoutExpired)
+
 
 def _run_d2(source: str, kind: str, theme: str, layout: str, timeout: int) -> bytes:
     with tempfile.TemporaryDirectory() as tmp:
@@ -62,7 +66,11 @@ class DiagramRenderer:
         return shutil.which("d2") is not None
 
     def render_svg(self, spec: ArchSpec, *, theme: str = "dark", layout: str = "dagre", strict: bool = False) -> str:
-        """Render SVG. A D2 failure gives a comment and the D2 source, or raises ``D2Error`` if ``strict``."""
+        """Render SVG.
+
+        A missing D2 or a failed run gives a comment and the D2 source, or raises ``D2Error`` if ``strict``.
+        A timeout always raises ``D2Error``.
+        """
         from cloudwright.exporter.d2 import render as d2_render
 
         d2_source = d2_render(spec)
@@ -72,11 +80,15 @@ class DiagramRenderer:
                 raise D2Error(_D2_MISSING)
             try:
                 svg = _run_d2(d2_source, "svg", theme, layout, timeout=30)
-            except D2Error:
+            except D2Error as first:
                 # D2 fetches each icon from an outside site, which can refuse the request.
-                svg = _run_d2(d2_render(spec, show_icons=False), "svg", theme, layout, timeout=30)
+                try:
+                    svg = _run_d2(d2_render(spec, show_icons=False), "svg", theme, layout, timeout=30)
+                except D2Error as second:
+                    # A timeout fails the export, so keep the error that reports one.
+                    raise first if first.timed_out else second
         except D2Error as exc:
-            if strict:
+            if strict or exc.timed_out:
                 raise
             # Return D2 source with error info so callers can debug
             comment = _error_comment("D2", exc.detail) if exc.detail else f"<!-- {exc} -->"

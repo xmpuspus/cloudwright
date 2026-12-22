@@ -29,11 +29,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Pulumi preview uses its own temporary login and state.
 - Cloudwright does not pass on Terraform and Pulumi settings that can narrow a run.
   [Infrastructure preview](docs/infrastructure-preview.md) lists the settings that it passes.
-- **`POST /api/diagram` sends status 502 when D2 fails.** The same applies when D2 is missing. Before this change, SVG
-  got 200 and PNG got 500.
-- **A GCP Terraform export applies the region of the design, and its project if the design has one.** Before this
-  change, Terraform ignored both. To set the project, add `gcp_project` to the metadata of the design, or set
-  `GOOGLE_PROJECT`. If you already applied a GCP export, read the plan before you apply the new one.
+- **`POST /api/diagram`, `/api/export` and `/api/download` send status 502 when D2 fails.** The same applies when D2 is
+  missing. Before this change, a failed SVG run got 200 and a failed PNG run got 500.
+- **A GCP Terraform export applies the GCP region of the design, and its project if the design has one.** Before this
+  change, Terraform ignored both. The export uses `gcp_region` from the metadata of the design. Without it, the export
+  uses the region of the design if it has the form of a GCP region, such as `europe-west4`. With an AWS or Azure region,
+  `GOOGLE_REGION` applies. To set the project, add `gcp_project` to the metadata, or set `GOOGLE_PROJECT`. If you already
+  applied a GCP export, read the plan before you apply the new one.
 
 ### Fixed
 
@@ -44,6 +46,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Spec text stays text in Mermaid.** Each label has quotes and entity codes. An id such as `end` gets an underscore.
   Each node and boundary has its own id. A connection with a label and a port now renders.
 - **Spec text stays text in compliance reports.** Markdown and HTML in a name or finding show as written.
+- **The compliance report export works in the web app, the web API and the MCP server.** Earlier versions stopped with
+  an error. The report covers each framework in `constraints.compliance` that Cloudwright knows. Without one, it is a
+  Well-Architected review.
+- **An AWS database with `_` in its id gets a valid identifier.** The export writes `-` in its place. If two databases
+  would get the same identifier, one gets a number. An id that AWS accepts keeps its name.
+- **CloudFormation keeps each component.** Ids such as `orders_db` and `orders-db` shared one resource key, so the
+  template held only the last one. It keeps its key, and the others get a number.
 - **The help for the PDF report shows the right package, `cloudwright-ai[pdf]`.** `cloudwright` on PyPI is a different
   project.
 - D2 draws a design with an empty name.

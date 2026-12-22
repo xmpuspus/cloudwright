@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cloudwright.exporter.pulumi.common import _dns_name, _py_string, _var_name
+from cloudwright.exporter.text import db_identifier
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -80,7 +81,7 @@ def render_resource(c: "Component", spec: "ArchSpec") -> str:
         lines += [
             f"{var} = aws.rds.Instance(",
             f"    {_py_string(c.id)},",
-            f"    identifier={_py_string(c.id)},",
+            f"    identifier={_py_string(db_identifier(c, spec.components, lower=True))},",
             f"    engine={_py_string(engine)},",
             f"    instance_class={_py_string(instance_class)},",
             f"    allocated_storage={int(cfg.get('allocated_storage', 20))},",

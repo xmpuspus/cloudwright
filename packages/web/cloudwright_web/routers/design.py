@@ -37,6 +37,15 @@ class ModifyRequest(BaseModel):
     instruction: str = Field(..., min_length=3, max_length=2000)
 
 
+def _setup_error_event(error: Exception) -> str:
+    """The stream event for an Architect that did not start."""
+    if isinstance(error, RuntimeError) and "No LLM provider" in str(error):
+        return sse_event("error", message=str(error))
+    # Any other text can hold a secret, such as part of a proxy password.
+    log.error("Architect setup failed", exc_info=error)
+    return sse_event("error", message="Internal server error")
+
+
 @router.post("/design")
 async def design(req: DesignRequest, request: Request):
     check_api_key(request)
@@ -77,12 +86,17 @@ async def design_stream(req: DesignRequest, request: Request):
         return err
 
     async def event_generator():
-        architect = _singletons.get_architect()
         constraints = None
         if req.budget_monthly or req.compliance:
             constraints = Constraints(budget_monthly=req.budget_monthly, compliance=req.compliance)
 
         yield sse_event("generating", message="Generating architecture...")
+
+        try:
+            architect = _singletons.get_architect()
+        except Exception as e:
+            yield _setup_error_event(e)
+            return
 
         try:
             # ``asyncio.wait_for`` cancels the awaitable on timeout, which
@@ -175,9 +189,13 @@ async def modify_stream(req: ModifyRequest, request: Request):
         return err
 
     async def event_generator():
-        architect = _singletons.get_architect()
-
         yield sse_event("modifying", message="Applying modifications...")
+
+        try:
+            architect = _singletons.get_architect()
+        except Exception as e:
+            yield _setup_error_event(e)
+            return
 
         try:
             updated = await asyncio.wait_for(
@@ -197,6 +215,8 @@ async def modify_stream(req: ModifyRequest, request: Request):
             return
 
         usage = getattr(architect, "last_usage", None) or {}
+        # ``modify`` keeps the old estimate, which would pass for the price of the new design.
+        updated = updated.model_copy(update={"cost_estimate": None})
         yield sse_event("modified", spec=updated.model_dump(exclude_none=True), yaml=updated.to_yaml(), usage=usage)
 
         yield sse_event("costing", message="Estimating cost...")

@@ -4,10 +4,32 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 
 import structlog
 
 _configured = False
+_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CLOUDWRIGHT_API_KEY")
+_PROXIES = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY")
+# An error text can hold only the part of a secret up to one of these, and a log format can escape one of them.
+_BREAKS = re.compile(r"""[^!-~]|[#/?"'\\]""")
+
+
+def _secrets() -> list[str]:
+    values = [os.environ.get(name, "") for name in _KEYS]
+    for name in (*_PROXIES, *map(str.lower, _PROXIES)):
+        user_and_password = os.environ.get(name, "").rpartition("@")[0].partition("://")[2]
+        values.append(user_and_password.partition(":")[2])
+    parts = {part for value in values for part in (value, *_BREAKS.split(value)) if len(part) > 3}
+    return sorted(parts, key=len, reverse=True)
+
+
+class _Formatter(structlog.stdlib.ProcessorFormatter):
+    def format(self, record: logging.LogRecord) -> str:
+        text = super().format(record)
+        for secret in _secrets():
+            text = text.replace(secret, "[removed]")
+        return text
 
 
 def configure_logging() -> None:
@@ -19,9 +41,10 @@ def configure_logging() -> None:
     log_format = os.environ.get("CLOUDWRIGHT_LOG_FORMAT", "console")
 
     if log_format == "json":
-        renderer = structlog.processors.JSONRenderer()
+        renderers = [structlog.processors.format_exc_info, structlog.processors.JSONRenderer()]
     else:
-        renderer = structlog.dev.ConsoleRenderer()
+        # The default traceback also prints local variables, and one of them can hold a model key.
+        renderers = [structlog.dev.ConsoleRenderer(exception_formatter=structlog.dev.plain_traceback)]
 
     structlog.configure(
         processors=[
@@ -37,10 +60,10 @@ def configure_logging() -> None:
         cache_logger_on_first_use=True,
     )
 
-    formatter = structlog.stdlib.ProcessorFormatter(
+    formatter = _Formatter(
         processors=[
             structlog.stdlib.ProcessorFormatter.remove_processors_meta,
-            renderer,
+            *renderers,
         ],
     )
 

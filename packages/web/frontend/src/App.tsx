@@ -12,9 +12,11 @@ import SpecPanel from "./components/SpecPanel";
 import ConfirmDialog from "./components/ConfirmDialog";
 import EmptyState from "./components/EmptyState";
 import Icon, { type IconName } from "./components/Icon";
-import { parseApiError, formatApiError } from "./lib/apiError";
+import { parseApiError } from "./lib/apiError";
+import { fetchWithApiKey, savedApiKey, saveApiKey, UNSENDABLE_KEY_MESSAGE } from "./lib/sessionApiKey";
 import { useTheme } from "./lib/theme";
 import { useToast } from "./lib/toast";
+import { withoutLayout } from "./lib/withoutLayout";
 
 interface ArchSpec {
   name: string;
@@ -152,6 +154,26 @@ function renderMarkdown(text: string): React.ReactNode[] {
   });
 }
 
+function postArchitecture(path: string, payload: object, signal?: AbortSignal): Promise<Response> {
+  return fetchWithApiKey(`${API_BASE}/${path}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal,
+  });
+}
+
+/** What the user asked for. It holds no spec, so a retry cannot send an old canvas. */
+interface ArchitectureTurn {
+  instruction: string;
+  path: "design" | "modify";
+  streaming: boolean;
+}
+
+class ArchitectureKeyRequired extends Error {}
+
+async function checkArchitectureResponse(response: Response) {
+  if (response.status === 401) throw new ArchitectureKeyRequired();
+  if (!response.ok) throw new Error(await parseApiError(response));
+}
+
 async function enrichSpec(
   rawSpec: ArchSpec,
   setValidationSummary: (v: { passed: number; total: number } | null) => void,
@@ -159,18 +181,9 @@ async function enrichSpec(
 ): Promise<ArchSpec> {
   let spec = rawSpec;
   const [costResult, valResult] = await Promise.all([
-    fetch(`${API_BASE}/cost`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ spec }),
-      signal,
-    }).then(r => r.ok ? r.json() : null).catch(() => null),
-    fetch(`${API_BASE}/validate`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ spec, compliance: [], well_architected: true }),
-      signal,
-    }).then(r => r.ok ? r.json() : null).catch(() => null),
+    postArchitecture("cost", { spec }, signal).then(r => r.ok ? r.json() : null).catch(() => null),
+    postArchitecture("validate", { spec, compliance: [], well_architected: true }, signal)
+      .then(r => r.ok ? r.json() : null).catch(() => null),
   ]);
 
   if (costResult?.estimate) {
@@ -184,7 +197,13 @@ async function enrichSpec(
   return spec;
 }
 
+/** A node drag does not move the canvas revision, so a later result keeps the layout on screen. */
+function keepLayout(next: ArchSpec) {
+  return (shown: ArchSpec | null): ArchSpec => ({ ...next, metadata: shown?.metadata });
+}
+
 interface StreamCallbacks {
+  onStart: () => void;
   onStage: (stage: string, message?: string) => void;
   onSpec: (spec: ArchSpec, yaml: string) => void;
   onCost: (estimate: CostEstimate | null) => void;
@@ -193,32 +212,32 @@ interface StreamCallbacks {
   onUsage?: (usage: UsageInfo) => void;
 }
 
-/** Reads the SSE stream. Throws on a transport failure or a server `error` event,
- *  so the caller can decide whether a retry is safe. */
+/** Reads the SSE stream. The server runs the model once a stream starts, so `onStart` tells
+ *  the caller that a second request would pay for the model again. A dropped connection ends
+ *  the read like a short stream. A server `error` event throws its message. */
 async function streamDesignOrModify(
-  isModify: boolean,
+  path: ArchitectureTurn["path"],
   payload: object,
   callbacks: StreamCallbacks,
   signal?: AbortSignal,
 ) {
-  const endpoint = isModify ? `${API_BASE}/modify/stream` : `${API_BASE}/design/stream`;
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    signal,
-  });
-
-  if (!response.ok) throw new Error(await parseApiError(response));
+  const response = await postArchitecture(`${path}/stream`, payload, signal);
+  // A gateway can give up while the server still runs the model.
+  if (response.status === 502 || response.status === 504) callbacks.onStart();
+  await checkArchitectureResponse(response);
 
   const reader = response.body?.getReader();
   if (!reader) throw new Error("Streaming is not available in this browser.");
+  callbacks.onStart();
 
   const decoder = new TextDecoder();
   let buffer = "";
 
   while (true) {
-    const { done, value } = await reader.read();
+    const { done, value } = await reader.read().catch((err) => {
+      if (signal?.aborted) throw err;
+      return { done: true, value: undefined };
+    });
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
 
@@ -240,6 +259,7 @@ async function streamDesignOrModify(
           callbacks.onStage(event.stage as string, event.message as string | undefined);
           break;
         case "generated":
+        case "modified":
           callbacks.onSpec(event.spec as ArchSpec, event.yaml as string);
           if (event.usage && callbacks.onUsage) callbacks.onUsage(event.usage as UsageInfo);
           break;
@@ -269,15 +289,23 @@ function App() {
   const [visited, setVisited] = useState<Set<TabKey>>(() => new Set<TabKey>(["diagram"]));
   const [mobilePane, setMobilePane] = useState<"chat" | "workspace">("chat");
   const [confirmReset, setConfirmReset] = useState(false);
+  const [pendingTurn, setPendingTurn] = useState<ArchitectureTurn | null>(null);
+  const [keyDraft, setKeyDraft] = useState("");
+  const [keyError, setKeyError] = useState<string | null>(null);
 
   const [modifyInput, setModifyInput] = useState("");
   const [validationSummary, setValidationSummary] = useState<{ passed: number; total: number } | null>(null);
   const [lastUsage, setLastUsage] = useState<UsageInfo | null>(null);
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const keyInputRef = useRef<HTMLInputElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const abortRef = useRef<AbortController | null>(null);
+  // Moves on every canvas write that is not a cost refresh, so an older refresh can tell it is late.
+  const canvasRevision = useRef(0);
+  // True once the design of the running turn is on the canvas.
+  const newDesignShown = useRef(false);
 
   const { theme, toggleTheme } = useTheme();
   const { notify } = useToast();
@@ -287,6 +315,10 @@ function App() {
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages, loadingStage]);
+
+  useEffect(() => {
+    if (pendingTurn) keyInputRef.current?.focus();
+  }, [pendingTurn]);
 
   const selectTab = useCallback((key: TabKey) => {
     setActiveTab(key);
@@ -302,87 +334,124 @@ function App() {
     node.style.height = `${Math.min(node.scrollHeight, 168)}px`;
   }, [input]);
 
-  const runTurn = useCallback(
-    async (instruction: string, options: { echoUser: boolean }) => {
-      const isModify = currentSpec !== null;
+  // Releases the turn in flight. It may write nothing afterwards.
+  const dropTurn = useCallback(() => {
+    const dropped = abortRef.current;
+    abortRef.current = null;
+    dropped?.abort();
+    setLoadingStage("idle");
+    return dropped !== null;
+  }, []);
+
+  const runArchitecture = useCallback(
+    async (turn: ArchitectureTurn, spec: ArchSpec | null) => {
+      if (abortRef.current) return;
+      const isModify = turn.path === "modify";
+      const payload = isModify ? { spec, instruction: turn.instruction } : { description: turn.instruction };
       const controller = new AbortController();
       abortRef.current = controller;
+      const owns = () => abortRef.current === controller;
+      const sentKey = savedApiKey();
+      newDesignShown.current = false;
+      const showSpec = (next: React.SetStateAction<ArchSpec | null>) => {
+        canvasRevision.current += 1;
+        newDesignShown.current = true;
+        setCurrentSpec(next);
+      };
+      setPendingTurn(null);
       setLoadingStage(isModify ? "modifying" : "generating");
 
       let finalSpec: ArchSpec | null = null;
       let finalYaml = "";
-      let streamFailed = false;
-      let streamError: unknown = null;
-
-      if (options.echoUser) {
-        setMessages((prev) => [...prev, { role: "user", content: instruction }]);
-      }
+      let streaming = turn.streaming;
+      let started = false;
+      let checked = false;
+      // The server copies the old estimate onto a changed design.
+      const unpriced = (next: ArchSpec) => (isModify ? { ...next, cost_estimate: undefined } : next);
+      const showScore = (summary: { passed: number; total: number } | null) => {
+        if (owns()) setValidationSummary(summary);
+      };
 
       const callbacks: StreamCallbacks = {
+        onStart: () => {
+          started = true;
+        },
         onStage: (stage) => {
           if (stage === "generating") setLoadingStage(isModify ? "modifying" : "generating");
           else if (stage === "costing" || stage === "validating") setLoadingStage("costing");
         },
-        onSpec: (spec) => {
+        onSpec: (spec, yaml) => {
           // Early render, so the diagram appears before pricing finishes.
-          setCurrentSpec(spec);
-          finalSpec = spec;
+          finalSpec = unpriced(spec);
+          showSpec(finalSpec);
+          setValidationSummary(null);
+          finalYaml = yaml;
           setLoadingStage("costing");
         },
         onCost: (estimate) => {
           if (estimate && finalSpec) {
             finalSpec = { ...finalSpec, cost_estimate: estimate };
-            setCurrentSpec(finalSpec);
+            showSpec(keepLayout(finalSpec));
           }
         },
         onValidation: (passed, total) => {
-          if (passed !== null) setValidationSummary({ passed, total: total ?? 0 });
+          if (passed === null) return;
+          checked = true;
+          setValidationSummary({ passed, total: total ?? 0 });
         },
         onDone: (spec, yaml) => {
+          showSpec(finalSpec ? keepLayout(spec) : spec);
           finalSpec = spec;
           finalYaml = yaml;
-          setCurrentSpec(spec);
           setLoadingStage("done");
         },
         onUsage: (usage) => setLastUsage(usage),
       };
 
       try {
-        const payload = isModify ? { spec: currentSpec, instruction } : { description: instruction };
-
-        try {
-          await streamDesignOrModify(isModify, payload, callbacks, controller.signal);
-        } catch (err) {
-          if (controller.signal.aborted) throw err;
-          streamFailed = true;
-          streamError = err;
+        if (streaming) {
+          try {
+            await streamDesignOrModify(turn.path, payload, callbacks, controller.signal);
+          } catch (err) {
+            if (controller.signal.aborted || err instanceof ArchitectureKeyRequired || started) throw err;
+            streaming = false;
+          }
         }
 
-        // Retry without streaming only when the stream produced nothing. Retrying
-        // after a spec arrived would bill a second generation and overwrite the first.
-        if (streamFailed && finalSpec !== null) throw streamError;
-
-        if (streamFailed) {
+        if (!streaming) {
           setLoadingStage(isModify ? "modifying" : "generating");
-          const res = await fetch(`${API_BASE}/${isModify ? "modify" : "design"}`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-            signal: controller.signal,
-          });
+          const res = await postArchitecture(turn.path, payload, controller.signal);
+          await checkArchitectureResponse(res);
           const data = await res.json();
-          if (!res.ok) throw new Error(formatApiError(data));
           finalYaml = data.yaml;
           if (data.usage) setLastUsage(data.usage as UsageInfo);
 
           setLoadingStage("costing");
-          finalSpec = await enrichSpec(data.spec as ArchSpec, setValidationSummary, controller.signal);
-          setCurrentSpec(finalSpec);
+          setValidationSummary(null);
+          finalSpec = await enrichSpec(unpriced(data.spec as ArchSpec), showScore, controller.signal);
+          // enrichSpec swallows the abort, so a dropped turn gets this far.
+          if (!owns()) return;
+          showSpec(finalSpec);
           setLoadingStage("done");
         }
 
+        // A change stream sends no check result, and a stream can stop before the price.
+        const arrived = finalSpec as ArchSpec | null;
+        if (streaming && arrived && !(arrived.cost_estimate && checked)) {
+          setLoadingStage("costing");
+          const enriched = await enrichSpec(arrived, showScore, controller.signal);
+          if (!owns()) return;
+          controller.signal.throwIfAborted();
+          finalSpec = enriched;
+          showSpec(keepLayout(enriched));
+        }
+
         const spec = finalSpec as ArchSpec | null;
-        if (!spec) throw new Error("The server returned no architecture.");
+        if (!spec) {
+          throw new Error(streaming
+            ? "The connection closed before the design was ready. Send the request again if you still need it."
+            : "The server returned no architecture.");
+        }
 
         const verb = isModify ? "Modified" : "Designed";
         const cost = spec.cost_estimate
@@ -400,35 +469,67 @@ function App() {
         ]);
         selectTab("diagram");
       } catch (err) {
+        if (!owns()) return;
         if (controller.signal.aborted) {
-          setMessages((prev) => [...prev, { role: "assistant", content: "Stopped.", isError: true }]);
+          const content = finalSpec ? "Stopped. The new design is on the canvas." : "Stopped.";
+          setMessages((prev) => [...prev, { role: "assistant", content, isError: true }]);
+        } else if (err instanceof ArchitectureKeyRequired) {
+          setMobilePane("chat");
+          setKeyDraft("");
+          setKeyError(sentKey ? "The server rejected this key." : null);
+          setPendingTurn({ ...turn, streaming });
         } else {
           const text = err instanceof Error ? err.message : "Unknown error";
           setMessages((prev) => [...prev, { role: "assistant", content: `Error: ${text}`, isError: true }]);
           notify(text);
         }
       } finally {
-        abortRef.current = null;
-        setLoadingStage("idle");
-        inputRef.current?.focus();
+        if (owns()) {
+          abortRef.current = null;
+          setLoadingStage("idle");
+          inputRef.current?.focus();
+        }
       }
     },
-    [currentSpec, notify, selectTab],
+    [notify, selectTab],
   );
+
+  const runTurn = useCallback((instruction: string) => {
+    if (abortRef.current || pendingTurn) return;
+    const path = currentSpec ? "modify" : "design";
+    setMessages((prev) => [...prev, { role: "user", content: instruction }]);
+    void runArchitecture({ path, instruction, streaming: true }, currentSpec);
+  }, [currentSpec, pendingTurn, runArchitecture]);
+
+  function submitArchitectureKey(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const key = keyDraft.trim();
+    if (!key || !pendingTurn || abortRef.current) return;
+    if (!saveApiKey(key)) {
+      setKeyError(UNSENDABLE_KEY_MESSAGE);
+      return;
+    }
+    setKeyDraft("");
+    void runArchitecture(pendingTurn, currentSpec);
+  }
 
   const sendMessage = useCallback(() => {
     const text = input.trim();
-    if (!text || busy) return;
+    if (!text || busy || pendingTurn) return;
     setInput("");
-    void runTurn(text, { echoUser: true });
-  }, [busy, input, runTurn]);
+    runTurn(text);
+  }, [busy, input, pendingTurn, runTurn]);
 
   const stopGeneration = useCallback(() => {
     abortRef.current?.abort();
   }, []);
 
   const resetSession = useCallback(() => {
+    dropTurn();
+    canvasRevision.current += 1;
     setConfirmReset(false);
+    setPendingTurn(null);
+    setKeyDraft("");
     setCurrentSpec(null);
     setMessages([]);
     setValidationSummary(null);
@@ -436,17 +537,13 @@ function App() {
     setVisited(new Set<TabKey>(["diagram"]));
     setActiveTab("diagram");
     inputRef.current?.focus();
-  }, []);
+  }, [dropTurn]);
 
   const handleDownload = useCallback(
     async (format: string) => {
       if (!currentSpec) return;
       try {
-        const res = await fetch(`${API_BASE}/download`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ spec: currentSpec, format }),
-        });
+        const res = await postArchitecture("download", { spec: currentSpec, format });
         if (!res.ok) {
           notify(await parseApiError(res));
           return;
@@ -470,15 +567,31 @@ function App() {
 
   const handleSpecChange = useCallback(
     async (updatedSpec: ArchSpec) => {
+      if (abortRef.current && currentSpec && withoutLayout(currentSpec) === withoutLayout(updatedSpec)) {
+        // A dragged node keeps the turn. Its result brings its own layout.
+        setCurrentSpec(updatedSpec);
+        return;
+      }
+      if (dropTurn()) {
+        const content = newDesignShown.current
+          ? "The canvas changed, so this request stopped. The new design is already on the canvas."
+          : "The canvas changed, so this request stopped. Send it again if you still need it.";
+        setMessages((prev) => [...prev, { role: "assistant", content, isError: true }]);
+      }
+      const revision = ++canvasRevision.current;
+      const isCurrent = () => canvasRevision.current === revision;
       setCurrentSpec(updatedSpec);
       setValidationSummary(null);
       try {
-        setCurrentSpec(await enrichSpec(updatedSpec, setValidationSummary));
+        const enriched = await enrichSpec(updatedSpec, (summary) => {
+          if (isCurrent()) setValidationSummary(summary);
+        });
+        if (isCurrent()) setCurrentSpec(keepLayout(enriched));
       } catch {
         // Keep the deterministic canvas edit even if cost or validation refresh fails.
       }
     },
-    [],
+    [currentSpec, dropTurn],
   );
 
   // Arrow-key roving focus across the tab list, per the WAI-ARIA tabs pattern.
@@ -630,12 +743,45 @@ function App() {
         </div>
 
         <div className="composer">
+          {pendingTurn && (
+            <form className="composer__key" onSubmit={submitArchitectureKey}>
+              <p id="design-key-error" className="callout callout--danger" role="alert">
+                {keyError ?? "This server requires its API key."}
+              </p>
+              <label className="field-label" htmlFor="design-api-key">Server API key</label>
+              <input
+                ref={keyInputRef}
+                id="design-api-key"
+                className="field"
+                type="password"
+                autoComplete="off"
+                aria-describedby="design-key-error"
+                value={keyDraft}
+                onChange={(event) => setKeyDraft(event.target.value)}
+                required
+              />
+              <div className="composer__hint">
+                <button className="btn btn--primary btn--sm" type="submit" disabled={!keyDraft.trim()}>
+                  {pendingTurn.path === "design" ? "Retry design" : "Retry modification"}
+                </button>
+                <button className="btn btn--sm" type="button" onClick={() => {
+                  setInput(pendingTurn.instruction);
+                  setPendingTurn(null);
+                  setKeyDraft("");
+                  requestAnimationFrame(() => inputRef.current?.focus());
+                }}>
+                  Edit request
+                </button>
+              </div>
+            </form>
+          )}
           <div className="composer__box">
             <textarea
               ref={inputRef}
               className="composer__input"
               rows={1}
               value={input}
+              disabled={pendingTurn !== null}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
                 // isComposing guard: an input method confirming a candidate also fires Enter.
@@ -653,7 +799,7 @@ function App() {
                 Stop
               </button>
             ) : (
-              <button className="btn btn--primary btn--sm" onClick={sendMessage} disabled={!input.trim()}>
+              <button className="btn btn--primary btn--sm" onClick={sendMessage} disabled={!input.trim() || pendingTurn !== null}>
                 <Icon name="send" size={13} />
                 Send
               </button>
@@ -815,25 +961,25 @@ function App() {
                       className="field"
                       value={modifyInput}
                       aria-label="Modification instruction"
-                      disabled={busy}
+                      disabled={busy || pendingTurn !== null}
                       onChange={(e) => setModifyInput(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
                         const instruction = modifyInput.trim();
                         if (!instruction || busy) return;
                         setModifyInput("");
-                        void runTurn(instruction, { echoUser: true });
+                        runTurn(instruction);
                       }}
                       placeholder="e.g. Add a Redis cache between web and database"
                     />
                     <button
                       className="btn btn--primary"
-                      disabled={busy || !modifyInput.trim()}
+                      disabled={busy || pendingTurn !== null || !modifyInput.trim()}
                       onClick={() => {
                         const instruction = modifyInput.trim();
                         if (!instruction) return;
                         setModifyInput("");
-                        void runTurn(instruction, { echoUser: true });
+                        runTurn(instruction);
                       }}
                     >
                       Apply

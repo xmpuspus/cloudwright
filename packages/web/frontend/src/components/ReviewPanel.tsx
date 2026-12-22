@@ -1,5 +1,6 @@
 import React, { useState, useCallback } from "react";
 import { parseApiError } from "../lib/apiError";
+import { fetchWithApiKey } from "../lib/sessionApiKey";
 import EmptyState from "./EmptyState";
 import FindingCard from "./FindingCard";
 
@@ -35,7 +36,7 @@ export default function ReviewPanel({ spec, apiBase }: ReviewPanelProps) {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`${apiBase}/review`, {
+      const res = await fetchWithApiKey(`${apiBase}/review`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ spec, well_architected: wellArchitected }),

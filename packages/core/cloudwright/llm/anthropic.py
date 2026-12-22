@@ -56,7 +56,8 @@ class AnthropicLLM(BaseLLM):
     def __init__(self, api_key: str | None = None):
         # The SDK puts a key with a newline into its error text, which reaches the server log.
         resolved_key = (api_key or os.environ.get("ANTHROPIC_API_KEY", "")).strip() or None
-        self.client = anthropic.Anthropic(api_key=resolved_key, timeout=180.0)
+        self._auth_token = os.environ.get("ANTHROPIC_AUTH_TOKEN", "").strip() or None
+        self.client = anthropic.Anthropic(api_key=resolved_key, auth_token=self._auth_token, timeout=180.0)
         # Async client used by ``generate_stream_async`` — instantiated lazily
         # on first use so import-time failures (e.g. missing async deps in
         # constrained environments) don't break the sync code path.
@@ -66,7 +67,9 @@ class AnthropicLLM(BaseLLM):
     @property
     def async_client(self) -> anthropic.AsyncAnthropic:
         if self._async_client is None:
-            self._async_client = anthropic.AsyncAnthropic(api_key=self._api_key, timeout=180.0)
+            self._async_client = anthropic.AsyncAnthropic(
+                api_key=self._api_key, auth_token=self._auth_token, timeout=180.0
+            )
         return self._async_client
 
     @property

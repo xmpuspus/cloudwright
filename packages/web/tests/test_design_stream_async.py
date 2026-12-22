@@ -249,8 +249,15 @@ def test_stream_setup_error_does_not_show_its_text(client, caplog, path, body, e
     assert "Architect setup failed" in caplog.text
 
 
-def test_plain_design_without_provider_answers_503(client, no_provider):
-    resp = client.post("/api/design", json={"description": "simple lambda app"})
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/api/design", {"description": "simple lambda app"}),
+        ("/api/modify", {"spec": _sample_spec().model_dump(exclude_none=True), "instruction": "add a queue"}),
+    ],
+)
+def test_plain_route_without_provider_answers_503(client, no_provider, path, body):
+    resp = client.post(path, json=body)
 
     assert resp.status_code == 503
     assert resp.json()["code"] == "missing_api_key"

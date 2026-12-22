@@ -88,6 +88,13 @@ def test_the_client_gets_the_key_without_surrounding_whitespace(client_class, va
         assert llm.async_client.api_key == "made-up-key"
 
 
+def test_the_anthropic_client_gets_the_auth_token_without_surrounding_whitespace():
+    with _only_env(ANTHROPIC_AUTH_TOKEN=" made-up-token\n"):
+        llm = AnthropicLLM()
+        assert llm.client.auth_token == "made-up-token"
+        assert llm.async_client.auth_token == "made-up-token"
+
+
 class TestModelOverride:
     """Tests for CLOUDWRIGHT_MODEL env var override."""
 

@@ -72,6 +72,13 @@ def directory_bytes(directory: Path) -> dict[str, bytes]:
     }
 
 
+def check_server_name(metadata: Path) -> None:
+    """Refuse a release whose server.json names another server than the wheels and source archives do."""
+    name = json.loads(metadata.read_text(encoding="utf-8"))["name"]
+    if name != MCP_NAME:
+        raise ValueError(f"{metadata.name} names {name}, but the packages must name {MCP_NAME}")
+
+
 def inspect_archive(name: str, version: str, path: Path, frontend: dict[str, bytes]) -> None:
     with ZipFile(path) as wheel:
         entries = wheel.namelist()
@@ -318,6 +325,7 @@ def main() -> None:
         candidate.add_argument("candidate", type=Path)
         if command == "inspect":
             candidate.add_argument("--frontend", type=Path, required=True)
+            candidate.add_argument("--server", type=Path, required=True)
         if command != "pypi":
             candidate.add_argument("--require-sdists", action="store_true")
         if command == "pypi":
@@ -337,6 +345,7 @@ def main() -> None:
     if not re.fullmatch(r"[0-9a-f]{40}", arguments.revision):
         parser.error("revision must be a full Git commit SHA")
     if arguments.command == "inspect":
+        check_server_name(arguments.server)
         record_candidate(
             arguments.candidate,
             arguments.version,

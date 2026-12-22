@@ -175,6 +175,45 @@ class ReleaseWheelsTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "package ownership marker"):
                         release_wheels.inspect_sdist(name, VERSION, path, {})
 
+    def test_wheel_metadata_needs_the_exact_registry_owner_name(self) -> None:
+        name = "cloudwright-ai-mcp"
+        path = self.paths[name]
+        for description, valid in (
+            (f"mcp-name: {release_wheels.MCP_NAME}", True),
+            ("No owner name", False),
+            ("mcp-name: io.github.other/cloudwright", False),
+        ):
+            with ZipFile(path, "w") as archive:
+                for filename in release_wheels.PACKAGES[name]:
+                    archive.writestr(filename, b"contents")
+                metadata = f"Name: {name}\nVersion: {VERSION}\n\n{description}\n"
+                archive.writestr(f"cloudwright_ai_mcp-{VERSION}.dist-info/METADATA", metadata)
+            with self.subTest(description=description):
+                if valid:
+                    release_wheels.inspect_archive(name, VERSION, path, {})
+                    continue
+                with self.assertRaisesRegex(ValueError, "package ownership marker"):
+                    release_wheels.inspect_archive(name, VERSION, path, {})
+
+    def test_inspect_compares_the_owner_name_with_server_json(self) -> None:
+        server = self.candidate / "server.json"
+        arguments = ["release_wheels.py", "inspect", "--version", VERSION, "--revision", REVISION]
+        arguments += ["--frontend", str(self.candidate), "--server", str(server), str(self.candidate)]
+        for owner, valid in ((release_wheels.MCP_NAME, True), ("io.github.other/cloudwright", False)):
+            server.write_text(json.dumps({"name": owner}), encoding="utf-8")
+            with (
+                self.subTest(owner=owner),
+                patch.object(release_wheels.sys, "argv", arguments),
+                patch.object(release_wheels, "record_candidate") as record,
+            ):
+                if valid:
+                    release_wheels.main()
+                    record.assert_called_once()
+                    continue
+                with self.assertRaisesRegex(ValueError, "server.json names io.github.other/cloudwright"):
+                    release_wheels.main()
+                record.assert_not_called()
+
     def test_web_source_distribution_excludes_generated_frontend_files(self) -> None:
         name = "cloudwright-ai-web"
         for entry, is_link in (

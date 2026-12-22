@@ -392,6 +392,12 @@ def test_a_second_component_in_a_forbidden_region_is_a_new_blocker(framework, re
     rows = [row for row in review_change(base, swapped, options).findings if row.introduced_blocker]
     assert [row.after.component for row in rows] == ["moved"]
 
+    solved = base.model_copy(deep=True)
+    solved.components[0].config["region"] = good
+    for update in ({"constraints": Constraints(regions=[region])}, {"region": region}):
+        designs = [spec.model_copy(update=update) for spec in (base, solved)]
+        assert review_change(*designs, options).introduced_blockers == 0
+
 
 def test_a_relabelled_plain_link_is_not_a_new_blocker():
     base = ArchSpec.from_file(FIXTURE)

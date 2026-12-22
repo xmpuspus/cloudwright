@@ -19,9 +19,10 @@ err_console = Console(stderr=True)
 _BLOCKED_PREFIXES = ("/etc", "/usr", "/var", "/System", "/Library")
 
 
-def print_error(text: object) -> None:
+def print_error(error: object) -> None:
     """Print an error on stderr. Text in square brackets, such as "cloudwright-ai[web]", shows as written."""
-    err_console.print(f"[red]Error:[/red] {escape(str(text))}")
+    text = _friendly_message(error) if isinstance(error, Exception) else str(error)
+    err_console.print(f"[red]Error:[/red] {escape(text)}")
 
 
 def emit_success(ctx: typer.Context, data: Any) -> None:
@@ -152,6 +153,7 @@ def _friendly_message(e: Exception) -> str:
     Pydantic ValidationError (raised by ArchSpec.from_file on a malformed
     spec) dumps a multi-line repr with a docs URL — turn its first error
     into a one-line "Invalid spec file: field 'x' is required" instead.
+    A YAML error gives only its line and column.
     Anything else falls back to str(e).
     """
     if mark := getattr(e, "problem_mark", None):

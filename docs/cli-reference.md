@@ -286,7 +286,8 @@ A blocker is a finding of high or critical severity. An introduced blocker is on
 design, or that rose to that severity.
 
 A missing or partial price does not change the decision of `no-introduced-blockers`, because a price does not
-make a blocker. A price calculation that fails gives `missing-evidence`.
+make a blocker. A price calculation that fails gives `missing-evidence`, or `violated` if the change also adds a
+blocker.
 
 | Exit code | Meaning |
 |---|---|
@@ -301,8 +302,8 @@ make a blocker. A price calculation that fails gives `missing-evidence`.
 - `decision`: `advisory`, `satisfied`, `violated` or `missing-evidence`.
 - `fingerprint`: the same for the same designs, options, Git IDs, catalog and Cloudwright version.
 - `findings`: each with an `id` and a `disposition`. The `id` stays the same when you run the same comparison again.
-- `changes`: each added, removed or updated field. A value under a name such as `password` or `api_key` shows as
-  `[removed]`.
+- `changes`: each added, removed or updated field. A text under a name such as `password` or `api_key` shows as
+  `[removed]`. A number there still shows.
 - `cost`: both prices and `delta_monthly`. A total is `null` when a component or a transfer does not have a price.
   If both designs leave out the volume of the same transfers, the difference covers the priced parts and
   `delta_basis` is `priced-subtotal`. If the change adds, removes or alters a transfer without a volume, or if a part does

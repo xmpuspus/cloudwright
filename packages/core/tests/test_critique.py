@@ -282,3 +282,5 @@ def test_the_advice_for_a_second_zone_names_the_setting_of_that_service(service,
     findings = critique(ArchSpec(name="Shop", components=parts)).findings
     advice = [row.recommendation for row in findings if row.source == "linter" and row.component == "db"]
     assert any(key in text and "availability zone" in text for text in advice)
+    scan = SecurityScanner().scan(ArchSpec(name="Shop", components=parts)).findings
+    assert [key in finding.remediation for finding in scan if finding.rule == "no_multi_az"] == [True]

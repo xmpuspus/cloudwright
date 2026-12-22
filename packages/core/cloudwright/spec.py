@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from datetime import date
+from io import StringIO
 from pathlib import Path
 from typing import Any, Literal
 
@@ -260,7 +261,8 @@ class ArchSpec(BaseModel):
 
     @classmethod
     def from_yaml(cls, yaml_str: str) -> ArchSpec:
-        data = yaml.safe_load(yaml_str)
+        # The error for a string prints the line, which can hold a password. The error for a stream does not.
+        data = yaml.safe_load(StringIO(yaml_str))
         return cls.model_validate(data)
 
     @classmethod

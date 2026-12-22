@@ -34,7 +34,7 @@ _FRAMEWORKS = {"soc2": "SOC 2", "hipaa": "HIPAA", "pci-dss": "PCI-DSS", "fedramp
 _MISSING = object()
 # A report goes to a job log and a pull request, which more people can read than the design file.
 _SECRET_NAME = re.compile(
-    r"pass(?:word|wd|phrase)|pwd|secret|credential|authorization|token$|pass$|connection[_-]?string"
+    r"pass(?:word|wd|phrase)|pwd|secret|credential|authorization|(?<!http)(?<!http_)token|pass$|connection[_-]?string"
     r"|(?:private|api|access|auth|client|account)[_-]?key",
     re.IGNORECASE,
 )
@@ -315,7 +315,8 @@ def _shown(value: Any, secret: bool = False) -> Any:
 
 def _is_secret(key: str, *settings: dict) -> bool:
     # A list of environment variables has the form {"name": "DB_PASSWORD", "value": "..."}.
-    names = [key, *(str(item.get("name")) for item in settings if key == "value")]
+    pairs = settings if key.lower() == "value" else ()
+    names = [key, *(str(item.get(name)) for item in pairs for name in ("name", "Name", "key", "Key"))]
     return any(map(_SECRET_NAME.search, names))
 
 
@@ -533,7 +534,7 @@ def _price_details(spec: ArchSpec, estimate: CostEstimate, saved: bool) -> Revie
         monthly_total=None if partial else estimate.monthly_total,
         priced_subtotal=estimate.monthly_total,
         currency=estimate.currency,
-        breakdown=estimate.breakdown,
+        breakdown=[ComponentCost.model_validate(_shown(row.model_dump())) for row in estimate.breakdown],
         data_transfer_monthly=estimate.data_transfer_monthly,
         pricing_confidence=estimate.pricing_confidence,
         prices_as_of=estimate.prices_as_of,
@@ -729,6 +730,9 @@ def review_change(
         critique(_same_frameworks(spec, options.compliance), **critique_options) if spec else None
         for spec in (base_priced, head_priced)
     )
+    for finding in [*(base_critique.findings if base_critique else ()), *head_critique.findings]:
+        # A message can hold the label of a component, and a label can be a URL.
+        finding.message, finding.recommendation = _shown(finding.message), _shown(finding.recommendation)
     controls, missing_validators = _compliance_check(options, uncovered, base_critique, head_critique)
     costs = _paired_cost(base, head, base_cost, head_cost, saved=options.saved)
     findings = compare_findings(

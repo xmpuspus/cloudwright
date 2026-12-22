@@ -11,7 +11,15 @@ import pytest
 from cloudwright.change_review import ChangeReviewOptions, DesignTooLarge, review_change
 from cloudwright.cost import CostEngine
 from cloudwright.critique import CritiqueFinding
-from cloudwright.spec import ArchSpec, Boundary, Component, Connection, Constraints, CostEstimate
+from cloudwright.spec import (
+    ArchSpec,
+    Boundary,
+    Component,
+    ComponentCost,
+    Connection,
+    Constraints,
+    CostEstimate,
+)
 
 FIXTURES = Path(__file__).parents[3] / "examples" / "change-review"
 
@@ -776,6 +784,8 @@ def test_the_report_hides_a_secret_but_shows_that_it_changed():
         config = {
             "db_password": value,
             "credentials": value,
+            "api_tokens": [value],
+            "tags": [{"Key": "TOKEN_PROD", "Value": value}],
             "connection_string": value,
             "auth": {"token": value, "port": 1},
             "secrets": {value: "worker"},
@@ -795,13 +805,15 @@ def test_the_report_hides_a_secret_but_shows_that_it_changed():
     assert "old-value" not in report.model_dump_json() and "new-value" not in report.model_dump_json()
     hidden = {".".join(change.path[2:]): (change.before, change.after) for change in report.changes}
     assert hidden.pop("url") == ("postgres://shop:[removed]@db/orders",) * 2
-    names = ("X-API-Key", "auth.token", "connection_string", "credentials", "db_password", "env.0.value", "secrets")
-    assert hidden == dict.fromkeys(names, ("[removed]", "[removed]"))
+    names = "X-API-Key api_tokens auth.token connection_string credentials db_password env.0.value secrets tags.0.Value"
+    assert hidden == dict.fromkeys(names.split(), ("[removed]", "[removed]"))
     empty = design("old-value").model_copy(update={"components": []})
     [added] = review_change(empty, design("new-value")).changes
     assert added.after["config"] == {
         "db_password": "[removed]",
         "credentials": "[removed]",
+        "api_tokens": "[removed]",
+        "tags": [{"Key": "TOKEN_PROD", "Value": "[removed]"}],
         "connection_string": "[removed]",
         "auth": {"token": "[removed]", "port": 1},
         "secrets": "[removed]",
@@ -853,3 +865,14 @@ def test_a_new_budget_and_a_new_network_show_as_changes():
     assert changes["constraints.budget_monthly"] == ("updated", 900)
     assert changes["constraints.regions.0"] == ("updated", "us-east-1")
     assert changes["network"][0] == "added"
+
+
+def test_the_password_of_a_url_does_not_show_in_a_finding_or_a_price():
+    url = "postgres://shop:fake-value@db/orders"
+    parts = [Component(id="orders", service="rds", provider="aws", label=url), *spec("base").components]
+    head = ArchSpec(name="Orders", components=parts)
+    quote = ComponentCost(component_id="orders", service="rds", monthly=5, notes=f"From {url}")
+    head.cost_estimate = CostEstimate(monthly_total=5, breakdown=[quote])
+    report = review_change(spec("base"), head, ChangeReviewOptions(saved=True)).model_dump_json()
+    assert "fake-value" not in report
+    assert report.count("shop:[removed]@db") >= 3

@@ -81,7 +81,7 @@ def test_policy_checks_the_other_rules_without_a_price_catalog(tmp_path, monkeyp
         rules.write_text("rules:\n" + text)
         result = CliRunner().invoke(app, ["policy", str(design), "--rules", str(rules)], env={"COLUMNS": "200"})
         assert result.exit_code == code, result.output
-        assert "encrypted" in result.output and "database file" not in result.output
+        assert "encrypted" in result.output and "the price catalog is not available" in result.output
 
 
 def test_a_budget_rule_keeps_the_rate_of_the_saved_price(tmp_path):
@@ -90,6 +90,7 @@ def test_a_budget_rule_keeps_the_rate_of_the_saved_price(tmp_path):
     limit = (normal.cost_estimate.monthly_total + reserved.cost_estimate.monthly_total) / 2
     design, rules = tmp_path / "design.yaml", tmp_path / "rules.yaml"
     rules.write_text(f"rules:\n  - {{name: budget, check: budget_monthly, value: {limit}, severity: deny}}\n")
+    reserved.metadata["design_pricing"] = {"pricing_tier": "on_demand"}
     for priced, code in ((normal, 1), (reserved, 0)):
         design.write_text(priced.to_yaml())
         result = CliRunner().invoke(app, ["policy", str(design), "--rules", str(rules)], env={"COLUMNS": "200"})

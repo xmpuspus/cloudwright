@@ -624,7 +624,8 @@ def _check_soc2(spec: ArchSpec) -> ValidationResult:
                 if availability_ok
                 else "No multi-AZ or load balancer found — single point of failure risk"
             ),
-            recommendation="Enable multi_az on databases, use a load balancer, and configure auto-scaling.",
+            recommendation="Enable multi_az on databases (on Cloud SQL, availability_type: REGIONAL), use a load balancer, "
+            "and configure auto-scaling.",
         )
     )
 
@@ -665,7 +666,8 @@ def _check_well_architected(spec: ArchSpec) -> ValidationResult:
             detail=(
                 "Multi-AZ enabled on one or more components" if has_multi_az else "No multi-AZ configuration found"
             ),
-            recommendation="Enable multi_az=true on RDS, caches, and other stateful components.",
+            recommendation="Enable multi_az=true on RDS, caches, and other stateful components. "
+            "On Cloud SQL, set availability_type: REGIONAL.",
         )
     )
 
@@ -865,6 +867,8 @@ def _location_parts(spec: ArchSpec, check: ValidationCheck) -> list[ValidationCh
 
     unknown, parts, placed = [], [], set()
     listed = {(provider, region) for provider, region in check.region_subjects}
+    # The design itself can be in the region or list it. That finding stays when the last component leaves.
+    declared = spec.constraints.regions if spec.constraints else []
     for component in spec.components:
         once = deployment_locations(spec.model_copy(update={"components": [component]}))
         twice = deployment_locations(spec.model_copy(update={"components": [component, component]}))
@@ -885,7 +889,11 @@ def _location_parts(spec: ArchSpec, check: ValidationCheck) -> list[ValidationCh
     regions = [
         (provider, region)
         for provider, region in check.region_subjects
-        if (provider in providers if region.endswith(" (location unknown)") else (provider, region) not in placed)
+        if (
+            provider in providers
+            if region.endswith(" (location unknown)")
+            else region in declared or (provider, region) in outside or (provider, region) not in placed
+        )
     ]
     if unknown:
         update = {"subjects": sorted(unknown), "subject_kind": "component", "region_subjects": []}

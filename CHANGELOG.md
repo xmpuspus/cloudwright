@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Each check for a second zone now reads `availability_type` of a Cloud SQL database. Before, a regional database could
   fail the check.
 - The GDPR region check now says that it also accepts Norway, the UK and Switzerland. Before, it said that London and
-  Zurich are in the EU.
+  Zurich are in the EU. It also accepts more Azure regions, such as `uksouth`, `italynorth` and `polandcentral`.
 - **A budget policy does not pass when a component does not have a price.** `cloudwright policy` now calculates the
   price again, because a saved price can hold a guess. It keeps the pricing tier and the workload profile of the file.
   The cost score of such a design also changes, because the score does not guess the missing price. So its total

@@ -37,7 +37,8 @@ def policy(
                 require_known=True,
             )
         except (OSError, sqlite3.Error):
-            cost_estimate = None  # Only a budget rule needs a price, and it fails without one.
+            err_console.print("[yellow]Warning:[/yellow] the price catalog is not available, so a budget rule fails.")
+            cost_estimate = None
 
         result = engine.evaluate_from_file(spec, rules, cost_estimate=cost_estimate)
 

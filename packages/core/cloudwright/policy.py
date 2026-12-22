@@ -108,8 +108,8 @@ class PolicyEngine:
     @staticmethod
     def load_rules(path: str | Path) -> list[PolicyRule]:
         """Load policy rules from a YAML file."""
-        text = Path(path).read_text()
-        data = yaml.safe_load(text)
+        with Path(path).open() as file:  # For a string, a YAML error prints the line.
+            data = yaml.safe_load(file)
         return [PolicyRule.model_validate(r) for r in data.get("rules", [])]
 
     # --- Built-in check functions ---

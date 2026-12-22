@@ -122,7 +122,8 @@ class SecurityScanner:
                     rule="no_multi_az",
                     component_id=c.id,
                     message=f"{c.id}: Database not configured for multi-AZ",
-                    remediation="Set multi_az=true for production database resilience",
+                    remediation=f"Set {'availability_type=REGIONAL' if c.service == 'cloud_sql' else 'multi_az=true'} "
+                    "for production database resilience",
                 )
             ]
         return []

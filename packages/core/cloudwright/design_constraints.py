@@ -81,11 +81,13 @@ def design_options(
 
 
 def saved_design_options(spec: ArchSpec) -> DesignOptions:
-    """Read the provider, the rate and the workload that the last assessment used. An older design has only its quote."""
+    """Read the provider, the rate and the workload of the last price. An older quote does not have its rate."""
     saved = spec.metadata.get("design_pricing")
     quote = spec.cost_estimate
     if not isinstance(saved, dict):
-        saved = {"pricing_tier": quote.pricing_tier, "workload_profile": quote.workload_profile} if quote else {}
+        saved = {}
+    if quote and quote.pricing_tier:  # A later price of the same design does not change the metadata.
+        saved = {**saved, "pricing_tier": quote.pricing_tier, "workload_profile": quote.workload_profile}
     provider, tier, profile = saved.get("provider"), saved.get("pricing_tier"), saved.get("workload_profile")
     return design_options(
         spec,

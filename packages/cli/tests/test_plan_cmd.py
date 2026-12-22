@@ -76,7 +76,9 @@ def test_plan_reports_requested_outcome_and_exit_code(tmp_path, validate_only, j
     else:
         assert "Initialization passed" in completed.stdout
         assert "Validation passed" in completed.stdout
-        assert ("Preview skipped" if validate_only else "Preview blocked") in completed.stdout
+        assert (
+            "Preview skipped (validate_only):" if validate_only else "Preview blocked (missing_variables):"
+        ) in completed.stdout
         assert "DEPLOYABLE" not in completed.stdout
         if not validate_only:
             assert "No value for required variable [bold]details[/bold]" in completed.stdout

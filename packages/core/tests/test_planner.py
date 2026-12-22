@@ -241,6 +241,17 @@ def test_letter_case_and_look_alike_letters_do_not_hide_text_from_the_spec():
         ),
         ("pulumi preview", "error: No valid credentials were found.\n", ("blocked", "credentials")),
         (
+            "pulumi preview",
+            "\nDiagnostics:\n  aws:s3:Bucket (store):\n    warning: shared credentials\n      were loaded\n"
+            "    error: the name must be lowercase\n    warning: the credentials are old\n",
+            ("failed", "tool_failure"),
+        ),
+        (
+            "pulumi preview",
+            "\nDiagnostics:\n  aws:s3:Bucket (a):\n    warning: old setting\n\n  aws:s3:Bucket (b):\n    error: dial tcp\n",
+            ("unavailable", "network"),
+        ),
+        (
             "terraform validate",
             "Error: Reference to undeclared resource\n\nA managed resource is not declared.\n",
             ("failed", "invalid_configuration"),

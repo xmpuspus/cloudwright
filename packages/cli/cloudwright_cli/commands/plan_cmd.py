@@ -51,7 +51,8 @@ def plan(
             ("Preview", result.preview),
         ):
             if step is not None:
-                console.print(f"  {label} {step.status}: {step.message}", markup=False, highlight=False)
+                status = f"{step.status} ({step.reason})" if step.reason else step.status
+                console.print(f"  {label} {status}: {step.message}", markup=False, highlight=False)
         if result.summary is not None:
             s = result.summary
             console.print(

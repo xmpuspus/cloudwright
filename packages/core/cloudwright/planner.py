@@ -41,7 +41,9 @@ _PROVIDER_SCHEMA_TITLES = (
 )
 _TERRAFORM_DIAGNOSTIC_RE = re.compile(r"^(?:│ )?(Error|Warning): (.+)$", re.MULTILINE)
 # A line break in a value, or the word wrap of the tool, can put such a word at the left edge.
-_HEADER_IN_VALUE_RE = re.compile(r"(?:Error|Warning|Diagnostics):")
+_HEADER_IN_VALUE_RE = re.compile(r"(?:error|warning|diagnostics):", re.IGNORECASE)
+# A warning ends at the next message or at the next resource, which has two spaces before it.
+_PULUMI_WARNING_RE = re.compile(r"^ *warning: .*?(?=^ *(?:error|warning): |^ {0,2}\S|\Z)", re.MULTILINE | re.DOTALL)
 # A reason pattern matches ASCII text only, because _letters keeps only ASCII letters and digits.
 _TOOL_TEXT = re.ASCII | re.IGNORECASE
 _INVALID_CONFIG_RE = re.compile(
@@ -308,7 +310,7 @@ def _diagnostic(
     if name.startswith("terraform "):
         output, titles = _terraform_errors(output)
     elif name == "pulumi preview":
-        output = output.rpartition("\nDiagnostics:\n")[2]
+        output = _PULUMI_WARNING_RE.sub("", output.rpartition("\nDiagnostics:\n")[2])
 
     def found(pattern: re.Pattern[str]) -> list[str]:
         return [match[match.lastindex or 0] for match in pattern.finditer(output)]

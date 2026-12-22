@@ -10,7 +10,7 @@ from cloudwright.policy import PolicyEngine
 from rich.console import Console
 from rich.table import Table
 
-from cloudwright_cli.output import emit_success, err_console, is_json_mode
+from cloudwright_cli.output import emit_success, err_console, is_json_mode, print_error
 
 console = Console()
 
@@ -78,11 +78,11 @@ def policy(
     except typer.Exit:
         raise
     except FileNotFoundError as e:
-        err_console.print(f"[red]Error:[/red] File not found: {e}")
+        print_error(f"File not found: {e}")
         raise typer.Exit(1)
     except Exception as e:
         verbose = ctx.obj.get("verbose", False) if ctx.obj else False
-        err_console.print(f"[red]Error:[/red] {e}")
+        print_error(e)
         if verbose:
             err_console.print_exception()
         raise typer.Exit(1)

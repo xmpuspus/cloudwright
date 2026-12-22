@@ -57,9 +57,10 @@ A replaced database or bucket can lose its data.
 
 ### Security
 
-- **The server log replaces a model key, the server key and a proxy password with `[removed]`.** Earlier versions could
-  write them to the log when a model request failed. Two examples are a key with a newline at its end, and a proxy
-  password with an unescaped `#`. If you share or store server logs, look for these values and replace each one there.
+- **The log replaces a model key, the server key and a proxy password with `[removed]`.** Earlier versions could write
+  a model key or a proxy password to the log when a model request failed. Two examples are a key with a newline at its
+  end, and a proxy password with an unescaped `#`. If you share or store server logs, look for these values. Change
+  each key and password that you find there.
 
 ### Counts, regions and prices
 
@@ -182,6 +183,9 @@ A replaced database or bucket can lose its data.
   template held only the last one. It keeps its key, and the others get a number.
 - **The help for the PDF report shows the right package, `cloudwright-ai[pdf]`.** `cloudwright` on PyPI is a different
   project.
+- **An error in the terminal keeps text in square brackets.** An install command such as
+  `pip install 'cloudwright-ai[web]'` lost the part in brackets.
+- `cloudwright databricks-validate` without the Databricks package shows the install command. It stopped with a traceback.
 - D2 draws a design with an empty name.
 - A D2 label drops invisible text direction marks. In 1.10.1, each mark became a space.
 - The `cloudwright-ai-mcp` package has a start command of the same name, so `uvx cloudwright-ai-mcp` and the MCP

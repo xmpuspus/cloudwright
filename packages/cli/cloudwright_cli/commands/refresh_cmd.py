@@ -6,6 +6,7 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from cloudwright_cli.output import emit_success, is_json_mode
@@ -94,7 +95,7 @@ def refresh(
             )
             for r in summary.results:
                 for err in r.errors:
-                    console.print(f"  [red]{r.provider}:[/red] {err}")
+                    console.print(f"  [red]{r.provider}:[/red] {escape(err)}")
 
     except typer.Exit:
         raise

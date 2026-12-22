@@ -12,7 +12,7 @@ from rich.rule import Rule
 from rich.syntax import Syntax
 from rich.table import Table
 
-from cloudwright_cli.output import emit_dry_run, emit_success, err_console, is_json_mode, validate_output_path
+from cloudwright_cli.output import emit_dry_run, emit_success, is_json_mode, print_error, validate_output_path
 from cloudwright_cli.utils import handle_error
 
 console = Console()
@@ -33,7 +33,7 @@ def modify(
 
         spec_path = Path(spec_file)
         if not spec_path.exists():
-            err_console.print(f"[red]Error:[/red] Spec file not found: {spec_file}")
+            print_error(f"Spec file not found: {spec_file}")
             raise typer.Exit(1)
 
         original = ArchSpec.from_file(spec_path)
@@ -43,7 +43,7 @@ def modify(
         try:
             architect = Architect()
         except RuntimeError as e:
-            err_console.print(f"[red]Error:[/red] {e}")
+            print_error(e)
             raise typer.Exit(1) from None
 
         if ctx.obj and ctx.obj.get("dry_run"):

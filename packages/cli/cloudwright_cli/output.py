@@ -9,12 +9,18 @@ from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 # stdout for data, stderr for diagnostics/errors
 out_console = Console()
 err_console = Console(stderr=True)
 
 _BLOCKED_PREFIXES = ("/etc", "/usr", "/var", "/System", "/Library")
+
+
+def print_error(text: object) -> None:
+    """Print an error on stderr. Text in square brackets, such as "cloudwright-ai[web]", shows as written."""
+    err_console.print(f"[red]Error:[/red] {escape(str(text))}")
 
 
 def emit_success(ctx: typer.Context, data: Any) -> None:
@@ -52,7 +58,7 @@ def emit_error(
             envelope["error"]["action"] = action
         print(json.dumps(envelope, indent=2, default=str))
     else:
-        err_console.print(f"[red]Error:[/red] {msg}")
+        print_error(msg)
         if action:
             err_console.print(f"[dim]Fix: {action}[/dim]")
 

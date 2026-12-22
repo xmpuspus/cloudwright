@@ -18,6 +18,7 @@ from rich.prompt import Prompt
 from rich.rule import Rule
 from rich.syntax import Syntax
 
+from ..output import print_error
 from .chat_session import default_session_id, maybe_save_on_quit
 from .chat_streaming import format_error, is_rate_limit, is_timeout
 from .chat_ui import _HELP, print_cost_summary, print_diff, run_validate
@@ -49,9 +50,7 @@ def _launch_web(port: int = DEFAULT_WEB_PORT) -> None:
         import cloudwright_web  # type: ignore
         import uvicorn
     except ImportError:
-        console.print(
-            "[red]Error:[/red] cloudwright-web is not installed.\nInstall it with: pip install 'cloudwright-ai[web]'"
-        )
+        print_error("cloudwright-web is not installed.\nInstall it with: pip install 'cloudwright-ai[web]'")
         raise typer.Exit(1)
 
     import socket
@@ -220,7 +219,7 @@ def _run_terminal_chat(resume: str | None = None, debug: bool = False) -> None:
                     content = session.current_spec.export("terraform")
                     console.print(Syntax(content, "hcl", theme="monokai", word_wrap=True))
                 except ValueError as e:
-                    console.print(f"[red]Error:[/red] {e}")
+                    print_error(e)
             continue
 
         if text.startswith("/export "):
@@ -235,7 +234,7 @@ def _run_terminal_chat(resume: str | None = None, debug: bool = False) -> None:
                     )
                     console.print(Syntax(content, lang, theme="monokai", word_wrap=True))
                 except ValueError as e:
-                    console.print(f"[red]Error:[/red] {e}")
+                    print_error(e)
             continue
 
         had_spec = session.current_spec is not None

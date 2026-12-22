@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.text import comment_text, d2_quoted
+from cloudwright.exporter.text import comment_text, d2_id, d2_quoted
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
@@ -95,8 +95,7 @@ def _d2_l1(spec: ArchSpec) -> str:
 
     # External actors
     for c in external:
-        node_id = _safe_id(c.id)
-        lines.append(f"{node_id}: {_d2_node_label(c)} {{")
+        lines.append(f"{d2_id(c.id)}: {_d2_node_label(c)} {{")
         lines.append(f'  style.fill: "{_C4_EXTERNAL}"')
         lines.append('  style.font-color: "#ffffff"')
         lines.append("}")
@@ -105,7 +104,7 @@ def _d2_l1(spec: ArchSpec) -> str:
         lines.append("")
 
     # System boundary
-    sys_id = _safe_id(spec.name)
+    sys_id = d2_id(spec.name)
     lines.append(f"{sys_id}: {d2_quoted(spec.name)} {{")
     lines.append(f'  style.fill: "{_C4_BLUE}"')
     lines.append('  style.font-color: "#ffffff"')
@@ -117,8 +116,8 @@ def _d2_l1(spec: ArchSpec) -> str:
         src_external = conn.source not in internal_ids
         tgt_external = conn.target not in internal_ids
 
-        src_id = _safe_id(conn.source) if src_external else sys_id
-        tgt_id = _safe_id(conn.target) if tgt_external else sys_id
+        src_id = d2_id(conn.source) if src_external else sys_id
+        tgt_id = d2_id(conn.target) if tgt_external else sys_id
 
         if src_id == tgt_id:
             continue
@@ -141,16 +140,15 @@ def _d2_l2(spec: ArchSpec) -> str:
         "",
     ]
 
-    sys_id = _safe_id(spec.name)
+    sys_id = d2_id(spec.name)
     lines.append(f"{sys_id}: {d2_quoted(spec.name)} {{")
     lines.append(f'  style.fill: "{_C4_BLUE}"')
     lines.append('  style.font-color: "#ffffff"')
     lines.append("")
 
     for c in spec.components:
-        node_id = _safe_id(c.id)
         fill = _C4_DB if c.service in _DB_SERVICES else _C4_LIGHT
-        lines.append(f"  {node_id}: {_d2_node_label(c)} {{")
+        lines.append(f"  {d2_id(c.id)}: {_d2_node_label(c)} {{")
         lines.append(f'    style.fill: "{fill}"')
         lines.append('    style.font-color: "#ffffff"')
         lines.append("  }")
@@ -159,8 +157,8 @@ def _d2_l2(spec: ArchSpec) -> str:
     lines.append("")
 
     for conn in spec.connections:
-        src = f"{sys_id}.{_safe_id(conn.source)}"
-        tgt = f"{sys_id}.{_safe_id(conn.target)}"
+        src = f"{sys_id}.{d2_id(conn.source)}"
+        tgt = f"{sys_id}.{d2_id(conn.target)}"
         label = _edge_label(conn)
         if label:
             lines.append(f"{src} -> {tgt}: {d2_quoted(label)}")
@@ -189,22 +187,21 @@ def _d2_l3(spec: ArchSpec) -> str:
     ]
 
     expandable_ids = {c.id for c in expandable}
-    sys_id = _safe_id(spec.name)
+    sys_id = d2_id(spec.name)
     lines.append(f"{sys_id}: {d2_quoted(spec.name)} {{")
     lines.append(f'  style.fill: "{_C4_BLUE}"')
     lines.append('  style.font-color: "#ffffff"')
     lines.append("")
 
     for c in spec.components:
-        node_id = _safe_id(c.id)
+        node_id = d2_id(c.id)
         if c.id in expandable_ids:
-            lines.append(f"  {node_id}: {_d2_node_label(c)} {{")
+            lines.append(f"  {node_id}:{_d2_node_label(c)} {{")
             lines.append(f'    style.fill: "{_C4_LIGHT}"')
             lines.append('    style.font-color: "#ffffff"')
             lines.append("")
             for sub_id, sub_label in _l3_subcomponents(c):
-                safe_sub = _safe_id(sub_id)
-                lines.append(f"    {safe_sub}: {d2_quoted(sub_label)} {{")
+                lines.append(f"    {d2_id(sub_id)}: {d2_quoted(sub_label)} {{")
                 lines.append(f'      style.fill: "{_C4_LIGHT}"')
                 lines.append('      style.font-color: "#ffffff"')
                 lines.append("    }")
@@ -220,8 +217,8 @@ def _d2_l3(spec: ArchSpec) -> str:
     lines.append("")
 
     for conn in spec.connections:
-        src = f"{sys_id}.{_safe_id(conn.source)}"
-        tgt = f"{sys_id}.{_safe_id(conn.target)}"
+        src = f"{sys_id}.{d2_id(conn.source)}"
+        tgt = f"{sys_id}.{d2_id(conn.target)}"
         label = _edge_label(conn)
         if label:
             lines.append(f"{src} -> {tgt}: {d2_quoted(label)}")

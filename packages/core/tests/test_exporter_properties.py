@@ -38,6 +38,7 @@ from cloudwright.exporter.pulumi import (
 )
 from cloudwright.exporter.terraform import aws, azure, databricks, gcp, render
 from cloudwright.exporter.terraform.common import provider_block
+from cloudwright.exporter.text import d2_id, d2_quoted
 from cloudwright.registry import ServiceRegistry
 from cloudwright.spec import ArchSpec, Boundary, Component, ComponentCost, Connection, CostEstimate
 
@@ -70,7 +71,15 @@ PYTHON_RESERVED = {
     task_definition_arn lambda_deployment_package
     """.split(),
 }
-JS_RESERVED = {
+# The names that a TypeScript header or preamble binds for the resources.
+JS_SHARED = set(
+    """
+    pulumi aws gcp azure config dbUsername azureConfig gcpProject gcpRegion subnet vnet resourceGroup defaultVpc
+    defaultSubnets amazonLinuxAmi lambdaRoleArn eksRoleArn cloudfrontOriginDomain trailBucket taskDefinitionArn
+    lambdaDeploymentPackage
+    """.split()
+)
+JS_RESERVED = JS_SHARED | {
     *"""
     arguments await break case catch class const continue debugger default delete do else enum eval export extends
     false finally for function if implements import in instanceof interface let new null package private protected
@@ -81,11 +90,7 @@ JS_RESERVED = {
     "require",
     "module",
     "Object",
-    *"""
-    pulumi aws gcp azure config dbUsername azureConfig gcpProject gcpRegion subnet vnet resourceGroup defaultVpc
-    defaultSubnets amazonLinuxAmi lambdaRoleArn eksRoleArn cloudfrontOriginDomain trailBucket taskDefinitionArn
-    lambdaDeploymentPackage architectureName
-    """.split(),
+    "architectureName",
 }
 
 HOSTILE_IDS = sorted(
@@ -261,8 +266,10 @@ def _diagram_spec(text):
 
 def _diff_diagram(spec):
     old = spec.model_copy(deep=True)
+    old.components[1].service = f"{spec.name} before"
     old.components[1].config["size"] = f"{spec.name} before"
     old.components[2].id = old.connections[1].target = "cache"
+    old.cost_estimate.monthly_total = 5
     return render_diff_d2(old, spec, Differ().diff(old, spec))
 
 
@@ -289,6 +296,52 @@ def test_user_text_never_changes_d2_structure(diagram):
         for literal in re.findall(_STRING, re.sub(r"^#.*", "", source, flags=re.MULTILINE)):
             # D2 replaces "${name}" and refuses each other "$" without a backslash.
             assert "$" not in re.sub(r"\\.", "", literal), literal
+
+
+@pytest.mark.parametrize("diagram", D2_DIAGRAMS)
+@pytest.mark.parametrize("word", ["link", "Icon", "vars", "near", "layers", "style", "annotation", "_"])
+def test_a_d2_keyword_never_names_a_node(diagram, word):
+    def shape(name):
+        spec = _diagram_spec(lambda: "x")
+        spec.name = spec.components[0].id = spec.connections[0].source = spec.boundaries[0].id = name
+        return _blank(D2_DIAGRAMS[diagram](spec), "terraform")
+
+    assert d2_id(word) != word
+    assert [re.sub(rf"\b{d2_id(word)}\b", "plain", line) for line in shape(word)] == shape("plain")
+
+
+def test_d2_labels_keep_joiners_and_line_breaks():
+    assert d2_quoted("Developer \U0001f469\u200d\U0001f4bb\nمی\u200cخواهم") == (
+        '"Developer \U0001f469\u200d\U0001f4bb\\nمی\u200cخواهم"'
+    )
+
+
+@pytest.mark.skipif(shutil.which("d2") is None, reason="d2 not installed")
+def test_d2_compiles_each_diagram(tmp_path):
+    sources = {}
+    for name, render_diagram in (D2_DIAGRAMS | {"d2": partial(d2.render, show_icons=False)}).items():
+        if name == "d2-tiers":
+            render_diagram = partial(d2.render, show_boundaries=False, show_icons=False)
+        for number in range(4):
+            sources[f"{name}-{number}"] = render_diagram(_diagram_spec(_hostile(number)))
+        keyword_spec = _diagram_spec(lambda: "x")
+        keyword_spec.name = keyword_spec.components[0].id = keyword_spec.connections[0].source = "link"
+        sources[f"{name}-keyword"] = render_diagram(keyword_spec)
+
+    def compile_diagram(name):
+        path = tmp_path / f"{name}.d2"
+        path.write_text(sources[name], encoding="utf-8")
+        result = subprocess.run(["d2", str(path)], capture_output=True, text=True, timeout=30)
+        if result.returncode:
+            # D2 draws a tooltip as plain text, but it refuses one with an unbalanced HTML tag.
+            tooltip = name.startswith("diff") and "malformed Markdown" in result.stderr
+            return None if tooltip else f"{name}: {result.stderr}"
+        svg = path.with_suffix(".svg").read_text(encoding="utf-8")
+        return f"{name}: a label became a link or an image" if re.search(r"<(?:a|image)\b", svg) else None
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        failures = [failure for failure in pool.map(compile_diagram, sources) if failure]
+    assert not failures, f"{len(failures)} of {len(sources)} failed\n{failures[0]}"
 
 
 @pytest.mark.parametrize("report", [html_report.render, presentation.render_html])
@@ -378,7 +431,11 @@ def test_pulumi_binds_each_name_once_and_no_resource_takes_a_reserved_name(targe
         assert not reserved & set(_bindings(resources, typescript)), number
         # Node, tsc and Python bind names of this form.
         assert not [name for name in _bindings(resources, typescript) if name.startswith("__")], number
-        if not typescript:
+        if typescript:
+            # A name before a colon is a property, not a reference.
+            words = re.findall(r"(?<![\w.$])[a-zA-Z_]\w*\b(?!\s*:)", "\n".join(_blank(source, target)))
+            assert JS_SHARED & set(words) <= set(names), number
+        else:
             loaded = {
                 node.id
                 for node in ast.walk(ast.parse(source.encode(errors="replace")))

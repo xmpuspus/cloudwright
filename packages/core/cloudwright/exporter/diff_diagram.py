@@ -8,10 +8,9 @@ Produces D2 diagram source with color-coded overlays:
 
 from __future__ import annotations
 
-import re
 from typing import TYPE_CHECKING
 
-from cloudwright.exporter.text import comment_text, d2_quoted
+from cloudwright.exporter.text import comment_text, d2_id, d2_quoted
 
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, DiffResult
@@ -25,10 +24,6 @@ _ADDED_BG = "#064e3b"
 _REMOVED_BG = "#450a0a"
 _CHANGED_BG = "#451a03"
 _UNCHANGED_BG = "#1e293b"
-
-
-def _safe_id(raw: str) -> str:
-    return re.sub(r"[^a-zA-Z0-9_]", "_", raw)
 
 
 def _changed_summary(component_id: str, changed_list) -> str:
@@ -63,7 +58,7 @@ def render_diff_d2(old_spec: "ArchSpec", new_spec: "ArchSpec", diff: "DiffResult
             all_components[c.id] = c
 
     for comp in all_components.values():
-        node_id = _safe_id(comp.id)
+        node_id = d2_id(comp.id)
 
         if comp.id in added_ids:
             fill = _ADDED_BG
@@ -113,8 +108,8 @@ def render_diff_d2(old_spec: "ArchSpec", new_spec: "ArchSpec", diff: "DiffResult
     for conn in new_spec.connections:
         key = (conn.source, conn.target)
         rendered_edges.add(key)
-        src = _safe_id(conn.source)
-        tgt = _safe_id(conn.target)
+        src = d2_id(conn.source)
+        tgt = d2_id(conn.target)
 
         if key in conn_added:
             stroke = _ADDED_COLOR
@@ -136,8 +131,8 @@ def render_diff_d2(old_spec: "ArchSpec", new_spec: "ArchSpec", diff: "DiffResult
     for conn in old_spec.connections:
         key = (conn.source, conn.target)
         if key in conn_removed and key not in rendered_edges:
-            src = _safe_id(conn.source)
-            tgt = _safe_id(conn.target)
+            src = d2_id(conn.source)
+            tgt = d2_id(conn.target)
             lines.append(f"{src} -> {tgt}: {{")
             lines.append(f'  style.stroke: "{_REMOVED_COLOR}"')
             lines.append("  style.stroke-dash: 5")
@@ -168,7 +163,8 @@ def render_diff_d2(old_spec: "ArchSpec", new_spec: "ArchSpec", diff: "DiffResult
     if diff.cost_delta != 0.0:
         sign = "+" if diff.cost_delta >= 0 else ""
         lines.append("")
-        lines.append(f'cost_delta: "Cost delta: {sign}${diff.cost_delta:,.2f}/mo" {{')
+        # D2 reads "$" as a substitution in double quotes and as text in single quotes.
+        lines.append(f"cost_delta: 'Cost delta: {sign}${diff.cost_delta:,.2f}/mo' {{")
         lines.append("  shape: text")
         color = _ADDED_COLOR if diff.cost_delta > 0 else _REMOVED_COLOR
         lines.append(f'  style.font-color: "{color}"')
@@ -177,8 +173,10 @@ def render_diff_d2(old_spec: "ArchSpec", new_spec: "ArchSpec", diff: "DiffResult
     # Summary annotation
     if diff.summary:
         lines.append("")
+        # D2 reads the label of a "text" shape as Markdown with HTML, so this one is a box without a fill or border.
         lines.append(f"diff_summary: {d2_quoted(diff.summary)} {{")
-        lines.append("  shape: text")
+        lines.append("  style.fill: transparent")
+        lines.append("  style.stroke: transparent")
         lines.append('  style.font-color: "#94a3b8"')
         lines.append("}")
 

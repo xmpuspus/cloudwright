@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Text from a spec stays text in Terraform, Pulumi and D2 exports.** One module escapes names, labels, regions,
   services and config values. Earlier versions could write that text into the export as code. Upgrade before you
   export, preview or draw a spec from a source that you do not trust. SVG and PNG diagrams use the D2 export.
+- **An id that is a D2 keyword, such as `link` or `icon`, names a node.** The D2 export adds an underscore to it.
+- **An SVG export escapes the error text of the D2 program.**
 - **The HTML report escapes the provider name next to the cost total.**
 - **The web API and the MCP server refuse a plan with a Terraform module block.** A module source in a request can
   point to code from any location. To plan a spec with modules, run `cloudwright plan` on a local file that you trust.
@@ -27,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `a_b` no longer break the program. A component with a reserved id gets a `_cw_` prefix on its variable. The
   resource names that Pulumi stores in the stack do not change.
 - **Component and boundary ids reject a trailing line break.**
+- **A D2 diagram accepts a dollar sign in a label, and a diff diagram accepts a cost change.**
 
 ### Changed
 

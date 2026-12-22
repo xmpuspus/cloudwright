@@ -4,29 +4,36 @@ from __future__ import annotations
 
 import json
 import re
-import unicodedata
 
-# These change the order that an editor shows, so a reviewer can misread the line.
-_BIDI = "\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069"
-# json.dumps leaves these raw. They are controls, line separators, lone surrogates or two code points that YAML refuses.
-_RAW_IN_JSON = re.compile(f"[\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff{_BIDI}]")
-_RAW_IN_HCL = re.compile(f"[\x00-\x1f\x7f-\x9f\u2028\u2029{_BIDI}]")
+# Controls, line separators, lone surrogates, two code points that YAML refuses, and the marks that change
+# the order that an editor shows. Joiners stay, because emoji and some scripts need them.
+_UNSAFE = re.compile(
+    "[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]"
+)
 _HCL_ESCAPES = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+
+# The one-word names in d2ast/keywords.go of D2 0.7.1 and of its main branch on 2026-12-22.
+_D2_KEYWORDS = frozenset(
+    """
+    3d animated annotation bold class classes constraint direction fill filled font height icon italic label layers
+    layout left link multiple near opacity scenarios shadow shape steps stroke style tooltip top underline vars width
+    """.split()
+)
 
 
 def quoted(value: object) -> str:
     """A double-quoted literal that both Python and JavaScript accept."""
     literal = json.dumps("" if value is None else str(value), ensure_ascii=False)
-    return _RAW_IN_JSON.sub(lambda match: f"\\u{ord(match[0]):04x}", literal)
+    return _UNSAFE.sub(lambda match: f"\\u{ord(match[0]):04x}", literal)
 
 
 def _hcl_char(char: str) -> str:
     if char in _HCL_ESCAPES:
         return _HCL_ESCAPES[char]
     # HCL has no escape for a lone surrogate.
-    if unicodedata.category(char) == "Cs":
+    if "\ud800" <= char <= "\udfff":
         return "\ufffd"
-    return f"\\u{ord(char):04x}" if _RAW_IN_HCL.match(char) else char
+    return f"\\u{ord(char):04x}" if _UNSAFE.match(char) else char
 
 
 def hcl_quoted(value: object) -> str:
@@ -41,8 +48,12 @@ def d2_quoted(value: object) -> str:
     return '"' + "\\n".join(re.sub(r'[\\"$]', r"\\\g<0>", comment_text(line)) for line in lines) + '"'
 
 
+def d2_id(value: str) -> str:
+    """A D2 key that names a node. D2 reads a keyword as a setting and a lone underscore as the parent."""
+    name = re.sub(r"[^a-zA-Z0-9_]", "_", value)
+    return f"{name}_" if name == "_" or name.lower() in _D2_KEYWORDS else name
+
+
 def comment_text(value: str | None) -> str:
     """Text that stays on one comment line in Python, JavaScript, HCL and D2."""
-    return "".join(
-        " " if unicodedata.category(char)[0] == "C" or char in "\u2028\u2029" else char for char in value or ""
-    )
+    return _UNSAFE.sub(" ", value or "")

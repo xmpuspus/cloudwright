@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 from cloudwright.exporter.renderer import DiagramRenderer
 from cloudwright.spec import ArchSpec, Component, Connection
@@ -39,6 +41,18 @@ def test_fallback_contains_install_hint(monkeypatch):
     renderer = DiagramRenderer()
     result = renderer.render_svg(_sample_spec())
     assert "D2 binary not installed" in result or "d2lang.com" in result
+
+
+@pytest.mark.parametrize("render", [DiagramRenderer.render_svg, DiagramRenderer.render_svg_fallback])
+def test_a_tool_error_cannot_close_the_comment(monkeypatch, render):
+    error = "bad label ---><svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script>--!>"
+    monkeypatch.setattr("shutil.which", lambda tool: f"/fake/{tool}")
+    monkeypatch.setattr("subprocess.run", lambda *args, **kwargs: subprocess.CompletedProcess(args, 1, "", error))
+
+    comment = render(DiagramRenderer(), _sample_spec()).splitlines()[0]
+    assert "render error: bad label" in comment
+    assert comment.startswith("<!-- ") and comment.endswith(" -->")
+    assert "--" not in comment[4:-3]
 
 
 def test_render_png_raises_without_d2(monkeypatch):

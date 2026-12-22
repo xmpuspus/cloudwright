@@ -20,8 +20,11 @@ from __future__ import annotations
 
 import keyword
 import re
-from functools import cache
+from collections import Counter
+from functools import cache, lru_cache
 from typing import TYPE_CHECKING
+
+import yaml
 
 from cloudwright.exporter.text import comment_text, quoted
 
@@ -90,8 +93,9 @@ def _reserved_names(typescript: bool) -> frozenset[str]:
     return _PYTHON_RESERVED | {imported or assigned for imported, assigned in bound}
 
 
-def _var_name(component: Component, spec: ArchSpec, *, typescript: bool) -> str:
-    """The variable name for ``component``, free in the whole program that ``spec`` renders to.
+@lru_cache(maxsize=4)
+def _var_names(components: tuple[tuple[str, str, str], ...], typescript: bool) -> list[str]:
+    """One free variable name for each (provider, service, id) of a whole program.
 
     Components claim names in spec order. A component keeps its id as its name
     unless that name, or a name derived from it, is reserved or already claimed.
@@ -99,18 +103,28 @@ def _var_name(component: Component, spec: ArchSpec, *, typescript: bool) -> str:
     are reserved as a group.
     """
     taken = set(_reserved_names(typescript))
-    for other in spec.components:
-        name = _TS_PY_VAR.sub("_", other.id)
-        parts = _DERIVED_PARTS.get((other.provider.lower(), other.service), ())
+    # The number of prefixes already tried for an id, so that equal ids do not try them again.
+    tried: Counter[tuple[str, tuple[str, ...]]] = Counter()
+    names = []
+    for provider, service, identifier in components:
+        plain = _TS_PY_VAR.sub("_", identifier)
+        parts = _DERIVED_PARTS.get((provider, service), ())
         while True:
+            count = tried[plain, parts]
+            name = plain if count == 0 else f"_cw{count if count > 1 else ''}_{plain}"
             claimed = {name, *(name + part.capitalize() if typescript else f"{name}_{part}" for part in parts)}
             if not claimed & taken and not name.startswith("__"):
                 break
-            name = f"_cw_{name}"
-        if other is component:
-            return name
+            tried[plain, parts] += 1
+        names.append(name)
         taken |= claimed
-    raise ValueError(f"Component {component.id!r} is not in the spec")
+    return names
+
+
+def _var_name(component: Component, spec: ArchSpec, *, typescript: bool) -> str:
+    """The variable name for ``component``, free in the whole program that ``spec`` renders to."""
+    names = _var_names(tuple((c.provider.lower(), c.service, c.id) for c in spec.components), typescript)
+    return next(name for other, name in zip(spec.components, names, strict=True) if other is component)
 
 
 def _dns_name(component_id: str) -> str:
@@ -147,10 +161,14 @@ def header_py(spec_name: str) -> list[str]:
 
 def _project_name(spec_name: str) -> str:
     # Pulumi stores this name in each stack, so a name that worked in 1.10.0 must stay the same.
-    # That release wrote the name without quotes, so YAML dropped outer spaces and text after " #".
-    name = re.split(r"\s#", _dns_name(comment_text(spec_name)))[0].strip()
-    if re.fullmatch(r"[a-z0-9.-]+", name):
-        return name
+    # That release wrote the name without quotes, so read it as YAML does. Pulumi refuses more than 100 characters.
+    name = _dns_name(comment_text(spec_name))
+    try:
+        stored = yaml.load(f"name: {name[:1000]}", Loader=yaml.BaseLoader)["name"]
+    except (yaml.YAMLError, RecursionError):
+        stored = None
+    if isinstance(stored, str) and re.fullmatch(r"[A-Za-z0-9._-]+", stored):
+        return stored
     return re.sub(r"[^a-z0-9.-]+", "-", name).strip("-.") or "cloudwright-stack"
 
 

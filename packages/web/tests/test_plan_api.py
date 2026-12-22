@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -48,14 +50,22 @@ def test_plan_route_refuses_module_declarations_before_terraform_starts(monkeypa
 
 
 @pytest.mark.parametrize("target", ["pulumi-python", "pulumi-ts"])
-def test_plan_route_does_not_run_a_pulumi_program_without_run_plan(monkeypatch, plan_client, target):
+@pytest.mark.parametrize(("fields", "runs"), [({}, True), ({"run_plan": True}, True), ({"run_plan": False}, False)])
+def test_plan_route_runs_a_pulumi_program_unless_run_plan_is_false(monkeypatch, plan_client, target, fields, runs):
+    calls = []
+
+    def runner(cmd, cwd, timeout, env):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
     monkeypatch.setattr("cloudwright.planner.shutil.which", lambda tool: f"/fake/{tool}")
-    monkeypatch.setattr("cloudwright.planner._run", lambda *args: pytest.fail("The planner must not start a program"))
+    monkeypatch.setattr("cloudwright.planner._run", runner)
     spec = {"name": "Plan", "components": [{"id": "store", "service": "s3", "provider": "aws", "label": "Store"}]}
-    response = plan_client.post("/api/plan", json={"spec": spec, "target": target, "run_plan": False})
+    response = plan_client.post("/api/plan", json={"spec": spec, "target": target, **fields})
     assert response.status_code == 200
     result = response.json()
-    assert result["available"] and not result["ok"] and not result["plan_ran"]
+    assert result["available"]
+    assert (bool(calls), result["ok"], result["plan_ran"]) == (runs, runs, runs)
 
 
 def test_plan_route_explains_an_incompatible_core(monkeypatch, plan_client):

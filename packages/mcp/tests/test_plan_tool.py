@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 from unittest import mock
 
 import pytest
@@ -50,12 +51,13 @@ class TestPlanInfrastructure:
 
         with (
             mock.patch("cloudwright.planner.shutil.which", return_value="/fake/pulumi"),
-            mock.patch("cloudwright.planner._run") as run,
+            mock.patch("cloudwright.planner._run", return_value=subprocess.CompletedProcess([], 0, "", "")) as run,
         ):
-            result = register_tools(mod)["plan_infrastructure"](spec_json=_spec_dict(), target=target)
-
-        run.assert_not_called()
-        assert result["available"] and not result["ok"] and not result["plan_ran"]
+            tool = register_tools(mod)["plan_infrastructure"]
+            result = tool(spec_json=_spec_dict(), target=target)
+            run.assert_not_called()
+            assert result["available"] and not result["ok"] and not result["plan_ran"]
+            assert tool(spec_json=_spec_dict(), target=target, run_plan=True)["plan_ran"]
 
     def test_an_incompatible_core_returns_an_error(self, monkeypatch, register_tools):
         import cloudwright_mcp.tools.plan as mod

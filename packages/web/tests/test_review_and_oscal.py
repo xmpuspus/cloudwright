@@ -144,3 +144,101 @@ class TestComplianceOscalExport:
         )
 
         assert resp.status_code != 401
+
+
+class TestPairedReview:
+    def test_matches_core_report(self, client):
+        from cloudwright import ArchSpec
+        from cloudwright.change_review import ChangeReviewOptions, review_change
+
+        base = _sample_spec()
+        head = _sample_spec()
+        head["components"][0]["config"]["count"] = 4
+        core = review_change(
+            ArchSpec.model_validate(base), ArchSpec.model_validate(head), ChangeReviewOptions(compliance=["soc2"])
+        )
+        response = client.post("/api/review/change", json={"base": base, "head": head, "compliance": ["soc2"]})
+        assert response.status_code == 200, response.text
+        report = response.json()["review"]
+        assert report["fingerprint"] == core.fingerprint
+        assert report["introduced_blockers"] == core.introduced_blockers
+        assert report["changes"][0]["path"] == ["web", "config", "count"]
+
+    def test_distinguishes_missing_baseline_and_malformed_spec(self, client):
+        current = client.post("/api/review/change", json={"head": _sample_spec()})
+        assert current.status_code == 200, current.text
+        assert current.json()["review"]["cost"]["delta_monthly"] is None
+        bad = client.post("/api/review/change", json={"base": {}, "head": _sample_spec()})
+        assert bad.status_code == 400
+
+
+def test_paired_pricing_failure_keeps_review_evidence_and_refuses_policy(client, monkeypatch):
+    from cloudwright.cost import CostEngine
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("price unavailable")
+
+    monkeypatch.setattr(CostEngine, "estimate", unavailable)
+    proposed = _sample_spec()
+    proposed["components"][0]["config"]["count"] = 4
+    response = client.post(
+        "/api/review/change",
+        json={
+            "base": _sample_spec(),
+            "head": proposed,
+            "requirements": ["no-introduced-blockers"],
+        },
+    )
+    assert response.status_code == 503
+    report = response.json()["review"]
+    assert report["decision"] == "missing-evidence"
+    assert report["cost"]["delta_monthly"] is None
+    assert report["changes"][0]["path"] == ["web", "config", "count"]
+    assert report["changes"][0]["after"] == 4
+
+
+@pytest.mark.parametrize(("index", "field", "value"), [(0, "instance_type", ["m5.large"]), (1, "storage_gb", -1)])
+def test_paired_review_returns_a_client_error_for_malformed_current_price_inputs(client, index, field, value):
+    head = _sample_spec()
+    head["components"][index]["config"][field] = value
+    response = client.post("/api/review/change", json={"base": _sample_spec(), "head": head})
+    assert response.status_code == 422
+    assert "review" not in response.json()
+
+
+def test_paired_review_validates_azure_vm_size_before_pricing(client):
+    spec = {
+        "name": "Azure web",
+        "provider": "azure",
+        "region": "eastus",
+        "components": [
+            {
+                "id": "web",
+                "service": "virtual_machines",
+                "provider": "azure",
+                "label": "Web",
+                "config": {"size": "Standard_B2s"},
+            },
+        ],
+    }
+    valid = client.post("/api/review/change", json={"base": spec, "head": spec})
+    assert valid.status_code == 200
+    assert valid.json()["review"]["cost"]["head"]["monthly_total"] > 0
+
+    spec["components"][0]["config"]["size"] = ["Standard_B2s"]
+    invalid = client.post("/api/review/change", json={"head": spec})
+    assert invalid.status_code == 422
+    assert invalid.json() == {"detail": "Pricing SKU values must be text."}
+
+
+def test_paired_review_reads_saved_quotes_without_current_pricing_validation(client):
+    spec = _sample_spec()
+    spec["components"] = [
+        {"id": "bucket", "service": "s3", "provider": "aws", "label": "Storage", "config": {"count": None}}
+    ]
+    spec["cost_estimate"] = {"monthly_total": 25, "region": "us-east-1", "breakdown": []}
+    response = client.post("/api/review/change", json={"base": spec, "head": spec, "saved": True})
+    assert response.status_code == 200, response.text
+    cost = response.json()["review"]["cost"]
+    assert cost["head"]["status"] == "saved"
+    assert cost["delta_monthly"] == 0

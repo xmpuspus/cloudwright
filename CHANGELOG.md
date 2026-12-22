@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Compare a change with its baseline
+
+- **`cloudwright check base.yaml proposed.yaml` compares two designs** with the same prices and checks. It shows
+  what the change adds, removes and costs, and which findings are new, worse or resolved.
+  `--require no-introduced-blockers` and `--require preview` set a policy.
+- Exit code 0 means that the run completed or the policy is met. Exit code 1 means a violated policy or missing
+  evidence. Exit code 2 means bad input or a failed run. `check` does not run a preview, so `--require preview` exits 1.
+- The web API has a new route, `POST /api/review/change`. The MCP server has a new tool, `review_change`, and
+  now has 25 tools in 10 groups.
+- `examples/change-review/` has five designs to try it on.
+- The FedRAMP and GDPR region checks now read where each part deploys, not only the regions that the design lists.
+  A part whose location is unknown fails the check.
+- The score and the multi-AZ policy read Cloud SQL availability from `availability_type`. A budget policy does
+  not pass when a component does not have a price.
+- Findings in JSON output now show the connection or the scorer rule. The transport check reports each plain
+  connection.
+
 ### Upgrade warning for exports over existing resources
 
 Read the plan before you apply a new export over old resources.

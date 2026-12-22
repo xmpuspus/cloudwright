@@ -2,7 +2,7 @@
 
 from cloudwright.critique import CritiqueFinding, CritiqueReport, critique
 from cloudwright.designer import Architect
-from cloudwright.spec import ArchSpec, Component
+from cloudwright.spec import ArchSpec, Component, Connection
 
 
 def _flawed_spec() -> ArchSpec:
@@ -39,6 +39,38 @@ class TestCritiqueDeterministic:
     def test_as_dict_shape(self):
         d = critique(_flawed_spec()).as_dict()
         assert {"score", "grade", "findings", "blocking_count", "summary"} <= set(d)
+
+    def test_serialized_findings_keep_connection_and_scorer_rule_identity(self):
+        spec = _flawed_spec()
+        spec.connections = [Connection(source="web", target="db", protocol="HTTP", port=80)]
+        findings = critique(spec, compliance=["hipaa"]).as_dict()["findings"]
+        controls = {item["code"]: item for item in findings if item["source"] == "validator"}
+        assert controls["HIPAA:encryption_in_transit"]["connection"] == ("web", "db", 80)
+        assert "connection" not in controls["HIPAA:encryption_at_rest"]
+        security = [item for item in findings if item["code"] == "score:security"]
+        assert {item["rule_id"] for item in security} == {"Security:waf", "Security:authentication"}
+
+    def test_review_keeps_one_finding_per_check_and_the_paired_review_splits_it(self):
+        spec = _flawed_spec()
+        spec.components.append(Component(id="files", service="s3", provider="aws", label="Files"))
+
+        def rows(**options):
+            report = critique(spec, compliance=["hipaa"], well_architected=True, **options)
+            return [
+                (item.code, item.component)
+                for item in report.findings
+                if item.code in {"HIPAA:encryption_at_rest", "Well-Architected:security"}
+                or item.code.startswith("Well-Architected:")
+                and item.code.endswith(("waf", "authentication"))
+            ]
+
+        assert sorted(rows(), key=str) == [("HIPAA:encryption_at_rest", None), ("Well-Architected:security", None)]
+        assert sorted(rows(by_subject=True), key=str) == [
+            ("HIPAA:encryption_at_rest", "db"),
+            ("HIPAA:encryption_at_rest", "files"),
+            ("Well-Architected:authentication", None),
+            ("Well-Architected:waf", None),
+        ]
 
 
 class _FakeLLM:

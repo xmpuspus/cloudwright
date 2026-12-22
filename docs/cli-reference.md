@@ -260,6 +260,66 @@ cloudwright --json review spec.yaml
 
 ---
 
+### `check`
+
+Compares a proposed design with its baseline. Cloudwright prices both files with the same catalog and runs the
+same checks on both. It does not call a model and does not run an infrastructure preview.
+
+```bash
+cloudwright check <base.yaml> <proposed.yaml> [options]
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--compliance` | from the designs | Framework to assess: `hipaa`, `pci-dss`, `soc2`, `fedramp`, `gdpr`. Repeatable. |
+| `--require` | none | `no-introduced-blockers` or `preview`. Repeatable. |
+| `--pricing-tier` | `on_demand` | `on_demand`, `reserved_1yr`, `reserved_3yr` or `spot`, for both files |
+| `--workload-profile` | from the proposed design | `small`, `medium`, `large` or `enterprise`, for both files |
+| `--saved` | off | Compare the two quotes in the files. Do not use it with a tier or a profile. |
+| `--well-architected` | off | Include Well-Architected checks |
+| `--base-sha`, `--head-sha` | none | Full Git object ID of each file |
+
+Without `--compliance`, the review assesses the frameworks that the two designs declare. With
+`--require no-introduced-blockers`, it also assesses those frameworks when you select others.
+
+A blocker is a finding of high or critical severity. An introduced blocker is one that is new in the proposed
+design, or that rose to that severity.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The advisory run completed, or the required policy is met. |
+| 1 | The policy is violated, or required evidence is missing. |
+| 2 | The input is bad, or the run or a price calculation failed. |
+
+`check` does not run a preview, so `--require preview` always exits 1.
+
+`--json` returns the report in `data.review`:
+
+- `decision`: `advisory`, `satisfied`, `violated` or `missing-evidence`.
+- `fingerprint`: the same for the same designs, options, Git IDs, catalog and Cloudwright version.
+- `findings`: each with an `id` that stays the same between runs, and a `disposition`.
+- `changes`: each added, removed or updated field.
+- `cost`: both prices and `delta_monthly`. A total is `null` when a component or a transfer does not have a price.
+  `delta_basis` is `priced-subtotal` when the difference covers only the priced parts.
+- `checks`: what ran, and why a check did not pass.
+
+Examples, with the files in `examples/change-review/`:
+
+```bash
+cloudwright check examples/change-review/base.yaml examples/change-review/head-saved.yaml --compliance soc2
+cloudwright --json check examples/change-review/with-controls.yaml examples/change-review/with-logging.yaml \
+  --compliance soc2 --require no-introduced-blockers
+```
+
+The first command exits 0. The second exits 1, because the change removes access controls.
+
+The web API gives the same report at `POST /api/review/change`. Send `head`, and optionally `base`,
+`compliance`, `well_architected`, `pricing_tier`, `workload_profile`, `saved`, `requirements`, `base_sha` and
+`head_sha`. It returns `review` and a one-line `summary` with status 200, also when the policy is violated.
+It returns 400 for a bad design, 422 for bad options or price values, and 503 when a price calculation fails.
+
+---
+
 ## Export and plan
 
 ### `export`

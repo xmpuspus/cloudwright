@@ -901,6 +901,18 @@ def test_a_comparison_with_gke_shows_the_nodes_that_google_adds(bundled_engine, 
     assert gcp.key_differences == [*difference, "gke instead of eks"]
 
 
+def test_a_comparison_does_not_export_the_terraform_module_of_the_source_cloud(bundled_engine):
+    from cloudwright.exporter.terraform import render
+
+    spec = _ec2_spec(instance_type="m5.large")
+    module = {"terraform": {"source": "./compute-module"}, "component_ids": ["web"], "expected_component_count": 1}
+    spec.metadata = {"modules": {"instances": {"compute": {**module, "approved": True}}}}
+    assert "./compute-module" in render(spec)
+    [gcp] = bundled_engine.compare_providers(spec, ["gcp"])
+    exported = render(gcp.spec)
+    assert "google_compute_instance" in exported and "./compute-module" not in exported
+
+
 def test_a_database_comparison_keeps_the_disk_that_the_design_exports(bundled_engine):
     config = {"allocated_storage": 300, "storage_gb": 50}
     part = Component(id="db", service="rds", provider="aws", label="DB", config=config)

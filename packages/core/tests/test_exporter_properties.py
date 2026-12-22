@@ -1,6 +1,6 @@
-"""Properties that hold for every ArchSpec the infrastructure exporters accept.
+"""Properties that hold for every ArchSpec the exporters accept.
 
-1. User text never changes program structure.
+1. User text never changes the structure of a program, a D2 diagram or an HTML report.
 2. A Pulumi program binds each top-level name once, and no resource takes a reserved name.
 3. A Pulumi program compiles.
 """
@@ -19,9 +19,14 @@ import shutil
 import subprocess
 import tokenize
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from html.parser import HTMLParser
 
 import pytest
 import yaml
+from cloudwright.differ import Differ
+from cloudwright.exporter import c4, d2, html_report, presentation
+from cloudwright.exporter.diff_diagram import render_diff_d2
 from cloudwright.exporter.pulumi import (
     aws_python,
     azure_python,
@@ -34,7 +39,7 @@ from cloudwright.exporter.pulumi import (
 from cloudwright.exporter.terraform import aws, azure, databricks, gcp, render
 from cloudwright.exporter.terraform.common import provider_block
 from cloudwright.registry import ServiceRegistry
-from cloudwright.spec import ArchSpec, Component
+from cloudwright.spec import ArchSpec, Boundary, Component, ComponentCost, Connection, CostEstimate
 
 SEEDS = range(6)
 PROVIDERS = ("aws", "azure", "gcp", "databricks")
@@ -103,6 +108,8 @@ HOSTILE_TEXT = (
     '\\"}); process.exit(1); //\r\n${process.env}',
     "x\rimport os\t$${a} $$$${b} %%{c}",
     "x\u202e\u2066y\ufffe\uffff",
+    "x</td><img src=x onerror=alert(1)><script>alert(1)</script><!--",
+    'x" {\n}\nadded: "y" {\n  icon: /etc/hosts\n}\nz: "',
 )
 NOT_NUMBERS = (*HOSTILE_TEXT, ["x"], {"x": 1}, float("inf"), float("nan"))
 
@@ -223,6 +230,80 @@ def test_user_text_never_changes_program_structure(target):
                 assert re.fullmatch(r'resource "\w+" "[\w-]+" \{', header), header
             for header in re.findall(r"^module .*", hostile, flags=re.MULTILINE):
                 assert re.fullmatch(r'module "[a-z_]\w*" \{', header), header
+
+
+def _diagram_spec(text):
+    """A spec with every field that a diagram or a report shows. ``text`` supplies all user text."""
+
+    def component(identifier, service, tier, **config):
+        fields = {"provider": text(), "label": text(), "description": text()}
+        return Component(id=identifier, service=service, tier=tier, config=config, **fields)
+
+    return ArchSpec(
+        name=text(),
+        provider=text(),
+        region=text(),
+        components=[
+            component("user", text(), 0),
+            component("api", "ecs", 2, containers=[{"name": "job", "label": text()}]),
+            component("db", "rds", 3, engine=text()),
+        ],
+        connections=[
+            Connection(source="user", target="api", label=text(), protocol=text(), port=443),
+            Connection(source="api", target="db", protocol=text()),
+        ],
+        boundaries=[Boundary(id="net", kind="vpc", label=text(), component_ids=["api"])],
+        cost_estimate=CostEstimate(
+            monthly_total=1, breakdown=[ComponentCost(component_id=text(), service=text(), monthly=1, notes=text())]
+        ),
+    )
+
+
+def _diff_diagram(spec):
+    old = spec.model_copy(deep=True)
+    old.components[1].config["size"] = f"{spec.name} before"
+    old.components[2].id = old.connections[1].target = "cache"
+    return render_diff_d2(old, spec, Differ().diff(old, spec))
+
+
+D2_DIAGRAMS = {
+    "d2": d2.render,
+    "d2-tiers": partial(d2.render, show_boundaries=False),
+    "c4-1": partial(c4.render, level=1),
+    "c4-2": partial(c4.render, level=2),
+    "c4-3": partial(c4.render, level=3),
+    "diff": _diff_diagram,
+}
+
+
+@pytest.mark.parametrize("diagram", D2_DIAGRAMS)
+def test_user_text_never_changes_d2_structure(diagram):
+    harmless = _blank(D2_DIAGRAMS[diagram](_diagram_spec(lambda: "x")), "terraform")
+    for number in range(60):
+        spec = _diagram_spec(_hostile(number))
+        source = D2_DIAGRAMS[diagram](spec)
+        assert not _CONTROL.findall(source), number
+        # C4 makes the id of the outer box from the spec name.
+        box = rf"\b{re.sub(r'[^a-zA-Z0-9_]', '_', spec.name)}\b"
+        assert [re.sub(box, "x", line) for line in _blank(source, "terraform")] == harmless, number
+        for literal in re.findall(_STRING, re.sub(r"^#.*", "", source, flags=re.MULTILINE)):
+            # D2 replaces "${name}" and refuses each other "$" without a backslash.
+            assert "$" not in re.sub(r"\\.", "", literal), literal
+
+
+@pytest.mark.parametrize("report", [html_report.render, presentation.render_html])
+def test_user_text_never_adds_an_html_tag(report):
+    def tags(text):
+        parser = HTMLParser()
+        found = []
+        parser.handle_starttag = lambda tag, attrs: found.append((tag, attrs))
+        parser.feed(report(_diagram_spec(text)))
+        return found
+
+    harmless = tags(lambda: "x")
+    assert ("table", []) in harmless
+    for number in range(60):
+        assert tags(_hostile(number)) == harmless, number
 
 
 @pytest.mark.parametrize("target", RENDERERS)

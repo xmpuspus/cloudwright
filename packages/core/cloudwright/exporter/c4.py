@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from cloudwright.exporter.text import comment_text, d2_quoted
+
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, Component
 
@@ -74,12 +76,16 @@ def _description(c: Component) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _d2_node_label(c: Component) -> str:
+    return d2_quoted(f"{c.label}\n[{_tech_label(c)}]")
+
+
 def _d2_l1(spec: ArchSpec) -> str:
     """L1 System Context in D2."""
     lines: list[str] = [
-        f"# C4 Level 1 - System Context: {spec.name}",
+        f"# C4 Level 1 - System Context: {comment_text(spec.name)}",
         "",
-        f'title: "{spec.name} - System Context"',
+        f"title: {d2_quoted(f'{spec.name} - System Context')}",
         "",
     ]
 
@@ -90,7 +96,7 @@ def _d2_l1(spec: ArchSpec) -> str:
     # External actors
     for c in external:
         node_id = _safe_id(c.id)
-        lines.append(f'{node_id}: "{c.label}\\n[{_tech_label(c)}]" {{')
+        lines.append(f"{node_id}: {_d2_node_label(c)} {{")
         lines.append(f'  style.fill: "{_C4_EXTERNAL}"')
         lines.append('  style.font-color: "#ffffff"')
         lines.append("}")
@@ -100,7 +106,7 @@ def _d2_l1(spec: ArchSpec) -> str:
 
     # System boundary
     sys_id = _safe_id(spec.name)
-    lines.append(f'{sys_id}: "{spec.name}" {{')
+    lines.append(f"{sys_id}: {d2_quoted(spec.name)} {{")
     lines.append(f'  style.fill: "{_C4_BLUE}"')
     lines.append('  style.font-color: "#ffffff"')
     lines.append("}")
@@ -119,7 +125,7 @@ def _d2_l1(spec: ArchSpec) -> str:
 
         label = _edge_label(conn)
         if label:
-            lines.append(f"{src_id} -> {tgt_id}: {label}")
+            lines.append(f"{src_id} -> {tgt_id}: {d2_quoted(label)}")
         else:
             lines.append(f"{src_id} -> {tgt_id}")
 
@@ -129,23 +135,22 @@ def _d2_l1(spec: ArchSpec) -> str:
 def _d2_l2(spec: ArchSpec) -> str:
     """L2 Container Diagram in D2."""
     lines: list[str] = [
-        f"# C4 Level 2 - Container Diagram: {spec.name}",
+        f"# C4 Level 2 - Container Diagram: {comment_text(spec.name)}",
         "",
-        f'title: "{spec.name} - Container Diagram"',
+        f"title: {d2_quoted(f'{spec.name} - Container Diagram')}",
         "",
     ]
 
     sys_id = _safe_id(spec.name)
-    lines.append(f'{sys_id}: "{spec.name}" {{')
+    lines.append(f"{sys_id}: {d2_quoted(spec.name)} {{")
     lines.append(f'  style.fill: "{_C4_BLUE}"')
     lines.append('  style.font-color: "#ffffff"')
     lines.append("")
 
     for c in spec.components:
         node_id = _safe_id(c.id)
-        tech = _tech_label(c)
         fill = _C4_DB if c.service in _DB_SERVICES else _C4_LIGHT
-        lines.append(f'  {node_id}: "{c.label}\\n[{tech}]" {{')
+        lines.append(f"  {node_id}: {_d2_node_label(c)} {{")
         lines.append(f'    style.fill: "{fill}"')
         lines.append('    style.font-color: "#ffffff"')
         lines.append("  }")
@@ -158,7 +163,7 @@ def _d2_l2(spec: ArchSpec) -> str:
         tgt = f"{sys_id}.{_safe_id(conn.target)}"
         label = _edge_label(conn)
         if label:
-            lines.append(f"{src} -> {tgt}: {label}")
+            lines.append(f"{src} -> {tgt}: {d2_quoted(label)}")
         else:
             lines.append(f"{src} -> {tgt}")
 
@@ -177,15 +182,15 @@ def _d2_l3(spec: ArchSpec) -> str:
         return _d2_l2(spec)
 
     lines: list[str] = [
-        f"# C4 Level 3 - Component Diagram: {spec.name}",
+        f"# C4 Level 3 - Component Diagram: {comment_text(spec.name)}",
         "",
-        f'title: "{spec.name} - Component Diagram"',
+        f"title: {d2_quoted(f'{spec.name} - Component Diagram')}",
         "",
     ]
 
     expandable_ids = {c.id for c in expandable}
     sys_id = _safe_id(spec.name)
-    lines.append(f'{sys_id}: "{spec.name}" {{')
+    lines.append(f"{sys_id}: {d2_quoted(spec.name)} {{")
     lines.append(f'  style.fill: "{_C4_BLUE}"')
     lines.append('  style.font-color: "#ffffff"')
     lines.append("")
@@ -193,21 +198,20 @@ def _d2_l3(spec: ArchSpec) -> str:
     for c in spec.components:
         node_id = _safe_id(c.id)
         if c.id in expandable_ids:
-            tech = _tech_label(c)
-            lines.append(f'  {node_id}: "{c.label}\\n[{tech}]" {{')
+            lines.append(f"  {node_id}: {_d2_node_label(c)} {{")
             lines.append(f'    style.fill: "{_C4_LIGHT}"')
             lines.append('    style.font-color: "#ffffff"')
             lines.append("")
             for sub_id, sub_label in _l3_subcomponents(c):
                 safe_sub = _safe_id(sub_id)
-                lines.append(f'    {safe_sub}: "{sub_label}" {{')
+                lines.append(f"    {safe_sub}: {d2_quoted(sub_label)} {{")
                 lines.append(f'      style.fill: "{_C4_LIGHT}"')
                 lines.append('      style.font-color: "#ffffff"')
                 lines.append("    }")
             lines.append("  }")
         else:
             fill = _C4_DB if c.service in _DB_SERVICES else _C4_LIGHT
-            lines.append(f'  {node_id}: "{c.label}\\n[{_tech_label(c)}]" {{')
+            lines.append(f"  {node_id}: {_d2_node_label(c)} {{")
             lines.append(f'    style.fill: "{fill}"')
             lines.append('    style.font-color: "#ffffff"')
             lines.append("  }")
@@ -220,7 +224,7 @@ def _d2_l3(spec: ArchSpec) -> str:
         tgt = f"{sys_id}.{_safe_id(conn.target)}"
         label = _edge_label(conn)
         if label:
-            lines.append(f"{src} -> {tgt}: {label}")
+            lines.append(f"{src} -> {tgt}: {d2_quoted(label)}")
         else:
             lines.append(f"{src} -> {tgt}")
 

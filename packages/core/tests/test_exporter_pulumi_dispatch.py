@@ -94,7 +94,9 @@ def test_unsupported_pulumi_resource_uses_a_fixed_notice(target, prefix, provide
         ("Acme-Inc.", "acme-inc."),
         ("App # primary", "app"),
         (" App\t#2 ", "app"),
+        (" App- ", "app-"),
         ("#1 App", "1-app"),
+        ("!!!", "cloudwright-stack"),
     ],
 )
 def test_pulumi_manifest_serializes_the_authored_description(tmp_path, target, runtime, name, project_slug):

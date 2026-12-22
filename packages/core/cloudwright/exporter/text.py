@@ -35,8 +35,14 @@ def hcl_quoted(value: object) -> str:
     return '"' + escaped.replace("${", "$${").replace("%{", "%%{") + '"'
 
 
+def d2_quoted(value: object) -> str:
+    """A double-quoted D2 string with no live substitution. A line feed stays a line break in the label."""
+    lines = ("" if value is None else str(value)).split("\n")
+    return '"' + "\\n".join(re.sub(r'[\\"$]', r"\\\g<0>", comment_text(line)) for line in lines) + '"'
+
+
 def comment_text(value: str | None) -> str:
-    """Text that stays on one comment line in Python, JavaScript and HCL."""
+    """Text that stays on one comment line in Python, JavaScript, HCL and D2."""
     return "".join(
         " " if unicodedata.category(char)[0] == "C" or char in "\u2028\u2029" else char for char in value or ""
     )

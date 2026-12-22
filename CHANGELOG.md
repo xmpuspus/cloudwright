@@ -11,14 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **Text from a spec stays text in a generated program.** Terraform, Pulumi TypeScript and Pulumi Python exports
-  escape names, labels, regions, services and config values in one place. Earlier versions could write that text into
-  the program as code. Upgrade before you export or preview a spec from a source that you do not trust.
+- **Text from a spec stays text in Terraform, Pulumi and D2 exports.** One module escapes names, labels, regions,
+  services and config values. Earlier versions could write that text into the export as code. Upgrade before you
+  export, preview or draw a spec from a source that you do not trust. SVG and PNG diagrams use the D2 export.
+- **The HTML report escapes the provider name next to the cost total.**
 - **The web API and the MCP server refuse a plan with a Terraform module block.** A module source in a request can
   point to code from any location. To plan a spec with modules, run `cloudwright plan` on a local file that you trust.
   Upgrade the core, web and MCP packages together.
-- **The web API and the MCP server run a Pulumi program only when the request sets `run_plan` to true.** Earlier
-  versions ignored the setting and ran a preview each time. Pulumi has no check that does not run the program.
+- **The web API and the MCP server do not run a Pulumi program when `run_plan` is false.** Earlier versions ignored the
+  setting and ran a preview each time. The default stays true in the web API and false in the MCP server.
 
 ### Fixed
 

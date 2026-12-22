@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from cloudwright.exporter.text import comment_text, d2_quoted
 from cloudwright.icons import get_category_color, get_icon_or_default, get_icon_url
 
 if TYPE_CHECKING:
@@ -54,11 +55,11 @@ def _render_node(c, indent: str, show_icons: bool) -> list[str]:
     d2_shape = _D2_SHAPE_MAP.get(icon.shape, "rectangle")
     node_id = _safe_id(c.id)
     provider_badge = f" [{c.provider.upper()}]" if c.provider else ""
-    lines = [f'{indent}{node_id}: "{c.label}{provider_badge}" {{']
+    lines = [f"{indent}{node_id}: {d2_quoted(c.label + provider_badge)} {{"]
     lines.append(f"{indent}  shape: {d2_shape}")
     if show_icons:
         icon_url = get_icon_url(c.provider, c.service)
-        lines.append(f"{indent}  icon: {icon_url}")
+        lines.append(f"{indent}  icon: {d2_quoted(icon_url)}")
     lines.append(f'{indent}  style.fill: "#1e293b"')
     lines.append(f'{indent}  style.stroke: "{color}"')
     lines.append(f'{indent}  style.font-color: "#F8FAFC"')
@@ -69,7 +70,7 @@ def _render_node(c, indent: str, show_icons: bool) -> list[str]:
 def render(spec: "ArchSpec", *, theme: str = "dark", show_boundaries: bool = True, show_icons: bool = True) -> str:
     lines: list[str] = []
     lines.append("# Designed with Cloudwright (https://github.com/xmpuspus/cloudwright)")
-    lines.append(f"# {spec.name}")
+    lines.append(f"# {comment_text(spec.name)}")
     lines.append("")
     lines.append("vars: {")
     lines.append("  d2-config: {")
@@ -97,7 +98,7 @@ def render(spec: "ArchSpec", *, theme: str = "dark", show_boundaries: bool = Tru
         for b in spec.boundaries:
             container_id = _safe_id(b.id)
             label = b.label or b.id
-            lines.append(f'{container_id}: "{label}" {{')
+            lines.append(f"{container_id}: {d2_quoted(label)} {{")
             for c in spec.components:
                 if comp_to_boundary.get(c.id) == b.id:
                     comp_container[c.id] = container_id
@@ -148,7 +149,7 @@ def render(spec: "ArchSpec", *, theme: str = "dark", show_boundaries: bool = Tru
         )
 
         if label:
-            lines.append(f"{src_path} -> {tgt_path}: {label} {{")
+            lines.append(f"{src_path} -> {tgt_path}: {d2_quoted(label)} {{")
         else:
             lines.append(f"{src_path} -> {tgt_path}: {{")
 

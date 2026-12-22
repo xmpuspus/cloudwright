@@ -47,6 +47,17 @@ def test_plan_route_refuses_module_declarations_before_terraform_starts(monkeypa
     assert response.json()["detail"] == "Terraform module declarations require planning from a trusted local file."
 
 
+@pytest.mark.parametrize("target", ["pulumi-python", "pulumi-ts"])
+def test_plan_route_does_not_run_a_pulumi_program_without_run_plan(monkeypatch, plan_client, target):
+    monkeypatch.setattr("cloudwright.planner.shutil.which", lambda tool: f"/fake/{tool}")
+    monkeypatch.setattr("cloudwright.planner._run", lambda *args: pytest.fail("The planner must not start a program"))
+    spec = {"name": "Plan", "components": [{"id": "store", "service": "s3", "provider": "aws", "label": "Store"}]}
+    response = plan_client.post("/api/plan", json={"spec": spec, "target": target, "run_plan": False})
+    assert response.status_code == 200
+    result = response.json()
+    assert result["available"] and not result["ok"] and not result["plan_ran"]
+
+
 def test_plan_route_explains_an_incompatible_core(monkeypatch, plan_client):
     monkeypatch.delattr("cloudwright.planner.plan_untrusted")
     response = plan_client.post("/api/plan", json={"spec": {}})

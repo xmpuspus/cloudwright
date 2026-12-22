@@ -88,9 +88,17 @@ def test_a_module_block_stops_an_untrusted_plan_and_not_a_local_plan(label, targ
 
 @pytest.mark.parametrize(
     ("target", "tool"),
-    [("pulumi", "pulumi-python"), (" Pulumi-Py ", "pulumi-python"), ("pulumi-typescript", "pulumi-ts")],
+    [
+        ("pulumi", "pulumi-python"),
+        (" Pulumi-Py ", "pulumi-python"),
+        ("pulumi-python", "pulumi-python"),
+        ("pulumi-ts", "pulumi-ts"),
+        ("pulumi-typescript", "pulumi-ts"),
+    ],
 )
 def test_an_untrusted_pulumi_program_runs_only_when_the_request_asks_for_a_preview(target, tool):
+    with mock.patch("cloudwright.planner.shutil.which", return_value=None):
+        assert not plan_untrusted(_spec(), target, run_plan=False, timeout=30).available
     with (
         mock.patch("cloudwright.planner.shutil.which", return_value="/fake/pulumi"),
         mock.patch("cloudwright.planner._run", return_value=subprocess.CompletedProcess([], 0, "", "")) as run,
@@ -105,7 +113,8 @@ def test_an_untrusted_pulumi_program_runs_only_when_the_request_asks_for_a_previ
             False,
         )
         assert "Set run_plan to true" in result.messages[0]
-        assert plan_untrusted(_spec(), target, run_plan=True, timeout=30).plan_ran
+        preview = plan_untrusted(_spec(), target, run_plan=True, timeout=30)
+        assert (preview.tool, preview.plan_ran) == (tool, True)
 
 
 def test_terraform_modules_accept_mixed_labels_and_ignore_entries_that_are_not_ids():

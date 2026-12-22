@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from cloudwright.exporter.text import comment_text, d2_quoted
+
 if TYPE_CHECKING:
     from cloudwright.spec import ArchSpec, DiffResult
 
@@ -44,7 +46,7 @@ def render_diff_d2(old_spec: "ArchSpec", new_spec: "ArchSpec", diff: "DiffResult
     changed_ids = {c.component_id for c in diff.changed}
 
     lines: list[str] = []
-    lines.append(f"# Diff: {old_spec.name} -> {new_spec.name}")
+    lines.append(f"# Diff: {comment_text(old_spec.name)} -> {comment_text(new_spec.name)}")
     lines.append("")
     lines.append("vars: {")
     lines.append("  d2-config: {")
@@ -81,7 +83,7 @@ def render_diff_d2(old_spec: "ArchSpec", new_spec: "ArchSpec", diff: "DiffResult
             label = comp.label
 
         provider_badge = f" [{comp.provider.upper()}]" if comp.provider else ""
-        lines.append(f'{node_id}: "{label}{provider_badge}" {{')
+        lines.append(f"{node_id}: {d2_quoted(label + provider_badge)} {{")
         lines.append("  shape: rectangle")
         lines.append(f'  style.fill: "{fill}"')
         lines.append(f'  style.stroke: "{stroke}"')
@@ -94,7 +96,7 @@ def render_diff_d2(old_spec: "ArchSpec", new_spec: "ArchSpec", diff: "DiffResult
             summary = _changed_summary(comp.id, diff.changed)
             if summary:
                 # D2 tooltip for change details
-                lines.append(f'  tooltip: "{summary}"')
+                lines.append(f"  tooltip: {d2_quoted(summary)}")
 
         lines.append("}")
 
@@ -174,9 +176,8 @@ def render_diff_d2(old_spec: "ArchSpec", new_spec: "ArchSpec", diff: "DiffResult
 
     # Summary annotation
     if diff.summary:
-        safe_summary = diff.summary.replace('"', "'")
         lines.append("")
-        lines.append(f'diff_summary: "{safe_summary}" {{')
+        lines.append(f"diff_summary: {d2_quoted(diff.summary)} {{")
         lines.append("  shape: text")
         lines.append('  style.font-color: "#94a3b8"')
         lines.append("}")

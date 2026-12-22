@@ -7,7 +7,7 @@ import json
 import tempfile
 import unittest
 from contextlib import redirect_stdout
-from http.client import IncompleteRead
+from http.client import IncompleteRead, RemoteDisconnected
 from pathlib import Path
 from tarfile import LNKTYPE, TarFile, TarInfo
 from unittest.mock import patch
@@ -200,6 +200,26 @@ class ReleaseWheelsTest(unittest.TestCase):
                 self.assertFalse(pending.exists())
                 cli = self.pypi_record("cloudwright-ai-cli")
 
+    def test_wrong_pypi_identity_or_unknown_file_never_stages_an_upload(self) -> None:
+        pending = self.candidate / "pending"
+        for change in (
+            lambda record: record["info"].update(version="1.10.0"),
+            lambda record: record["info"].update(name="cloudwright"),
+            lambda record: record["urls"][0].update(packagetype="sdist"),
+            lambda record: record["urls"].append({**record["urls"][0], "filename": "unreviewed.whl"}),
+        ):
+            record = self.pypi_record("cloudwright-ai-cli")
+            change(record)
+            with (
+                self.subTest(record=record),
+                patch.object(release_wheels, "fetch_record", side_effect=[None, record]),
+                self.assertRaises(ValueError),
+            ):
+                release_wheels.reconcile_pypi(
+                    self.paths, VERSION, pending, None, sdists=self.sdists, digests=self.digests
+                )
+            self.assertFalse(pending.exists())
+
     def test_pypi_cli_refuses_a_wheel_only_candidate_before_readback(self) -> None:
         candidate = self.candidate / "wheel-only"
         candidate.mkdir()
@@ -260,7 +280,7 @@ class ReleaseWheelsTest(unittest.TestCase):
     def test_transient_readback_is_retried(self) -> None:
         url = "https://pypi.org/pypi/cloudwright-ai/1.11.0/json"
         error = HTTPError(url, 503, "temporarily unavailable", None, None)
-        attempts = [error, IncompleteRead(b"", 32), io.BytesIO(b'{"record": true}')]
+        attempts = [error, IncompleteRead(b"", 32), RemoteDisconnected(), io.BytesIO(b'{"record": true}')]
         with (
             patch.object(release_wheels.time, "sleep"),
             patch.object(release_wheels, "urlopen", side_effect=attempts) as fetch,
@@ -277,6 +297,15 @@ class ReleaseWheelsTest(unittest.TestCase):
         ):
             release_wheels.reconcile_pypi(self.paths, VERSION, pending, None, sdists=self.sdists, digests=self.digests)
         self.assertFalse(pending.exists())
+
+    def test_exhausted_server_errors_are_not_an_absent_version(self) -> None:
+        error = HTTPError("https://pypi.org/pypi/cloudwright-ai/1.11.0/json", 503, "unavailable", None, None)
+        with (
+            patch.object(release_wheels.time, "sleep"),
+            patch.object(release_wheels, "urlopen", side_effect=error),
+            self.assertRaises(HTTPError),
+        ):
+            release_wheels.fetch_record(error.url, wait_for_version=False)
 
     def test_non_object_response_is_not_an_absent_version(self) -> None:
         url = "https://pypi.org/pypi/cloudwright-ai/1.11.0/json"

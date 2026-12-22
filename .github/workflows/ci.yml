@@ -10,6 +10,9 @@ on:
       release-artifact:
         description: Verified distributions for a tag run
         value: ${{ jobs.build.outputs.release-artifact }}
+      manifest-sha256:
+        description: Digest of the manifest for the verified distributions
+        value: ${{ jobs.build.outputs.manifest-sha256 }}
 
 jobs:
   lint:
@@ -104,6 +107,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       release-artifact: ${{ steps.distributions.outputs.artifact-name }}
+      manifest-sha256: ${{ steps.distributions.outputs.manifest-sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -141,6 +145,7 @@ jobs:
           python scripts/release_wheels.py inspect --require-sdists --version "$version" --revision "$revision" \
             --frontend packages/web/frontend/dist "$candidate" >> "$GITHUB_STEP_SUMMARY"
           echo "artifact-name=cloudwright-ci-distributions-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "manifest-sha256=$(sha256sum "$candidate/manifest.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Save the verified distributions for the tag publisher
         if: github.ref_type == 'tag'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -148,4 +153,4 @@ jobs:
           name: ${{ steps.distributions.outputs.artifact-name }}
           path: ${{ runner.temp }}/ci-distributions/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30

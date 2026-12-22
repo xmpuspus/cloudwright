@@ -12,7 +12,7 @@ import sys
 import time
 import tomllib
 from email.parser import BytesParser
-from http.client import IncompleteRead
+from http.client import HTTPException
 from pathlib import Path
 from tarfile import TarError, TarFile
 from tempfile import TemporaryDirectory
@@ -200,7 +200,7 @@ def fetch_record(url: str, *, wait_for_version: bool, filenames: frozenset[str] 
                     return None
             elif exc.code not in {429, 500, 502, 503, 504} or delay == delays[-1]:
                 raise
-        except (URLError, TimeoutError, IncompleteRead):
+        except (URLError, ConnectionError, TimeoutError, HTTPException):
             if delay == delays[-1]:
                 raise
     raise RuntimeError(f"Could not read {url}")
@@ -244,8 +244,8 @@ def reconcile_pypi(
             pending.extend(pair)
             continue
         available = {item["filename"] for item in record["urls"]}
-        if not available & filenames:
-            raise ValueError(f"PyPI {name} {version} has none of this release's expected artifacts")
+        if not available or available - filenames:
+            raise ValueError(f"PyPI {name} {version} has files outside this release's tested artifacts")
         for item in pair:
             if item.name not in available and not verify_only:
                 pending.append(item)
@@ -364,5 +364,5 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except (IncompleteRead, KeyError, OSError, TarError, ValueError) as error:
+    except (HTTPException, KeyError, OSError, TarError, ValueError) as error:
         sys.exit(f"Release verification failed: {error}")

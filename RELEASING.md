@@ -64,8 +64,8 @@ git push origin vX.Y.Z
 ```
 
 Pushing a `v*` tag triggers `.github/workflows/publish.yml`, which re-runs the full CI
-workflow and then builds and publishes all four wheels to PyPI using the
-`PYPI_API_TOKEN` repository secret.
+workflow and publishes the four wheels and four source archives that CI checked. If the
+publish job fails, select **Re-run failed jobs** within 30 days. Never upload files by hand.
 
 Watch the run:
 

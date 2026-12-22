@@ -55,7 +55,13 @@ _INVALID_CONFIG_RE = re.compile(
 _PROVIDER_SCHEMA_RE = re.compile("|".join(map(re.escape, _PROVIDER_SCHEMA_TITLES)), _TOOL_TEXT)
 _VARIABLES_RE = re.compile(r"No value for required variable|not set, and has no\s*default", _TOOL_TEXT)
 _PULUMI_CONFIG_RE = re.compile(r"Missing required configuration variable", _TOOL_TEXT)
-_CREDENTIALS_RE = re.compile(r"\bcredential|authenticat|access key|accessdenied|unauthorized|forbidden", _TOOL_TEXT)
+# Without credentials, the AWS provider looks for a role on an EC2 host. The timeout of that search is not an outage.
+_NO_CREDENTIALS_RE = re.compile(r"no EC2 IMDS role found", _TOOL_TEXT)
+_CREDENTIALS_RE = re.compile(
+    r"\bcredential|authenticat|access key|accessdenied|unauthorized|forbidden|"
+    r"build authorizer|subscription_id. is a required",
+    _TOOL_TEXT,
+)
 _SETUP_AUTH_RE = re.compile(r"\b(?:E40[13]|HTTP(?:/\d(?:\.\d)?)?\s+40[13])\b", _TOOL_TEXT)
 _NETWORK_RE = re.compile(
     r"dial tcp|network is unreachable|connection (?:refused|reset)|no such host|"
@@ -85,7 +91,7 @@ _CLOUD_CRED_PREFIXES = (
 # settings below pass, so a partial run cannot report a complete preview.
 _TOOL_SETTING_RE = re.compile(
     r"TF_(?:VAR_.+|TOKEN_.+|REGISTRY_.+|CLI_CONFIG_FILE|PLUGIN_CACHE_DIR)|"
-    r"PULUMI_(?:ACCESS_TOKEN|CONFIG_PASSPHRASE|CONFIG_PASSPHRASE_FILE|HOME)"
+    r"PULUMI_(?:ACCESS_TOKEN|CONFIG_.+|HOME|OPTION_CONFIG_FILE)"
 )
 _SECRET_KEY_RE = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.I)
 
@@ -311,6 +317,8 @@ def _diagnostic(
         output, titles = _terraform_errors(output)
     elif name == "pulumi preview":
         output = _PULUMI_WARNING_RE.sub("", output.rpartition("\nDiagnostics:\n")[2])
+    # Terraform wraps long lines, so a line break can split a phrase.
+    output = re.sub(r"[\s│]+", " ", output)
 
     def found(pattern: re.Pattern[str]) -> list[str]:
         return [match[match.lastindex or 0] for match in pattern.finditer(output)]
@@ -320,6 +328,9 @@ def _diagnostic(
     )
     no_schemas = PlanStep(
         "unavailable", f"{name} could not load the provider schemas.", "provider_schema_unavailable", seconds
+    )
+    credentials = PlanStep(
+        "blocked", f"{name} needs valid provider credentials or permissions.", "credentials", seconds
     )
     causes = [
         ([title for title in titles if title in _INVALID_CONFIG_TITLES], invalid),
@@ -332,6 +343,7 @@ def _diagnostic(
             found(_PULUMI_CONFIG_RE) if name == "pulumi preview" else [],
             PlanStep("blocked", "Pulumi preview needs stack configuration.", "missing_configuration", seconds),
         ),
+        (found(_NO_CREDENTIALS_RE), credentials),
         (
             found(_NETWORK_RE),
             PlanStep("unavailable", f"{name} could not reach a network dependency.", "network", seconds),
@@ -345,10 +357,7 @@ def _diagnostic(
                 seconds,
             ),
         ),
-        (
-            found(_CREDENTIALS_RE),
-            PlanStep("blocked", f"{name} needs valid provider credentials or permissions.", "credentials", seconds),
-        ),
+        (found(_CREDENTIALS_RE), credentials),
         (found(_PROVIDER_SCHEMA_RE), no_schemas),
         (found(_INVALID_CONFIG_RE), invalid),
     ]
@@ -622,6 +631,9 @@ def plan_pulumi(
         try:
             backend.mkdir()
             home = _pulumi_home(tmp, env)
+            if config := env.pop("PULUMI_OPTION_CONFIG_FILE", None):
+                # Pulumi writes a salt into this file, so it gets a copy.
+                shutil.copy(config, Path(tmp) / "Pulumi.dev.yaml")
         except OSError:
             return _workspace_failure(tool, run_plan=True, validation=validation)
         env.update(

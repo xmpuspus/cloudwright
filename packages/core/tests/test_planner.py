@@ -64,7 +64,10 @@ def test_settings_that_can_narrow_a_run_never_reach_the_tool(monkeypatch, tmp_pa
         *("TF_DATA_DIR", "TF_EXCLUDE", "TF_FUTURE_OPTION", "PULUMI_OPTION_TARGET", "PULUMI_OPTION_REMOTE"),
         *("PULUMI_STACK", "PULUMI_FUTURE_OPTION", "ANTHROPIC_API_KEY"),
     )
-    safe = ("TF_VAR_region", "TF_TOKEN_app_terraform_io", "TF_CLI_CONFIG_FILE", "TF_PLUGIN_CACHE_DIR", "AWS_PROFILE")
+    safe = (
+        *("TF_VAR_region", "TF_TOKEN_app_terraform_io", "TF_CLI_CONFIG_FILE", "TF_PLUGIN_CACHE_DIR", "AWS_PROFILE"),
+        "PULUMI_CONFIG_PLANTEST_DBPASSWORD",
+    )
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
     for variable in (*unsafe, *safe):
@@ -261,6 +264,14 @@ def test_letter_case_and_look_alike_letters_do_not_hide_text_from_the_spec():
             'Error: Missing value\n\nThe root module input variable "region" is not set, and has no\ndefault value.\n',
             ("blocked", "missing_variables"),
         ),
+        (
+            "terraform plan",
+            "Error: failed to refresh cached credentials, no EC2 IMDS role\nfound, context deadline exceeded\n",
+            ("blocked", "credentials"),
+        ),
+        ("terraform plan", "Error: checking credentials: dial\ntcp: lookup failed\n", ("unavailable", "network")),
+        ("terraform plan", "Error: `subscription_id` is a required provider property\n", ("blocked", "credentials")),
+        ("terraform plan", "Error: unable to build authorizer for Resource Manager\n", ("blocked", "credentials")),
     ],
 )
 def test_text_from_the_tool_selects_the_reason(name, output, expected):
@@ -367,6 +378,25 @@ def test_pulumi_reuses_installed_plugins_and_keeps_them(monkeypatch, tmp_path, i
         assert plan(_spec(), "pulumi-ts").ok
     assert set(found) == {installed}
     assert plugin.is_file() == installed
+
+
+def test_pulumi_gets_a_copy_of_the_stack_config_file(monkeypatch, tmp_path):
+    config = tmp_path / "stack.yaml"
+    config.write_text("plantest:dbPassword")
+    monkeypatch.setenv("PULUMI_OPTION_CONFIG_FILE", str(config))
+
+    def runner(cmd, cwd, timeout, env):
+        copy = Path(cwd) / "Pulumi.dev.yaml"
+        assert copy.read_text().startswith("plantest:dbPassword") and "PULUMI_OPTION_CONFIG_FILE" not in env
+        copy.write_text("plantest:dbPassword and the salt that Pulumi adds")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    with (
+        mock.patch("cloudwright.planner.shutil.which", side_effect=lambda tool: tool),
+        mock.patch("cloudwright.planner._run", side_effect=runner),
+    ):
+        assert plan(_spec(), "pulumi-ts").ok
+    assert config.read_text() == "plantest:dbPassword"
 
 
 def _module_instance(**changes) -> dict:

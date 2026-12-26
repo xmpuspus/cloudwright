@@ -8,8 +8,10 @@ from pathlib import Path
 
 import pytest
 import yaml
+from cloudwright.migration import EvidenceEvaluator, run_demo
 from cloudwright_cli.commands import migrate_cmd
 from cloudwright_cli.main import app
+from rich.console import Console
 from typer.testing import CliRunner
 
 runner = CliRunner()
@@ -106,6 +108,53 @@ def test_migrate_verify_returns_nonzero_for_missing_blocking_evidence(tmp_path: 
     payload = json.loads(result.output)["data"]
     assert payload["evidence_pack"]["closed"] is False
     assert payload["evidence_pack"]["blocking_failures"] == 1
+
+
+def test_migrate_verify_locates_each_evidence_exception(tmp_path: Path):
+    demo = run_demo()
+    demo.evidence.observations = [
+        obs for obs in demo.evidence.observations if obs.criterion_id != "subscriber-record-parity"
+    ]
+    rollback = next(obs for obs in demo.evidence.observations if obs.criterion_id == "wave-2-rollback-ready")
+    rollback.value = False
+    evidence = tmp_path / "evidence.yaml"
+    evidence.write_text(demo.evidence.to_yaml())
+    project = tmp_path / "project.yaml"
+    project.write_text(demo.project.to_yaml())
+    args = ["migrate", "verify", str(project), str(evidence)]
+
+    human = runner.invoke(app, args, env={"COLUMNS": "160"})
+    assert human.exit_code == 2
+    assert "20 passed | 1 failed | 1 missing | 2 blocking" in human.output
+    assert "Wave 2" in human.output and "Failed" in human.output
+    assert "Need wave_2_rollback_ready is true from change-record" in human.output
+    assert "Wave 5" in human.output and "Missing" in human.output
+    assert "Need subscriber_record_parity_percent >= 100 percent from reconciliation-job" in human.output
+
+    receipt = tmp_path / "receipt.yaml"
+    machine = runner.invoke(app, ["--json", *args, "-o", str(receipt)])
+    assert machine.exit_code == 2
+    expected = EvidenceEvaluator().evaluate(demo.assessment, demo.evidence).as_dict()
+    assert json.loads(machine.output)["data"] == {"evidence_pack": expected}
+    assert yaml.safe_load(receipt.read_text()) == expected
+
+
+def test_project_wide_advisory_exception_keeps_its_scope(monkeypatch):
+    demo = run_demo()
+    criterion = next(item for item in demo.assessment.assurance.criteria if item.id == "subscriber-record-parity")
+    criterion.wave = None
+    criterion.blocking = False
+    demo.evidence.observations = [obs for obs in demo.evidence.observations if obs.criterion_id != criterion.id]
+    pack = EvidenceEvaluator().evaluate(demo.assessment, demo.evidence)
+    console = Console(width=160)
+    monkeypatch.setattr(migrate_cmd, "console", console)
+
+    with console.capture() as capture:
+        migrate_cmd._render_evidence(pack, demo.assessment)
+    output = capture.get()
+    assert "Ready to close" in output and "0 blocking" in output
+    assert "Project-wide" in output and "Advisory" in output and "Missing" in output
+    assert "Wave 5" not in output
 
 
 def test_migrate_verify_rejects_a_client_supplied_assessment(tmp_path: Path):

@@ -10,9 +10,12 @@ from typing import Annotated
 
 import typer
 import yaml
+from cloudwright.exporter.text import plain_text
 from cloudwright.migration import (
+    AcceptanceCriterion,
     EvidenceEvaluator,
     EvidenceInput,
+    EvidencePack,
     MigrationAssessment,
     MigrationPlanner,
     MigrationProject,
@@ -24,6 +27,7 @@ from cloudwright.migration.packs import list_packs
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 
 from cloudwright_cli.output import (
     emit_stream,
@@ -215,7 +219,19 @@ def _render_assessment(assessment: MigrationAssessment) -> None:
     console.print(costs)
 
 
-def _render_evidence(evidence_pack) -> None:
+def _required_observation(criterion: AcceptanceCriterion) -> str:
+    if criterion.comparator == "true":
+        condition = "is true"
+    elif criterion.comparator == "zero":
+        condition = "= 0"
+    else:
+        operator = {"eq": "=", "gte": ">=", "lte": "<="}[criterion.comparator]
+        condition = f"{operator} {plain_text(repr(criterion.target_value))}"
+    target = f"{plain_text(criterion.metric)} {condition} {plain_text(criterion.unit)}".rstrip()
+    return f"Need {target} from {plain_text(criterion.required_evidence)}"
+
+
+def _render_evidence(evidence_pack: EvidencePack, assessment: MigrationAssessment) -> None:
     title = "Ready to close" if evidence_pack.closed else "Blocked"
     color = "green" if evidence_pack.closed else "red"
     console.print(
@@ -234,8 +250,16 @@ def _render_evidence(evidence_pack) -> None:
         table.add_column("Gate")
         table.add_column("Status")
         table.add_column("Detail")
+        criteria = {criterion.id: criterion for criterion in assessment.assurance.criteria}
         for result in exceptions:
-            table.add_row(result.criterion_id, "Blocking" if result.blocking else "Advisory", result.detail)
+            criterion = criteria[result.criterion_id]
+            scope = f"Wave {criterion.wave}" if criterion.wave is not None else "Project-wide"
+            outcome = "Missing" if result.actual is None else "Failed"
+            impact = "Blocking" if result.blocking else "Advisory"
+            detail = _required_observation(criterion)
+            if result.actual is not None:
+                detail = f"{plain_text(result.detail)}\n{detail}"
+            table.add_row(Text(f"{scope}\n{result.criterion_id}"), f"{outcome}\n{impact}", Text(detail))
         console.print(table)
 
 
@@ -302,7 +326,7 @@ def verify_migration(
         if is_json_mode(ctx):
             _emit_machine(ctx, {"evidence_pack": evidence_pack.as_dict()})
         else:
-            _render_evidence(evidence_pack)
+            _render_evidence(evidence_pack, assessment)
             if output:
                 console.print(f"Evidence pack written to {output}")
         if not evidence_pack.closed:
@@ -332,7 +356,7 @@ def migration_demo(ctx: typer.Context) -> None:
             f"({len(result.assessment.transition.waves)} waves)"
         )
         _render_assessment(result.assessment)
-        _render_evidence(result.evidence_pack)
+        _render_evidence(result.evidence_pack, result.assessment)
     except typer.Exit:
         raise
     except Exception as exc:

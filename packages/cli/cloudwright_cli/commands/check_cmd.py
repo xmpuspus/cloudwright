@@ -101,7 +101,10 @@ def _print_review(report: ChangeReview) -> None:
     if hasattr(sys.stdout, "reconfigure"):
         # A console such as cp1252 cannot write all design text, and a crash would exit 1.
         sys.stdout.reconfigure(errors="backslashreplace")
-    typer.echo(report.summary_line())
+    summary = report.summary_line()
+    if report.pricing_inputs.saved:
+        summary += " Cost basis: saved quotes (not repriced)."
+    typer.echo(summary)
     for change in report.changes:
         # After plain_text, which would escape the ">" of the arrow.
         path = plain_text(repr(".".join(change.path))).replace("→", "->")

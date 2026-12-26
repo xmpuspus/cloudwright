@@ -234,6 +234,24 @@ def test_check_writes_to_a_console_that_lacks_a_character(tmp_path):
     assert "web->db" in result.stdout and " -> " in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("head", "flags", "price"),
+    [
+        ("head-saved", ["--saved"], "+0.00 USD/month"),
+        ("head-fresh", ["--saved"], "monthly change unknown"),
+        ("head-saved", [], "+140.16 USD/month in priced subtotals"),
+    ],
+)
+def test_check_human_summary_identifies_saved_quotes(head, flags, price):
+    result = run_human_check(FIXTURES / "base.yaml", FIXTURES / f"{head}.yaml", *flags)
+    assert result.returncode == 0, result.stderr
+    summary = result.stdout.splitlines()[0]
+    assert price in summary
+    assert ("Cost basis: saved quotes (not repriced)." in summary) == bool(flags)
+    if head == "head-fresh":
+        assert "+0.00" not in summary
+
+
 def test_check_tells_a_person_each_fact_once():
     result = run_human_check(FIXTURES / "base.yaml", FIXTURES / "head-saved.yaml", "--require", "preview")
     assert result.returncode == 1

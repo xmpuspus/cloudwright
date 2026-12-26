@@ -3,6 +3,8 @@
 *Design a cloud architecture or plan a migration. Get costs, controls, code, and checked evidence.*
 
 [![PyPI](https://img.shields.io/pypi/v/cloudwright-ai.svg)](https://pypi.org/project/cloudwright-ai/) [![CI](https://github.com/xmpuspus/cloudwright/actions/workflows/ci.yml/badge.svg)](https://github.com/xmpuspus/cloudwright/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Python 3.12+](https://img.shields.io/pypi/pyversions/cloudwright-ai)](https://pypi.org/project/cloudwright-ai/) [![xmpuspus/cloudwright MCP server](https://glama.ai/mcp/servers/xmpuspus/cloudwright/badges/score.svg)](https://glama.ai/mcp/servers/xmpuspus/cloudwright)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-xmpuspus-cloudwright-2dac966c/badge.svg)](https://www.tensorblock.co/mcp/servers/github-xmpuspus-cloudwright-2dac966c)
+
 
 <p align="center"><img src="examples/cloudwright-hero.gif" alt="An earlier Cloudwright demo shows architecture setup, cost estimates, HIPAA and SOC 2 control IDs, and Terraform validation." width="820"></p>
 

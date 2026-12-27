@@ -8,6 +8,7 @@ from io import StringIO
 
 import pytest
 from cloudwright.cost import CostEngine
+from cloudwright.focus import to_focus_csv
 from cloudwright.spec import ArchSpec, Component, Connection, CostEstimate
 from cloudwright_cli.main import app
 from typer.testing import CliRunner
@@ -32,7 +33,7 @@ def _cost(tmp_path, spec, *args, switches=(), command="cost"):
     path.write_text(spec.to_yaml())
     result = CliRunner().invoke(app, [*switches, command, str(path), *args], env={"COLUMNS": "160"})
     assert result.exit_code == 0, result.output
-    return result.output
+    return result.stdout
 
 
 def test_cost_reprices_a_saved_quote_unless_saved_is_requested(tmp_path):
@@ -209,20 +210,50 @@ def test_cost_says_which_value_the_exporters_refuse(tmp_path, command, service, 
     assert json.loads(result.output)["error"]["message"] == f"{reason} Check part."
 
 
-def test_a_focus_export_warns_about_a_part_without_a_price(tmp_path):
+@pytest.mark.parametrize(
+    ("case", "saved", "to_file"),
+    [
+        ("complete", False, False),
+        ("transfer-only", False, True),
+        ("unpriced-only", False, False),
+        ("mixed", True, False),
+        ("zero", True, True),
+    ],
+)
+def test_focus_csv_estimate_and_coverage(tmp_path, case, saved, to_file):
+    unknown_part = case in {"unpriced-only", "mixed"}
+    unknown_transfer = case in {"transfer-only", "mixed"}
     spec = _spec()
-    spec.components[0].config["instance_type"] = "m5.unlisted"
+    if unknown_part:
+        spec.components[0].config["instance_type"] = "m5.unlisted"
+    if unknown_transfer:
+        spec.connections[0].estimated_monthly_gb = None
+    if case == "zero":
+        for component in spec.components:
+            component.config["count"] = 0
+    priced = CostEngine().price(spec, require_known=True)
     path = tmp_path / "spec.yaml"
-    path.write_text(spec.to_yaml())
+    path.write_text((priced if saved else spec).to_yaml())
+    args = ["cost", str(path), "--focus"]
+    if saved:
+        args.append("--saved")
+    destination = tmp_path / "estimate.csv"
+    if to_file:
+        args.extend(["-o", str(destination)])
 
-    result = CliRunner().invoke(app, ["cost", str(path), "--focus"])
+    result = CliRunner().invoke(app, args)
 
-    assert [row["ResourceId"] for row in csv.DictReader(StringIO(result.stdout))] == ["api"]
-    assert "the CSV has no row for web" in " ".join(result.stderr.split())
-
-    path.write_text(_spec().to_yaml())
-    complete = CliRunner().invoke(app, ["cost", str(path), "--focus"])
-    assert len(complete.stdout.splitlines()) == 3 and complete.stderr == ""
+    assert result.exit_code == 0, result.output
+    exported = destination.read_text() if to_file else result.stdout
+    assert exported == to_focus_csv(priced.cost_estimate)
+    diagnostics = " ".join(result.stderr.split())
+    assert "modeled estimates, not invoiced charges" in diagnostics
+    assert ("the CSV has no row for web" in diagnostics) == unknown_part
+    assert ("excludes transfer costs for 1 connection." in diagnostics) == unknown_transfer
+    rows = list(csv.DictReader(StringIO(exported)))
+    assert [row["ResourceId"] for row in rows] == (["api"] if unknown_part else ["web", "api"])
+    if case == "zero":
+        assert all(float(row["BilledCost"]) == 0 for row in rows)
 
 
 def test_the_compare_tables_show_text_in_square_brackets(tmp_path):

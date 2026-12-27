@@ -4,7 +4,7 @@ FOCUS (FinOps Open Cost and Usage Specification) defines a standard schema for
 cloud billing data. Spec: https://focus.finops.org/
 
 Column mapping:
-    BilledCost          — actual monthly charge for this line item
+    BilledCost          — modeled monthly cost for this line item
     EffectiveCost       — same as BilledCost (no amortisation applied here)
     ServiceName         — cloud service name (e.g. "ec2", "rds")
     ServiceCategory     — FOCUS category inferred from service name
@@ -152,7 +152,7 @@ def _cell(text: str) -> str:
 
 
 def to_focus_csv(estimate: CostEstimate, pricing_tier: str = "on_demand") -> str:
-    """Serialise a CostEstimate to a FOCUS 1.0 compliant CSV string.
+    """Serialise modeled monthly costs using FOCUS 1.0 column names.
 
     Each line item in estimate.breakdown becomes one row. The data-transfer
     sub-total is added as a synthetic "DataTransfer" service row when non-zero.

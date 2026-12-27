@@ -40,7 +40,7 @@ def cost(
     ] = False,
     focus: Annotated[
         bool,
-        typer.Option("--focus", help="Output cost data as FinOps FOCUS 1.0 CSV."),
+        typer.Option("--focus", help="Export modeled monthly costs as FOCUS 1.0 CSV."),
     ] = False,
     output: Annotated[
         Path | None,
@@ -83,11 +83,16 @@ def cost(
             console.print(f"FOCUS CSV written to {output}")
         else:
             sys.stdout.write(csv_text)
+        err_console.print("FOCUS CSV amounts are modeled estimates, not invoiced charges.")
         if spec.cost_estimate.unpriced_components:
             parts = escape(", ".join(spec.cost_estimate.unpriced_components))
             err_console.print(
                 f"[yellow]Warning:[/yellow] the CSV has no row for {parts}, because the price is unknown."
             )
+        omitted = len(spec.cost_estimate.omitted_transfer_connections)
+        if omitted:
+            noun = "connection" if omitted == 1 else "connections"
+            err_console.print(f"[yellow]Warning:[/yellow] the estimate excludes transfer costs for {omitted} {noun}.")
         return
 
     if is_json_mode(ctx):

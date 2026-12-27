@@ -810,7 +810,7 @@ Full per-harness matrix in [integrations.md](integrations.md).
 | `compliance` | `--oscal` / `-O` | Also emit an OSCAL 1.1.2 component-definition JSON (to `<output>.oscal.json` when `--output` is set, else stdout). |
 | `compliance` | `--traceability` | Print the chain component -> Terraform resource -> framework control ID -> status. |
 | `cost` | `--carbon` | Include a design-time carbon (kg CO2e/month) estimate. |
-| `cost` | `--focus` | Emit a FinOps FOCUS-spec CSV of the cost line items (`-o file.csv` or stdout). |
+| `cost` | `--focus` | Export modeled monthly costs as CSV (`-o file.csv` or stdout). The FOCUS `BilledCost` and `EffectiveCost` columns contain estimates. Stderr reports unpriced components and omitted transfers. |
 | `export` | `--format opentofu` | Alias for the Terraform HCL target (OpenTofu-compatible). `tofu`/`terraform` for `plan` is auto-detected; override with `CLOUDWRIGHT_TF_BINARY`. |
 | `drift` | `--remediate` | Turn detected drift into a read-only remediation preview: diff -> cost delta -> quality delta -> terraform/tofu plan. |
 

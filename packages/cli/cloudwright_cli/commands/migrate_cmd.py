@@ -184,10 +184,16 @@ def _render_assessment(assessment: MigrationAssessment) -> None:
     console.print(
         Panel(
             f"{len(transition.waves)} waves | {len(assessment.assurance.criteria)} gates | {state}",
-            title=assessment.project_name,
+            title=Text(plain_text(assessment.project_name)),
             border_style="green" if transition.complete else "yellow",
         )
     )
+    console.print(Text(f"Assessment ID: {assessment.assessment_id}"), soft_wrap=True)
+    if transition.warnings:
+        console.print("Plan warnings")
+        for warning in transition.warnings:
+            console.print(Text(f"- {plain_text(warning)}"))
+
     waves = Table(title="Migration waves")
     waves.add_column("Wave")
     waves.add_column("Actions")
@@ -196,7 +202,7 @@ def _render_assessment(assessment: MigrationAssessment) -> None:
     for wave in transition.waves:
         waves.add_row(
             wave.name,
-            ", ".join(action.source_name for action in wave.actions),
+            Text(", ".join(plain_text(action.source_name) for action in wave.actions)),
             ", ".join(wave.prerequisites) or "None",
             str(len(wave.gate_ids)),
         )
@@ -213,7 +219,7 @@ def _render_assessment(assessment: MigrationAssessment) -> None:
         ("Monthly savings", savings),
         ("Net migration cost", economics.net_migration_cost),
     ):
-        costs.add_row(label, f"{economics.currency} {value:,.2f}")
+        costs.add_row(label, Text(f"{plain_text(economics.currency)} {value:,.2f}"))
     if economics.payback_months is not None:
         costs.add_row("Payback", f"{economics.payback_months:,.2f} months")
     console.print(costs)
@@ -302,7 +308,7 @@ def plan_migration(
             return
         _render_assessment(assessment)
         if output:
-            console.print(f"Assessment written to {output}")
+            console.print(Text(f"Assessment written to {plain_text(str(output))}"))
     except typer.Exit:
         raise
     except Exception as exc:

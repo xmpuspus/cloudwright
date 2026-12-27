@@ -330,6 +330,44 @@ class TestCarbonEstimate:
         assert "pue" in result["assumptions"]
         assert "disclaimer" in result["assumptions"]
 
+    @pytest.mark.parametrize(
+        ("region", "factor", "basis", "defaulted"),
+        [
+            ("  US-WEST-2  ", 130.0, "exact region (us-west-2)", False),
+            ("us-west-demo", 170.0, "prefix fallback (us-west)", False),
+            ("unmapped", 436.0, "global fallback", False),
+            (None, 380.0, "exact region (us-east-1)", True),
+            ("us-east-1", 380.0, "exact region (us-east-1)", False),
+        ],
+    )
+    def test_grid_factor_basis(self, region, factor, basis, defaulted):
+        from cloudwright.carbon import estimate_carbon
+
+        fields = {"region": region} if region is not None else {}
+        result = estimate_carbon(ArchSpec(name="Grid factor", **fields))
+        assert result["grid_intensity_g_per_kwh"] == factor
+        assert result["assumptions"]["grid_intensity_basis"] == basis
+        assert result["assumptions"]["region_defaulted"] is defaulted
+
+    def test_power_basis_follows_the_selected_wattage(self):
+        from cloudwright.carbon import estimate_carbon
+
+        spec = self._simple_carbon_spec()
+        spec.components[0].config["count"] = 2
+        spec.components.extend(
+            [
+                Component(id="net", label="Network", service="vpc", provider="aws", tier=1),
+                Component(id="other", label="Other", service="unlisted", provider="aws", tier=9),
+            ]
+        )
+        result = estimate_carbon(spec)
+        assert [(row["power_basis"], row["watts"]) for row in result["breakdown"]] == [
+            ("tier 2", 160.0),
+            ("service", 100.0),
+            ("service", 0.0),
+            ("default", 60.0),
+        ]
+
     def test_empty_spec_returns_zero(self):
         from cloudwright.carbon import estimate_carbon
 

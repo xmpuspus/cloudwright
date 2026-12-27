@@ -286,3 +286,10 @@ def test_the_compare_table_shows_each_difference_in_a_narrow_terminal(tmp_path):
 
     text = "".join(line.strip("│┃ ").split("│")[-1].strip() for line in shown.splitlines())
     assert "m5.unlisted-size" in text.replace(" ", "") and "…" not in text
+
+
+def test_carbon_explains_the_global_grid_fallback(tmp_path):
+    output = _cost(tmp_path, _spec(region="unmapped"), "--carbon")
+    assert "Grid factor: global fallback" in output
+    assert "Power basis" in output
+    assert "Modeled operational emissions from electricity use." in output

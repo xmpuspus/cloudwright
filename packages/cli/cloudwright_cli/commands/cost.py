@@ -243,6 +243,7 @@ def _print_carbon_table(spec: ArchSpec, carbon: dict) -> None:
     table = Table(title=f"Carbon Estimate — {escape(spec.name)} ({escape(carbon['region'])})")
     table.add_column("Component", style="cyan")
     table.add_column("Service")
+    table.add_column("Power basis")
     table.add_column("Watts", justify="right")
     table.add_column("kWh/mo", justify="right")
     table.add_column("kgCO2e/mo", justify="right")
@@ -251,6 +252,7 @@ def _print_carbon_table(spec: ArchSpec, carbon: dict) -> None:
         table.add_row(
             item["component_id"],
             escape(item["service"]),
+            item["power_basis"],
             f"{item['watts']:.1f}",
             f"{item['kwh_per_month']:.2f}",
             f"{item['kg_co2e_per_month']:.3f}",
@@ -262,4 +264,7 @@ def _print_carbon_table(spec: ArchSpec, carbon: dict) -> None:
         f"[dim](grid: {carbon['grid_intensity_g_per_kwh']} gCO2e/kWh, "
         f"PUE: {carbon['assumptions']['pue']})[/dim]"
     )
-    console.print(f"[dim]{carbon['assumptions']['disclaimer']}[/dim]")
+    assumptions = carbon["assumptions"]
+    region_note = " (default region)" if assumptions["region_defaulted"] else ""
+    console.print(f"Grid factor: {assumptions['grid_intensity_basis']}{region_note}")
+    console.print(f"[dim]{assumptions['scope']} {assumptions['disclaimer']}[/dim]")

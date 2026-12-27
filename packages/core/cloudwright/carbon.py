@@ -1,9 +1,7 @@
 """Carbon footprint estimator for ArchSpec components.
 
-All numbers are estimates based on publicly available data. Sources:
-- Grid carbon intensity: IEA Electricity Map averages (2023), gCO2eq/kWh
-- Power draw per component tier: AWS/GCP sustainability reports + ACEEE estimates
-- PUE (power usage effectiveness): 1.12 (hyperscale cloud avg, Google/AWS 2023 reports)
+Models operational electricity emissions using built-in grid factors and assumed
+component power draws, hours per month and power usage effectiveness (PUE).
 
 Usage:
     from cloudwright.carbon import estimate_carbon
@@ -19,7 +17,6 @@ from cloudwright.spec import ArchSpec
 
 # ---------------------------------------------------------------------------
 # Grid carbon intensity by region (gCO2eq/kWh).
-# Source: IEA Electricity Map regional averages, 2023.
 # Matched by prefix; unknown regions fall back to a global average.
 # ---------------------------------------------------------------------------
 _GRID_INTENSITY: dict[str, float] = {
@@ -103,16 +100,15 @@ _GRID_INTENSITY_PREFIXES: list[tuple[str, float]] = [
     ("southafricanorth", 840.0),
 ]
 
-# Global average fallback (IEA 2023 global electricity mix)
+# Built-in global fallback
 _GLOBAL_AVG_INTENSITY = 436.0  # gCO2eq/kWh
 
-# Cloud PUE — hyperscale average across AWS, GCP, Azure (2023 sustainability reports)
+# Assumed cloud PUE
 _CLOUD_PUE = 1.12
 
 # ---------------------------------------------------------------------------
 # Power draw (Watts) per component tier.
-# Rough mid-point from ACEEE cloud lifecycle assessments and AWS sustainability
-# whitepapers. "tier" here maps to the spec's component tier field.
+# The tier is the spec's component tier field.
 # ---------------------------------------------------------------------------
 _TIER_WATTS: dict[int, float] = {
     0: 5.0,  # edge / CDN node — low always-on overhead
@@ -175,27 +171,32 @@ _SERVICE_WATTS: dict[str, float] = {
 _HOURS_PER_MONTH = 730.0
 
 
-def _grid_intensity(region: str) -> float:
-    """Return gCO2eq/kWh for a region. Falls back to global average."""
+def _grid_intensity(region: str) -> tuple[float, str]:
+    """Return the modeled grid factor and the lookup that selected it."""
     r = (region or "").lower().strip()
     if r in _GRID_INTENSITY:
-        return _GRID_INTENSITY[r]
+        return _GRID_INTENSITY[r], f"exact region ({r})"
     for prefix, intensity in _GRID_INTENSITY_PREFIXES:
         if r.startswith(prefix):
-            return intensity
-    return _GLOBAL_AVG_INTENSITY
+            return intensity, f"prefix fallback ({prefix})"
+    return _GLOBAL_AVG_INTENSITY, "global fallback"
 
 
-def _component_watts(service: str, tier: int, config: dict) -> float:
+def _component_watts(service: str, tier: int, config: dict) -> tuple[float, str]:
     """Estimate power draw in Watts for a single component."""
-    base = _SERVICE_WATTS.get(service, _TIER_WATTS.get(tier, _DEFAULT_TIER_WATTS))
+    if service in _SERVICE_WATTS:
+        base, basis = _SERVICE_WATTS[service], "service"
+    elif tier in _TIER_WATTS:
+        base, basis = _TIER_WATTS[tier], f"tier {tier}"
+    else:
+        base, basis = _DEFAULT_TIER_WATTS, "default"
     # Scale with node/instance count when explicit
     count = config.get("count", config.get("node_count", config.get("num_nodes", 1)))
     try:
         count = int(count)
     except (TypeError, ValueError):
         count = 1
-    return base * max(count, 1)
+    return base * max(count, 1), basis
 
 
 def estimate_carbon(spec: ArchSpec) -> dict:
@@ -203,8 +204,8 @@ def estimate_carbon(spec: ArchSpec) -> dict:
 
     All figures are estimates. Assumptions:
     - Power draw per component: see _SERVICE_WATTS / _TIER_WATTS tables
-    - Grid carbon intensity: IEA regional averages 2023 (gCO2eq/kWh)
-    - Cloud PUE: 1.12 (hyperscale average, AWS/GCP/Azure 2023 sustainability reports)
+    - Grid carbon intensity: built-in regional and fallback factors (gCO2eq/kWh)
+    - Cloud PUE: 1.12
     - 730 hours/month assumed for always-on components
 
     Returns a dict with:
@@ -215,19 +216,20 @@ def estimate_carbon(spec: ArchSpec) -> dict:
         assumptions: dict      — named constants used in this calculation
     """
     region = spec.region or "us-east-1"
-    intensity = _grid_intensity(region)
+    intensity, grid_basis = _grid_intensity(region)
     breakdown = []
     total_kg = 0.0
 
     for comp in spec.components:
         config = comp.config or {}
-        watts = _component_watts(comp.service, comp.tier, config)
+        watts, power_basis = _component_watts(comp.service, comp.tier, config)
         if watts <= 0:
             breakdown.append(
                 {
                     "component_id": comp.id,
                     "service": comp.service,
                     "watts": 0.0,
+                    "power_basis": power_basis,
                     "kwh_per_month": 0.0,
                     "kg_co2e_per_month": 0.0,
                     "note": "virtual/meta component — no hardware attributed",
@@ -244,6 +246,7 @@ def estimate_carbon(spec: ArchSpec) -> dict:
                 "component_id": comp.id,
                 "service": comp.service,
                 "watts": round(watts, 1),
+                "power_basis": power_basis,
                 "kwh_per_month": round(kwh, 2),
                 "kg_co2e_per_month": round(kg_co2e, 3),
             }
@@ -257,8 +260,11 @@ def estimate_carbon(spec: ArchSpec) -> dict:
         "assumptions": {
             "pue": _CLOUD_PUE,
             "hours_per_month": _HOURS_PER_MONTH,
-            "grid_intensity_source": "IEA Electricity Map regional averages 2023",
-            "power_draw_source": "ACEEE cloud lifecycle assessments + AWS/GCP sustainability reports",
+            "grid_intensity_source": "Cloudwright built-in grid factors",
+            "grid_intensity_basis": grid_basis,
+            "region_defaulted": "region" not in spec.model_fields_set or not spec.region,
+            "power_draw_source": "Cloudwright built-in component power assumptions",
+            "scope": "Modeled operational emissions from electricity use. Embodied emissions excluded.",
             "disclaimer": (
                 "These are rough estimates. Actual emissions depend on server utilisation, "
                 "renewable energy certificates, and provider-specific PPA mix."

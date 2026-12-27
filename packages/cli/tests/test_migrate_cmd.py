@@ -54,7 +54,33 @@ def test_migrate_plan_renders_waves_and_writes_assessment(tmp_path: Path):
     assert output.exists()
     assessment = yaml.safe_load(output.read_text())
     assert assessment["transition"]["complete"] is True
+    assert result.output.count(assessment["assessment_id"]) == 1
+    assert "Plan warnings" not in result.output
     assert len(assessment["assurance"]["criteria"]) == 22
+
+
+def test_incomplete_plan_shows_id_and_each_planner_warning(tmp_path: Path):
+    project = yaml.safe_load((EXAMPLES / "manufacturing-erp-project.yaml").read_text())
+    project["estate"]["assets"].append({"id": "archive", "name": "Old archive", "kind": "data"})
+    project["target"]["mappings"][0]["rollback"] = ""
+    project["name"] = "[red]Plan[/red]"
+    project["estate"]["assets"][0]["name"] = "[bold]Network[/bold]\nUnit"
+    path = tmp_path / "project.yaml"
+    path.write_text(yaml.safe_dump(project))
+    args = ["migrate", "plan", str(path)]
+
+    human = runner.invoke(app, args, env={"COLUMNS": "120"})
+    machine = runner.invoke(app, ["--json", *args])
+    assert human.exit_code == machine.exit_code == 0
+    assessment = json.loads(machine.output)["data"]["assessment"]
+    assert assessment["transition"]["complete"] is False
+    assert "Incomplete" in human.output
+    assert human.output.count(f"Assessment ID: {assessment['assessment_id']}") == 1
+    assert human.output.count("Plan warnings") == 1
+    assert human.output.count("Source asset archive has no target mapping") == 1
+    assert human.output.count("Source asset plant-network has no rollback procedure") == 1
+    assert "[red]Plan[/red]" in human.output
+    assert "[bold]Network[/bold] Unit" in human.output
 
 
 def test_migrate_plan_has_stable_json_envelope():

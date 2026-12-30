@@ -8,7 +8,7 @@ import sys
 from functools import partial
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[4]
 STATIC = ROOT / "packages/web/cloudwright_web/static"
@@ -341,6 +341,8 @@ class Canvas:
     def say(self, text):
         prompt = self.page.get_by_label("Describe your architecture")
         prompt.fill(text)
+        # The Enter handler reads React state. Wait for the composer to accept the new text.
+        expect(self.page.get_by_role("button", name="Send", exact=True)).to_be_enabled()
         prompt.press("Enter")
 
     def wait_for_held(self, path):
@@ -1132,7 +1134,24 @@ def choose(canvas, label, name, text="name: Fixture"):
 
 
 def relabel(canvas, node, label):
-    canvas.page.locator(f'.react-flow__node[data-id="{node}"]').click()
+    target = canvas.page.locator(f'.react-flow__node[data-id="{node}"]')
+    target.wait_for()
+    # FitOnChange schedules a refit after mount. A click can start before the
+    # animation and finish on the pane, closing the inspector instead.
+    target.evaluate("""node => new Promise((resolve, reject) => {
+        const start = performance.now();
+        let last, since;
+        function sample(now) {
+            const { x, y, width, height } = node.getBoundingClientRect();
+            const rect = [x, y, width, height].join();
+            if (rect !== last) { last = rect; since = now; }
+            if (!node.isConnected || now - since >= 150) resolve();
+            else if (now - start > 4000) reject(new Error("The diagram kept moving before the edit"));
+            else requestAnimationFrame(sample);
+        }
+        requestAnimationFrame(sample);
+    })""")
+    target.click()
     drawer = canvas.page.get_by_role("complementary", name="Edit ")
     # The inspector copies the selected component into its inputs after it renders.
     # Wait for that copy before editing, including when reopening a different node.
@@ -1942,7 +1961,7 @@ def main():
                 print(f"PASS {name}", flush=True)
             except Exception as error:
                 failed.append(name)
-                print(f"FAIL {name}: {type(error).__name__}: {str(error).partition(chr(10))[0]}", flush=True)
+                print(f"FAIL {name}: {type(error).__name__}: {error}", flush=True)
             finally:
                 for context in browser.contexts:
                     context.close()

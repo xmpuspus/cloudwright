@@ -76,4 +76,4 @@ async def test_missing_package_asset_recovers_with_text_and_graph(tmp_path, monk
     assert "Baseline unavailable" in valid.content[0].text
     assert valid.structuredContent["diagram"]["nodes"]
     invalid = await server.call_tool("review_change", {"head": {"components": ["invalid"]}})
-    assert invalid.isError and "Invalid architecture" in invalid.content[0].text
+    assert invalid.isError and invalid.content[0].text == "Invalid head design: check name."

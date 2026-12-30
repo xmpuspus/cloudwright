@@ -114,6 +114,7 @@ KEYED_PATHS = {
     "/api/modules/fixture-queue",
     "/api/canvas/validate",
     "/api/migration/demo",
+    "/api/migration/packs",
 }
 MODULE = {
     "id": "fixture-queue",

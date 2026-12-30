@@ -107,13 +107,13 @@ the Glama dashboard and must be done by the maintainer separately.
 
 Record the date, version, public URL and command output for each channel. Use a clean profile for each install. Track directory submissions separately until the directory lists the release.
 
-- Update the Claude, Gemini and Cursor manifests, `mcp.json`, README commands and npm launcher to match the wheel version.
+- Update the Claude, Gemini and Cursor manifests, `mcp.json`, README commands and `cloudwrightServerVersion` to match the wheel version.
 - Run `claude plugin validate . --profile directory --strict`. Install the marketplace, Gemini extension and skills from GitHub.
 - Compare the installed skill files with `skills/`. Check the Gemini gallery and Claude, Cursor, Cline, GitHub, Glama and community listings.
 - Call `list_services` for AWS through each installed MCP server and check for S3.
 - Release the standalone [Action](https://github.com/xmpuspus/cloudwright-action), update both Action pins in `marketplace-action-smoke.yml` and run it on main.
 - Check both review reports and the Marketplace version.
-- After the first public npm upload, configure trusted publishing for `publish-npm.yml`.
-- Dispatch it for the matching launcher version and start the published package with `npx`.
+- Give each npm launcher release a new version. Launcher patches can keep the current Python server pin.
+- Dispatch `publish-npm.yml` with the launcher version. Check both versions with `npx --yes cloudwright-mcp --launcher-version` and run an MCP call.
 - Check both [release containers](distribution/docker/README.md) by digest from a signed-out client. Check the catalog entry separately.
 - Update the [Homebrew tap](https://github.com/xmpuspus/homebrew-tap) and both conda recipes. Check the archive hashes, install in fresh environments and run `cloudwright --version`.

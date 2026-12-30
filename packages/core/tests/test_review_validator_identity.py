@@ -478,7 +478,13 @@ def test_only_the_name_of_a_region_goes_into_a_finding(location, shown):
     bucket = Component(
         id="files", service="cloud_storage", provider="gcp", label="Files", config={"location": location}
     )
-    spec = ArchSpec(name="Files", provider="gcp", region="europe-west1", components=[bucket])
+    spec = ArchSpec(
+        name="Files",
+        provider="gcp",
+        region="europe-west1",
+        metadata={"gcp_use_design_region": True},
+        components=[bucket],
+    )
     [result] = Validator().validate(spec, compliance=["gdpr"])
     check = next(check for check in result.checks if check.name == "data_residency")
     assert not check.passed

@@ -122,6 +122,15 @@ The cost engine resolves prices through three tiers: catalog database (instance-
 
 Pricing tiers: `on_demand` (1.0x), `reserved_1yr` (0.6x), `reserved_3yr` (0.4x), `spot` (0.3x).
 
+
+### Billing Reconciliation and Inference Cost
+
+Core exposes `reconcile_aws_focus` for matching local billed and effective charges to a scoped
+forecast, `measure_forecast` for measuring error over a matched period, and
+`compare_inference_costs` for checking hosted and GPU rates against one workload.
+
+[Billing reconciliation](https://github.com/xmpuspus/cloudwright/blob/main/docs/finops-reconciliation.md) · [Forecast accuracy](https://github.com/xmpuspus/cloudwright/blob/main/docs/forecast-accuracy.md) · [Inference costs](https://github.com/xmpuspus/cloudwright/blob/main/docs/inference-costs.md)
+
 ### Compliance Validation
 
 Six compliance frameworks with 35 individual checks:

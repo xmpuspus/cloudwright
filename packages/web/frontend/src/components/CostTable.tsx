@@ -16,10 +16,9 @@ function CostTable({ estimate }: { estimate: CostEstimate }) {
 
   return (
     <div className="panel__body">
-      <h2 className="panel__title">Cost Breakdown</h2>
+      <h2 className="panel__title">Cost Forecast</h2>
       <p className="panel__lede">
-        Per-component monthly price from the built-in catalog, at the region on the spec. The bar
-        shows each line item against the largest one.
+        Estimated monthly charges by component using the catalog and region in the spec.
       </p>
       <div className="table-wrap">
         <table className="data">

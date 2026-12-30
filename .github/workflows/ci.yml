@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
   workflow_call:
+    inputs:
+      release_sha:
+        description: Pinned source commit for a release recovery
+        type: string
+        default: ""
     outputs:
       release-artifact:
         description: Verified distributions for a tag run
@@ -19,6 +24,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -33,6 +40,8 @@ jobs:
         python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -60,6 +69,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.release_sha }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -78,11 +88,12 @@ jobs:
     permissions:
       contents: read
     env:
-      CALM_FIXTURE_BASE: ${{ github.event.pull_request.base.sha || github.sha }}
+      CALM_FIXTURE_BASE: ${{ github.event.pull_request.base.sha || inputs.release_sha || github.sha }}
       CLOUDWRIGHT_CALM_PATTERN_SHA256: 3cc53ea59b01efa48d93471c3e6d19dcc416259fb0b390bd911daffe3c2c5113
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.release_sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -180,6 +191,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -204,6 +217,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.release_sha }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -217,6 +231,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -239,6 +255,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.release_sha }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -259,11 +276,15 @@ jobs:
           diff -qr packages/web/frontend/dist packages/web/cloudwright_web/static
       - name: Build and inspect the Cloudwright distributions
         id: distributions
+        env:
+          EXPECTED_REVISION: ${{ inputs.release_sha || github.sha }}
         run: |
           python -m pip install build==1.6.1 hatchling==1.33.0
           version="$(python -c 'import json; print(json.load(open("server.json"))["version"])')"
           python scripts/check_version_sync.py "$version"
           revision="$(git rev-parse HEAD)"
+          test "$revision" = "$EXPECTED_REVISION"
+          echo "Verified release source $revision"
           candidate="$RUNNER_TEMP/ci-distributions"
           SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$revision")"
           export SOURCE_DATE_EPOCH
@@ -309,7 +330,7 @@ jobs:
             --staging "$RUNNER_TEMP/candidate-upgrade" --evidence "$RUNNER_TEMP/upgrade-evidence" \
             --candidate "$RUNNER_TEMP/ci-distributions" --revision "$(git rev-parse HEAD)"
       - name: Save the verified distributions for the tag publisher
-        if: github.ref_type == 'tag'
+        if: github.ref_type == 'tag' || inputs.release_sha != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ steps.distributions.outputs.artifact-name }}

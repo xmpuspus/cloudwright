@@ -16,11 +16,15 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from cloudwright import __version__
+from cloudwright.calm import CalmValidation
+from cloudwright.calm_review import CalmReviewInputs
+from cloudwright.calm_review import assess as assess_calm
 from cloudwright.cost import CostEngine, check_pricing_quantities
 from cloudwright.critique import CritiqueFinding, CritiqueReport
 from cloudwright.errors import SpecValueError
 from cloudwright.exporter.text import quoted_names
 from cloudwright.spec import ArchSpec, ComponentCost, Constraints, CostEstimate
+from cloudwright.terraform_plan import TerraformPlanReview
 from cloudwright.validator import (
     COVERED_FRAMEWORKS,
     canonical_frameworks,
@@ -77,7 +81,8 @@ class ChangeReviewOptions(BaseModel):
     pricing_tier: Literal["on_demand", "reserved_1yr", "reserved_3yr", "spot"] = "on_demand"
     workload_profile: Literal["small", "medium", "large", "enterprise"] | None = None
     saved: bool = False
-    requirements: list[Literal["no-introduced-blockers", "preview"]] = Field(default_factory=list)
+    requirements: list[Literal["no-introduced-blockers", "preview", "calm-pattern"]] = Field(default_factory=list)
+    calm: bool = False
 
     @field_validator("compliance")
     @classmethod
@@ -210,8 +215,10 @@ class ChangeReview(BaseModel):
     findings: list[FindingChange]
     introduced_blockers: int | None
     decision: Decision
+    calm: CalmValidation | None = None
+    terraform_plan: TerraformPlanReview | None = None
 
-    def summary_line(self) -> str:
+    def summary_line(self, *, include_calm_diagnostics: bool = True) -> str:
         """All that a reader of the text alone needs, so that a gap does not read as a pass."""
         parts = [self._comparison_line()]
         if self.decision != "advisory":
@@ -222,6 +229,14 @@ class ChangeReview(BaseModel):
             # The first sentence already says that the baseline is unavailable.
             if check.status in {"unavailable", "failed"} and not (check.name == "comparison" and self.base is None)
         )
+        if self.calm:
+            parts.append(f"CALM schema {self.calm.schema.state}. Approved pattern {self.calm.pattern.state}.")
+            if include_calm_diagnostics:
+                for diagnostic in self.calm.pattern.diagnostics:
+                    parts.append(
+                        f"{diagnostic.subject}: expected {' → '.join(diagnostic.expected)}, "
+                        f"observed {' → '.join(diagnostic.actual)}."
+                    )
         return " ".join(parts)
 
     def _comparison_line(self) -> str:
@@ -276,6 +291,22 @@ def _same_frameworks(spec: ArchSpec, names: list[str] | None) -> ArchSpec:
     """The design with the frameworks of the review, so that a removed name does not look like a solved problem."""
     limits = (spec.constraints or Constraints()).model_copy(update={"compliance": names or []})
     return spec.model_copy(update={"constraints": limits})
+
+
+class TerraformOnlyReview(BaseModel):
+    """Preview evidence for a change outside the architecture spec."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    tool_version: str = __version__
+    fingerprint: str
+    head_sha: str | None
+    terraform_plan: TerraformPlanReview
+    checks: list[ReviewCheck]
+    decision: Decision
+
+    def summary_line(self) -> str:
+        preview = self.checks[0]
+        return f"Terraform preview: {preview.status}. {preview.reason}"
 
 
 def _canonical(value: Any) -> str:
@@ -604,17 +635,26 @@ def _paired_cost(
 
 
 def _decision(
-    options: ChangeReviewOptions, introduced: int | None, costs: ReviewCosts, controls: ReviewCheck
+    options: ChangeReviewOptions,
+    introduced: int | None,
+    preview: ReviewCheck,
+    *,
+    costs: ReviewCosts | None = None,
+    controls: ReviewCheck | None = None,
+    calm: CalmValidation | None = None,
 ) -> Decision:
     if not options.requirements:
         return "advisory"
-    if "no-introduced-blockers" in options.requirements and introduced:
+    blockers_required = "no-introduced-blockers" in options.requirements
+    pattern_required = "calm-pattern" in options.requirements
+    if (blockers_required and introduced) or (pattern_required and calm and calm.pattern.state == "failed"):
         return "violated"
     if (
-        "preview" in options.requirements
-        or introduced is None
-        or costs.pricing_failed
-        or controls.status == "unavailable"
+        ("preview" in options.requirements and preview.status != "passed")
+        or (blockers_required and introduced is None)
+        or (costs is not None and costs.pricing_failed)
+        or (controls is not None and controls.status == "unavailable")
+        or (pattern_required and (calm is None or calm.pattern.state != "passed"))
     ):
         return "missing-evidence"
     return "satisfied"
@@ -647,7 +687,47 @@ def _compliance_check(
     return check, frozenset()
 
 
-def _checks(base_known: bool, costs: ReviewCosts, controls: ReviewCheck) -> list[ReviewCheck]:
+def _preview_check(plan: TerraformPlanReview | None, head_sha: str | None) -> ReviewCheck:
+    if plan is None or plan.status == "missing":
+        reason = plan.reason if plan else None
+        return ReviewCheck(name="preview", status="skipped", reason=reason or "No preview evidence was supplied.")
+    if plan.status == "invalid":
+        return ReviewCheck(name="preview", status="failed", reason=plan.reason or "Invalid Terraform plan evidence.")
+    if plan.status == "partial":
+        return ReviewCheck(
+            name="preview", status="partial", reason=plan.reason or "Incomplete Terraform plan evidence."
+        )
+    if plan.status != "complete":
+        return ReviewCheck(name="preview", status="unavailable", reason=plan.reason or "Preview evidence unavailable.")
+    if (
+        not head_sha
+        or not plan.digest
+        or not plan.producer_version
+        or plan.revision_status != "matched"
+        or plan.source_revision != head_sha
+    ):
+        return ReviewCheck(
+            name="preview", status="unavailable", reason="The Terraform plan has no verified head revision."
+        )
+    return ReviewCheck(name="preview", status="passed", reason="The saved Terraform plan covers the reviewed revision.")
+
+
+def review_plan_only(
+    plan: TerraformPlanReview, options: ChangeReviewOptions, *, head_git_sha: str | None
+) -> TerraformOnlyReview:
+    preview = _preview_check(plan, head_git_sha)
+    return TerraformOnlyReview(
+        fingerprint=_digest([head_git_sha, plan.model_dump(), options.requirements, __version__]),
+        head_sha=head_git_sha,
+        terraform_plan=plan,
+        checks=[preview],
+        decision=_decision(options, None, preview),
+    )
+
+
+def _checks(
+    base_known: bool, costs: ReviewCosts, controls: ReviewCheck, preview: ReviewCheck, calm: CalmValidation | None
+) -> list[ReviewCheck]:
     if costs.pricing_failed:
         pricing = ReviewCheck(name="pricing", status="failed", reason="At least one pricing calculation failed.")
     elif costs.delta_monthly is None:
@@ -675,9 +755,20 @@ def _checks(base_known: bool, costs: ReviewCosts, controls: ReviewCheck) -> list
             ),
         ),
         controls,
-        ReviewCheck(name="preview", status="skipped", reason="No preview evidence was supplied."),
-        ReviewCheck(name="pattern", status="skipped", reason="No pattern evidence was supplied."),
+        preview,
     ]
+    if calm is None:
+        checks.append(ReviewCheck(name="pattern", status="skipped", reason="No pattern evidence was supplied."))
+    else:
+        for name, result in (("calm-schema", calm.schema), ("pattern", calm.pattern)):
+            checks.append(
+                ReviewCheck(
+                    name=name,
+                    status="unavailable" if result.state == "error" else result.state,
+                    reason=result.reason,
+                    version=calm.validator_version or __version__,
+                )
+            )
     return checks
 
 
@@ -688,7 +779,9 @@ def review_change(
     *,
     base_git_sha: str | None = None,
     head_git_sha: str | None = None,
+    terraform_plan: TerraformPlanReview | None = None,
     engine: CostEngine | None = None,
+    calm_inputs: CalmReviewInputs | None = None,
 ) -> ChangeReview:
     """Create paired evidence and leave the two source documents unchanged."""
     from cloudwright.critique import critique
@@ -745,7 +838,15 @@ def review_change(
         missing_prices=costs.delta_monthly is None,
     )
     introduced = sum(row.introduced_blocker for row in findings) if base else None
-    policy_digest = _digest(options.model_dump(include={"compliance", "well_architected", "requirements"}))
+    calm = None
+    calm_identity: dict = {}
+    if options.calm or "calm-pattern" in options.requirements or calm_inputs is not None:
+        calm, calm_identity = assess_calm(head, calm_inputs)
+    policy_inputs = options.model_dump(include={"compliance", "well_architected", "requirements"})
+    if calm:
+        policy_inputs["calm"] = {"schema_digest": calm.schema_digest, **calm_identity}
+    policy_digest = _digest(policy_inputs)
+    preview = _preview_check(terraform_plan, head_git_sha)
     return ChangeReview(
         generated_at=datetime.now(UTC),
         fingerprint=_digest(
@@ -758,6 +859,8 @@ def review_change(
                 policy_digest,
                 __version__,
                 "1.0",
+                calm.as_dict() if calm else None,
+                *([terraform_plan.model_dump()] if terraform_plan is not None else []),
             ]
         ),
         base=base_revision,
@@ -766,10 +869,12 @@ def review_change(
         catalog_date=catalog_date,
         policy_digest=policy_digest,
         pricing_inputs=options,
-        checks=_checks(base is not None, costs, controls),
+        checks=_checks(base is not None, costs, controls, preview, calm),
         cost=costs,
         changes=changes,
         findings=findings,
         introduced_blockers=introduced,
-        decision=_decision(options, introduced, costs, controls),
+        decision=_decision(options, introduced, preview, costs=costs, controls=controls, calm=calm),
+        calm=calm,
+        terraform_plan=terraform_plan,
     )

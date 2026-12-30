@@ -96,7 +96,7 @@ def register(mcp: FastMCP) -> None:
         saved: bool = False,
         requirements: Annotated[
             list[str] | None,
-            Field(description="Policies to decide on: 'no-introduced-blockers', 'preview'."),
+            Field(description="Policies to decide on: 'no-introduced-blockers', 'preview', 'calm-pattern'."),
         ] = None,
         base_sha: Annotated[
             str | None,
@@ -105,6 +105,12 @@ def register(mcp: FastMCP) -> None:
         head_sha: Annotated[
             str | None,
             Field(description="Full Git object ID of the proposal: 40 or 64 lowercase hex characters."),
+        ] = None,
+        calm: Annotated[
+            bool, Field(description="Check CALM against the host's approved pattern and local validator.")
+        ] = False,
+        correction_options: Annotated[
+            dict | None, Field(description="Optional budget, demand floors, and edited candidates to price offline.")
         ] = None,
     ) -> CallToolResult:
         """Compare two architecture revisions offline.
@@ -121,7 +127,7 @@ def register(mcp: FastMCP) -> None:
             option_problem,
             validate_review_pricing,
         )
-        from cloudwright.change_review import review_change as compare_revisions
+        from cloudwright.correction_review import CorrectionReviewRequest, review_with_corrections
         from cloudwright.errors import SpecValueError
         from cloudwright.exporter.text import plain_text
         from cloudwright.spec import ArchSpec
@@ -135,6 +141,10 @@ def register(mcp: FastMCP) -> None:
                 workload_profile=workload_profile,
                 saved=saved,
                 requirements=requirements or [],
+                calm=calm,
+            )
+            corrections = (
+                CorrectionReviewRequest.model_validate(correction_options) if correction_options is not None else None
             )
             GitShas(base_sha=base_sha, head_sha=head_sha)
         except ValidationError as exc:
@@ -153,15 +163,21 @@ def register(mcp: FastMCP) -> None:
         baseline, proposal = designs
         try:
             validate_review_pricing(baseline, proposal, saved=options.saved)
-            result = compare_revisions(baseline, proposal, options, base_git_sha=base_sha, head_git_sha=head_sha)
+            result, payload = review_with_corrections(
+                baseline,
+                proposal,
+                options,
+                base_git_sha=base_sha,
+                head_git_sha=head_sha,
+                correction_options=corrections,
+            )
         except (SpecValueError, InvalidReviewPricing, DesignTooLarge) as exc:
             return CallToolResult(content=[TextContent(type="text", text=str(exc))], isError=True)
         except (ValueError, TypeError, ArithmeticError):
             message = "Invalid architecture revision or review options."
             return CallToolResult(content=[TextContent(type="text", text=message)], isError=True)
-        summary = result.summary_line()
         return CallToolResult(
-            content=[TextContent(type="text", text=summary)],
-            structuredContent={"review": result.model_dump(mode="json"), "summary": summary},
+            content=[TextContent(type="text", text=payload["summary"])],
+            structuredContent=payload,
             isError=result.cost.pricing_failed,
         )

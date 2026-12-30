@@ -1,14 +1,14 @@
-import React, { useState, useMemo } from "react";
+import React, { useMemo } from "react";
 import { CATEGORY_COLORS, getCategoryIconPath, getServiceCategory } from "../lib/icons";
 import Icon from "./Icon";
 
 interface LegendProps {
   components?: { service: string }[];
+  open: boolean;
+  onToggle: () => void;
 }
 
-export default function DiagramLegend({ components }: LegendProps) {
-  const [open, setOpen] = useState(true);
-
+export default function DiagramLegend({ components, open, onToggle }: LegendProps) {
   const categoryCounts = useMemo(() => {
     if (!components || components.length === 0) {
       return Object.keys(CATEGORY_COLORS).map((cat) => ({ category: cat, count: 0 }));
@@ -25,18 +25,10 @@ export default function DiagramLegend({ components }: LegendProps) {
 
   return (
     <div
-      className="float-panel"
-      style={{
-        bottom: "var(--space-4)",
-        right: "var(--space-4)",
-        padding: "var(--space-2) var(--space-3)",
-        maxHeight: 280,
-        overflowY: "auto",
-        fontSize: "var(--text-xs)",
-      }}
+      className="float-panel diagram-legend"
     >
       <button
-        onClick={() => setOpen((v) => !v)}
+        onClick={onToggle}
         aria-expanded={open}
         style={{
           display: "flex",

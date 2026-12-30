@@ -16,14 +16,7 @@ export default function DiagramControls({
 }: DiagramControlsProps) {
   return (
     <div
-      className="float-panel"
-      style={{
-        top: "var(--space-4)",
-        right: "var(--space-4)",
-        display: "flex",
-        gap: 4,
-        padding: 4,
-      }}
+      className="float-panel diagram-controls"
       role="group"
       aria-label="Diagram controls"
     >

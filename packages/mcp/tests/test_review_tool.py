@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import json
+import os
+import shutil
+from pathlib import Path
+
 import pytest
 from cloudwright.spec import ArchSpec, Component
 
@@ -271,3 +276,90 @@ def test_review_change_shows_where_a_design_is_not_valid(register_tools, side):
     result = register_tools(review)["review_change"](**designs)
     assert result.isError
     assert result.content[0].text == f"Invalid {side} design: check components.1.tier."
+
+
+def test_calm_export_returns_portable_relationships(register_tools):
+    from cloudwright_mcp.tools import export
+
+    tool = register_tools(export)["export_architecture"]
+    response = tool(spec_json=_flawed_spec_dict(), format="calm")
+    assert json.loads(response["content"])["$schema"].endswith("/release/1.3/meta/calm.json")
+    assert response["calm_mapping"] == {"version": "1.0", "relationships": []}
+
+
+def test_mcp_calm_review_unavailable_is_a_policy_result(register_tools, monkeypatch, tmp_path):
+    from cloudwright_mcp.tools import review
+
+    approved = Path(__file__).resolve().parents[3] / "examples" / "calm"
+    monkeypatch.setenv("CLOUDWRIGHT_CALM_PATTERN_FILE", str(approved / "by-id.pattern.json"))
+    monkeypatch.setenv(
+        "CLOUDWRIGHT_CALM_PATTERN_SHA256", "3cc53ea59b01efa48d93471c3e6d19dcc416259fb0b390bd911daffe3c2c5113"
+    )
+    monkeypatch.setenv("CLOUDWRIGHT_CALM_BIN", str(tmp_path / "missing-calm"))
+    tool = register_tools(review)["review_change"]
+    result = tool(head=_flawed_spec_dict(), requirements=["calm-pattern"])
+    assert not result.isError
+    assert "Approved pattern unavailable" in result.content[0].text
+    assert result.structuredContent["review"]["decision"] == "missing-evidence"
+
+
+def test_mcp_calm_review_uses_host_policy_and_has_a_text_fallback(register_tools, monkeypatch):
+    if not shutil.which(os.environ.get("CLOUDWRIGHT_CALM_BIN", "calm")):
+        pytest.skip("The pinned validator is required for this integration case")
+    from cloudwright_mcp.tools import review
+
+    root = Path(__file__).resolve().parents[3]
+    base = ArchSpec.from_file(root / "examples/change-review/base.yaml")
+    proposal = base.model_copy(deep=True)
+    proposal.connections[-1].source = "alb"
+    approved = root / "examples" / "calm"
+    monkeypatch.setenv("CLOUDWRIGHT_CALM_PATTERN_FILE", str(approved / "by-id.pattern.json"))
+    monkeypatch.setenv("CLOUDWRIGHT_CALM_RELATIONSHIPS_FILE", str(approved / "by-id.relationships.json"))
+    digest = "3cc53ea59b01efa48d93471c3e6d19dcc416259fb0b390bd911daffe3c2c5113"
+    monkeypatch.setenv("CLOUDWRIGHT_CALM_PATTERN_SHA256", digest)
+    result = register_tools(review)["review_change"](
+        base=base.model_dump(),
+        head=proposal.model_dump(),
+        requirements=["calm-pattern"],
+    )
+    assert not result.isError
+    summary = result.content[0].text
+    assert summary.count("expected web → db, observed alb → db") == 1
+    report = result.structuredContent["review"]
+    assert report["decision"] == "violated"
+    assert report["calm"]["pattern_digest"] == digest
+
+
+def test_review_change_ranks_cost_corrections_with_structured_and_text_parity(register_tools):
+    from cloudwright.alternatives import CorrectionOptions, DemandFloor, compare_corrections
+    from cloudwright_mcp.tools import review
+
+    fixtures = Path(__file__).resolve().parents[3] / "examples/change-review"
+    base = ArchSpec.from_file(fixtures / "base.yaml")
+    head = ArchSpec.from_file(fixtures / "head-saved.yaml")
+    tool = register_tools(review)["review_change"]
+    result = tool(
+        base=base.model_dump(),
+        head=head.model_dump(),
+        compliance=["soc2"],
+        correction_options={
+            "budget_monthly": 600,
+            "demand_floors": [{"component_id": "web", "minimum": 2}],
+            "assume_zero_transfer": True,
+        },
+    )
+    expected = compare_corrections(
+        head,
+        CorrectionOptions(
+            budget_monthly=600,
+            demand_floors=[DemandFloor(component_id="web", minimum=2)],
+            workload_profile=None,
+            compliance=["soc2"],
+            assume_zero_transfer=True,
+        ),
+        baseline=base,
+    )
+    assert not result.isError
+    assert result.structuredContent["corrections"] == expected.model_dump(mode="json")
+    assert "resize:web:count:2 at USD 575.59/month" in result.content[0].text
+    assert "-140.16 USD" in result.content[0].text

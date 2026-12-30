@@ -110,6 +110,46 @@ def test_validated_archive_is_rendered_locally_and_never_repeats_candidate_free_
         publisher.render(checked, REPO, RUN, tuple(reversed(PAIR)))
 
 
+def test_saved_plan_summary_requires_matching_head_revision():
+    plan = {
+        "status": "complete",
+        "preview_status": "passed",
+        "producer": "terraform",
+        "producer_version": "1.10.0",
+        "source_revision": PAIR[1],
+        "revision_status": "matched",
+        "digest": "c" * 64,
+        "examined_resources": 1,
+        "unsupported_actions": 0,
+        "counts": dict.fromkeys(publisher.PLAN_COUNT_FIELDS, 0) | {"replace": 1},
+        "details": "PRIVATE_PLAN_DETAILS",
+    }
+    report = {**REPORT, "terraform_plan": plan}
+    body = publisher.render(report, REPO, RUN, PAIR)
+    assert "Candidate-reported Terraform plan coverage: `complete`" in body
+    assert "Independent saved-plan verification unavailable." in body
+    assert "1 replace" in body and plan["digest"] in body and "PRIVATE_PLAN_DETAILS" not in body
+    with pytest.raises(publisher.PublishError, match="does not match the reviewed head"):
+        publisher.render({**report, "terraform_plan": {**plan, "source_revision": PAIR[0]}}, REPO, RUN, PAIR)
+
+
+def test_calm_summary_requires_pinned_schema_and_validator():
+    calm = {
+        "schema": "passed",
+        "pattern": "failed",
+        "schema_digest": publisher.CALM_SCHEMA_DIGEST,
+        "pattern_digest": "c" * 64,
+        "validator_version": publisher.CALM_VALIDATOR_VERSION,
+        "diagnostics": [{"relationship": "backend", "expected": ["web", "db"], "actual": ["load-balancer", "db"]}],
+    }
+    report = {**REPORT, "calm": calm}
+    body = publisher.render(report, REPO, RUN, PAIR)
+    assert "`backend` expects `web → db`. Actual `load-balancer → db`." in body
+    assert "Independent approval of the CALM pattern unavailable." in body
+    with pytest.raises(publisher.PublishError, match="does not match the release pin"):
+        publisher.render({**report, "calm": {**calm, "schema_digest": "b" * 64}}, REPO, RUN, PAIR)
+
+
 def test_a_spec_path_stays_inside_the_repository():
     report = {**REPORT, "head_spec": ".cloudwright/spec.json"}
     assert "`.cloudwright/spec.json`" in publisher.render(report, REPO, RUN, PAIR)

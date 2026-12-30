@@ -22,7 +22,31 @@ inputs:
     required: false
     default: ''
   require:
-    description: 'Comma-separated requirements: no-introduced-blockers, preview'
+    description: 'Comma-separated requirements: no-introduced-blockers, preview, calm-pattern'
+    required: false
+    default: ''
+  terraform-plan:
+    description: 'Saved Terraform plan JSON from an earlier step'
+    required: false
+    default: ''
+  terraform-plan-metadata:
+    description: 'Plan producer, version, source revision and SHA-256 as JSON'
+    required: false
+    default: ''
+  calm:
+    description: 'Check the CALM schema and any pinned approved pattern'
+    required: false
+    default: 'false'
+  calm-pattern-path:
+    description: 'Repository-relative path to the approved pattern in the base commit'
+    required: false
+    default: ''
+  calm-pattern-sha256:
+    description: 'Independently pinned SHA-256 of the approved CALM pattern'
+    required: false
+    default: ''
+  calm-map-path:
+    description: 'Repository-relative path to the relationship map in the base commit'
     required: false
     default: ''
   workload-profile:
@@ -36,7 +60,7 @@ inputs:
   cloudwright-version:
     description: 'Cloudwright release to install. Empty installs nothing and uses the packages of the job'
     required: false
-    default: '1.11.0'
+    default: '1.12.0'
   artifact-name:
     description: 'Name of the report artifact. The comment writer reads the default name'
     required: false
@@ -93,6 +117,12 @@ runs:
         CW_BASE_REF: ${{ inputs.base-ref }}
         CW_COMPLIANCE: ${{ inputs.compliance }}
         CW_REQUIRE: ${{ inputs.require }}
+        CW_TERRAFORM_PLAN: ${{ inputs.terraform-plan }}
+        CW_TERRAFORM_PLAN_METADATA: ${{ inputs.terraform-plan-metadata }}
+        CW_CALM: ${{ inputs.calm }}
+        CW_CALM_PATTERN_PATH: ${{ inputs.calm-pattern-path }}
+        CW_CALM_SHA256: ${{ inputs.calm-pattern-sha256 }}
+        CW_CALM_MAP_PATH: ${{ inputs.calm-map-path }}
         CW_WORKLOAD: ${{ inputs.workload-profile }}
       run: python "$GITHUB_ACTION_PATH/action_runtime.py" collect
 

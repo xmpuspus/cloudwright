@@ -16,6 +16,7 @@ import Icon, { type IconName } from "./components/Icon";
 import { parseApiError } from "./lib/apiError";
 import { openSpec, OpenNeedsKey } from "./lib/openSpec";
 import { isSubtotal } from "./lib/price";
+import { pricingOptions } from "./lib/pricingOptions";
 import { fetchWithApiKey, savedApiKey, saveApiKey, UNSENDABLE_KEY_MESSAGE } from "./lib/sessionApiKey";
 import { useTheme } from "./lib/theme";
 import { useToast } from "./lib/toast";
@@ -189,7 +190,7 @@ async function enrichSpec(
 ): Promise<ArchSpec> {
   let spec = rawSpec;
   const [costResult, valResult] = await Promise.all([
-    postArchitecture("cost", { spec, require_known: true }, signal).then(async (r) => {
+    postArchitecture("cost", { spec, require_known: true, ...pricingOptions(spec.metadata) }, signal).then(async (r) => {
       if (r.ok) return r.json();
       setPriceError?.(await parseApiError(r));
       return null;
@@ -318,6 +319,7 @@ function App() {
   const [openKey, setOpenKey] = useState("");
   const [focusNode, setFocusNode] = useState<string | null>(null);
   const [focusCount, setFocusCount] = useState(0);
+  const [edgeFocus, setEdgeFocus] = useState<{ id: string; designKey: string } | null>(null);
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const keyInputRef = useRef<HTMLInputElement>(null);
@@ -572,6 +574,7 @@ function App() {
     setOpenError(null);
     setLockedOpen(null);
     setFocusNode(null);
+    setEdgeFocus(null);
     setConfirmReset(false);
     setPendingTurn(null);
     setKeyDraft("");
@@ -708,20 +711,29 @@ function App() {
 
   const inspectedNode =
     focusNode && currentSpec?.components.some((component) => component.id === focusNode) ? focusNode : null;
-  const reviewBeside = activeTab === "review" && inspectedNode !== null;
   // What the panels check: a drag or a new price changes nothing for them.
   const designKey = useMemo(
     () => (currentSpec ? withoutLayout<ArchSpec>({ ...currentSpec, cost_estimate: undefined }) : ""),
     [currentSpec],
   );
+  const inspectedEdge = edgeFocus?.designKey === designKey ? edgeFocus.id : null;
+  const reviewBeside = activeTab === "review" && Boolean(inspectedNode || inspectedEdge);
 
   const inspectFinding = useCallback((component: string | null) => {
+    setEdgeFocus(null);
     setFocusNode(component);
     setFocusCount((count) => count + 1);
   }, []);
 
+  const inspectEdge = useCallback((id: string) => {
+    setFocusNode(null);
+    setEdgeFocus({ id, designKey });
+    setFocusCount((count) => count + 1);
+  }, [designKey]);
+
   const backToFinding = useCallback(() => {
     setFocusNode(null);
+    setEdgeFocus(null);
     selectTab("review");
   }, [selectTab]);
 
@@ -1015,14 +1027,14 @@ function App() {
           usage={lastUsage}
         />
 
-        <div className={`panel-host${reviewBeside ? " panel-host--beside" : ""}`}>
+        <div className={`panel-host${reviewBeside ? " panel-host--beside" : ""}${reviewBeside && inspectedEdge ? " panel-host--edge" : ""}`}>
           {visited.has("diagram") && (
             <section
               className="panel"
               id="panel-diagram"
               role={reviewBeside ? "region" : "tabpanel"}
               aria-labelledby={reviewBeside ? undefined : "tab-diagram"}
-              aria-label={reviewBeside ? "Diagram of the finding" : undefined}
+              aria-label={reviewBeside ? (inspectedEdge ? "Architecture under review" : "Diagram of the finding") : undefined}
               hidden={activeTab !== "diagram" && !reviewBeside}
               style={{ overflow: "hidden" }}
             >
@@ -1033,6 +1045,7 @@ function App() {
                     designKey={designKey}
                     onSpecChange={handleSpecChange}
                     focus={inspectedNode}
+                    focusEdge={reviewBeside ? inspectedEdge : null}
                     focusCount={focusCount}
                     onBack={backToFinding}
                   />
@@ -1088,7 +1101,17 @@ function App() {
 
           {visited.has("review") && (
             <section className="panel" id="panel-review" role="tabpanel" aria-labelledby="tab-review" hidden={activeTab !== "review"}>
-              {currentSpec ? <ReviewPanel apiBase={API_BASE} designKey={designKey} focus={inspectedNode} active={activeTab === "review"} onFocus={inspectFinding} /> : panelPlaceholder("the review")}
+              {currentSpec ? (
+                <ReviewPanel
+                  apiBase={API_BASE}
+                  designKey={designKey}
+                  focus={inspectedNode}
+                  focusEdge={inspectedEdge}
+                  active={activeTab === "review"}
+                  onFocus={inspectFinding}
+                  onFocusEdge={inspectEdge}
+                />
+              ) : panelPlaceholder("the review")}
             </section>
           )}
 

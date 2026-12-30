@@ -406,8 +406,75 @@ def test_a_terraform_only_change_says_that_it_has_no_preview(flow):
     flow.pair({"readme.txt": "a"}, {"main.tf": "resource {}"})
     outputs, report, body, _ = flow.write()
     assert report["review"] is None and report["terraform_changes"] == 1
-    assert "- Terraform-related paths changed: 1. Preview evidence unavailable.\n" in body
+    assert report["terraform_plan"]["status"] == "missing"
+    assert "Terraform-related paths changed: 1." in body and "Terraform plan evidence unavailable." in body
     assert "does not contain" not in body and flow.gate("cloudwright-pr-comment", outputs) == 0
+
+
+@pytest.mark.parametrize(("action", "mixed"), [(BOTH[0], False), (BOTH[1], True)])
+def test_saved_plan_and_design_evidence_keep_separate_scopes(flow, action, mixed):
+    design_changes = {"spec.yaml": design("head-fresh")} if mixed else {}
+    base, head = flow.pair({"spec.yaml": design()}, {"main.tf": "# Terraform changed", **design_changes})
+    options = saved_plan(flow, head)
+    outputs, report, body, log = flow.write(action, require="preview", checks="cost", **options)
+    assert (report["review"] is not None) == mixed
+    assert report["terraform_plan"]["counts"]["replace"] == 2
+    assert report["terraform_plan"]["source_revision"] == head
+    assert "2 replace" in body and "Preview check: `passed`" in body
+    assert body == publisher.render(report, REPO, RUN, (base, head))
+    assert "operator-only" not in json.dumps(report) and "operator-only" not in body
+    assert flow.gate(action, outputs) == 0, log
+
+
+def saved_plan(flow, revision, format_version="1.2"):
+    plan_path = flow.runner / "plan.json"
+    metadata_path = flow.runner / "metadata.json"
+    document = {
+        "format_version": format_version,
+        "terraform_version": "1.10.0",
+        "resource_changes": [
+            {
+                "address": f"example_resource.replaced{index}",
+                "change": {"actions": actions, "after": {"password": "operator-only"}},
+            }
+            for index, actions in enumerate((["delete", "create"], ["create", "delete"]))
+        ],
+    }
+    raw = json.dumps(document).encode()
+    plan_path.write_bytes(raw)
+    metadata_path.write_text(
+        json.dumps(
+            {
+                "producer": "terraform",
+                "producer_version": document["terraform_version"],
+                "source_revision": revision,
+                "digest": hashlib.sha256(raw).hexdigest(),
+            }
+        )
+    )
+    return {"terraform_plan": str(plan_path), "terraform_plan_metadata": str(metadata_path)}
+
+
+@pytest.mark.parametrize(("status", "exit_code"), [("stale", 1), ("unsupported", 2)])
+def test_required_saved_plan_needs_supported_evidence_for_the_head(flow, status, exit_code):
+    base, head = flow.pair({"readme.txt": "a"}, {"main.tf": "# change"})
+    options = saved_plan(flow, base if status == "stale" else head, "99.0" if status == "unsupported" else "1.2")
+    outputs, report, body, _ = flow.write(require="preview", **options)
+    assert report["terraform_plan"]["status"] == status
+    assert report["terraform_plan"]["counts"] is None and "Preview check: `unavailable`" in body
+    assert flow.gate("cloudwright-pr-comment", outputs) == exit_code
+
+
+def test_required_calm_cannot_use_a_policy_introduced_in_the_head(flow):
+    pattern = '{"nodes":[],"relationships":[]}'
+    flow.pair({"spec.yaml": design()}, {"spec.yaml": design(), "policy.json": pattern})
+    outputs, report, body, _ = flow.write(
+        require="calm-pattern",
+        calm_pattern_path="policy.json",
+        calm_pattern_sha256=hashlib.sha256(pattern.encode()).hexdigest(),
+    )
+    assert report["calm"]["pattern"] == "unavailable" and "Pattern result: `unavailable`" in body
+    assert flow.gate("cloudwright-pr-comment", outputs) == 1
 
 
 def test_a_wrong_spec_path_is_a_failure(flow):
@@ -467,11 +534,12 @@ def test_a_validator_that_does_not_exist_is_a_failure(flow):
     assert "Unsupported compliance framework" in flow.refused(compliance="soc3")
 
 
-def test_a_required_preview_is_never_satisfied(flow):
+def test_a_required_preview_needs_saved_plan_evidence(flow):
     flow.pair({"spec.yaml": design()}, {"spec.yaml": design()})
-    outputs, _, body, log = flow.write(require="preview")
-    assert "- Required rules: failed, because evidence is missing\n" in body and "**required check failed**" in body
-    assert "Policy result: missing-evidence." in log and flow.gate("cloudwright-pr-comment", outputs) == 1
+    outputs, report, body, _ = flow.write(require="preview")
+    assert report["terraform_plan"]["status"] == "missing"
+    assert "Preview check: `skipped`" in body and "**required check failed**" in body
+    assert flow.gate("cloudwright-pr-comment", outputs) == 1
 
 
 @pytest.mark.parametrize(
@@ -649,7 +717,7 @@ def test_an_action_installs_the_named_release_and_nothing_else(flow, action):
     (flow.workspace.parent / "bin/python").write_text('#!/bin/sh\necho "$@"\n')
     (flow.workspace.parent / "bin/python").chmod(0o755)
     named = flow.step(action, "Install Cloudwright")
-    assert named.stdout == "-I -m pip install --no-input cloudwright-ai[cli]==1.11.0\n"
+    assert named.stdout == "-I -m pip install --no-input cloudwright-ai[cli]==1.12.0\n"
     assert flow.step(action, "Install Cloudwright", {"cloudwright_version": "latest"}).returncode == 2
 
 

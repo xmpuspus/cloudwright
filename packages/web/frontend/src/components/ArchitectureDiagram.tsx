@@ -614,6 +614,7 @@ function ArchitectureDiagram({
   designKey,
   onSpecChange,
   focus,
+  focusEdge,
   focusCount,
   onBack,
 }: {
@@ -623,17 +624,21 @@ function ArchitectureDiagram({
   onSpecChange: (spec: ArchSpec) => void | Promise<void>;
   /** The component of the review finding that is open. */
   focus: string | null;
+  focusEdge: string | null;
   /** Moves on each Inspect, so a second finding of one component also moves the inspector. */
   focusCount: number;
   onBack: () => void;
 }) {
   const [showBoundaries, setShowBoundaries] = useState(true);
+  const narrow = window.matchMedia("(max-width: 620px)").matches;
+  const [legendOpen, setLegendOpen] = useState(() => !narrow);
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
   const [standardsResult, setStandardsResult] = useState<StandardsResult | null>(null);
   const [pendingDelete, setPendingDelete] = useState<
     { kind: "component"; id: string; label: string } | { kind: "edges"; ids: string[] } | null
   >(null);
   const { notify } = useToast();
+  const backFromEdge = useRef<HTMLButtonElement>(null);
   // A module arrives after a wait, so it joins the canvas as it is then. Null once the canvas is gone.
   const latestSpec = useRef<ArchSpec | null>(spec);
   useEffect(() => {
@@ -644,6 +649,18 @@ function ArchitectureDiagram({
   }, [spec]);
 
   useEffect(() => setSelectedNode(focus), [focus, focusCount]);
+
+  useEffect(() => {
+    if (!focusEdge) return;
+    backFromEdge.current?.focus();
+    const backOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      onBack();
+    };
+    window.addEventListener("keydown", backOnEscape);
+    return () => window.removeEventListener("keydown", backOnEscape);
+  }, [focusEdge, focusCount, onBack]);
 
   const closeInspector = useCallback(() => {
     setSelectedNode(null);
@@ -718,9 +735,26 @@ function ArchitectureDiagram({
   );
 
   useEffect(() => {
-    setNodes(buildNodes(spec, showBoundaries, costMap));
-    setEdges(buildEdges(spec));
-  }, [spec, showBoundaries, costMap, setNodes, setEdges]);
+    const next = buildNodes(spec, showBoundaries, costMap);
+    setNodes((current) => {
+      // React Flow hides unmeasured nodes. Keep the last size through edits
+      // and repricing. Its resize observer still reports actual size changes.
+      const prior = new Map(current.map((node) => [node.id, node]));
+      return next.map((node) => {
+        const old = prior.get(node.id);
+        if (old && old.type === node.type && old.measured?.width && old.measured.height) {
+          return { ...node, measured: old.measured };
+        }
+        return node;
+      });
+    });
+    setEdges(buildEdges(spec).map((edge) => edge.id === focusEdge ? {
+      ...edge,
+      selected: true,
+      style: { ...edge.style, stroke: "var(--accent)", strokeWidth: 3 },
+      markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: "var(--accent)" },
+    } : edge));
+  }, [spec, showBoundaries, costMap, focusEdge, setNodes, setEdges]);
 
   const onNodeClick = useCallback((_event: React.MouseEvent, node: Node) => {
     if (!node.id.startsWith("boundary-")) {
@@ -948,20 +982,36 @@ function ArchitectureDiagram({
   }, [designKey, notify, spec]);
 
   return (
-    <div style={{ width: "100%", height: "100%", position: "relative" }}>
-      <CatalogDrawer
-        provider={spec.provider || "aws"}
-        standardsResult={standardsResult}
-        onAddResource={handleAddResource}
-        onAddModule={handleAddModule}
-        onCheckStandards={handleCheckStandards}
-      />
+    <div className="diagram-shell">
+      <div className="diagram-toolbar">
+        {focusEdge ? (
+          <button ref={backFromEdge} className="btn btn--sm review-edge-back" onClick={onBack}>
+            Back to finding
+          </button>
+        ) : (
+          <>
+            <CatalogDrawer
+              provider={spec.provider || "aws"}
+              standardsResult={standardsResult}
+              onAddResource={handleAddResource}
+              onAddModule={handleAddModule}
+              onCheckStandards={handleCheckStandards}
+            />
+            <DiagramControls
+              showBoundaries={showBoundaries}
+              onToggleBoundaries={() => setShowBoundaries((value) => !value)}
+              onExportSvg={() => handleExport("svg")}
+              onExportPng={() => handleExport("png")}
+            />
+          </>
+        )}
+      </div>
       <ReactFlow
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
-        onNodesChange={onNodesChange}
-        onEdgesChange={onEdgesChange}
+        onNodesChange={focusEdge ? undefined : onNodesChange}
+        onEdgesChange={focusEdge ? undefined : onEdgesChange}
         onEdgesDelete={handleEdgesDelete}
         onConnect={handleConnect}
         onNodeDragStop={handleNodeDragStop}
@@ -971,23 +1021,30 @@ function ArchitectureDiagram({
         maxZoom={MAX_ZOOM}
         nodeDragThreshold={2}
         connectionRadius={28}
-        deleteKeyCode={DELETE_KEYS}
+        nodesDraggable={!focusEdge}
+        nodesConnectable={!focusEdge}
+        elementsSelectable={!focusEdge}
+        deleteKeyCode={focusEdge ? null : DELETE_KEYS}
         proOptions={{ hideAttribution: true }}
         style={{ background: "var(--canvas)" }}
-        onNodeClick={onNodeClick}
+        onNodeClick={focusEdge ? undefined : onNodeClick}
         onPaneClick={closeInspector}
       >
         <Background color="var(--canvas-dot)" gap={20} />
         <Controls />
-        <FitOnChange signature={layoutSignature} focus={focus} focusCount={focusCount} />
+        <FitOnChange
+          signature={narrow ? `${layoutSignature}:${legendOpen}` : layoutSignature}
+          focus={focus}
+          focusCount={focusCount}
+        />
       </ReactFlow>
-      <DiagramLegend components={spec.components} />
-      <DiagramControls
-        showBoundaries={showBoundaries}
-        onToggleBoundaries={() => setShowBoundaries((value) => !value)}
-        onExportSvg={() => handleExport("svg")}
-        onExportPng={() => handleExport("png")}
-      />
+      {!focusEdge && (
+        <DiagramLegend
+          components={spec.components}
+          open={legendOpen}
+          onToggle={() => setLegendOpen((open) => !open)}
+        />
+      )}
       <NodeSidePanel
         component={selectedComponent ?? null}
         cost={selectedCost}

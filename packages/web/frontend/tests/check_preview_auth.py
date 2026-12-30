@@ -8,7 +8,7 @@ import sys
 from functools import partial
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[4]
 STATIC = ROOT / "packages/web/cloudwright_web/static"
@@ -341,6 +341,8 @@ class Canvas:
     def say(self, text):
         prompt = self.page.get_by_label("Describe your architecture")
         prompt.fill(text)
+        # The Enter handler reads React state. Wait for the composer to accept the new text.
+        expect(self.page.get_by_role("button", name="Send", exact=True)).to_be_enabled()
         prompt.press("Enter")
 
     def wait_for_held(self, path):
@@ -355,11 +357,7 @@ class Canvas:
         self.page.wait_for_timeout(600)
 
     def relabel(self, label):
-        self.page.locator('.react-flow__node[data-id="web"]').click()
-        drawer = self.page.get_by_role("complementary", name="Edit ")
-        drawer.get_by_label("Label", exact=True).fill(label)
-        drawer.get_by_role("button", name="Apply", exact=True).click()
-        self.node(label).wait_for()
+        relabel(self, "web", label)
 
     def bar(self):
         return self.page.locator(".summary").inner_text()
@@ -629,6 +627,21 @@ def check_late_401_after_edit(browser):
     assert canvas.node("New local label").count() == 1
     assert canvas.page.get_by_text(STOPPED_BY_EDIT, exact=True).count() == 1
     assert canvas.page.get_by_label("Describe your architecture").is_enabled()
+
+
+def check_edit_keeps_the_node_visible(browser):
+    canvas = Canvas(browser).design()
+    canvas.node("Web").wait_for()
+    canvas.page.locator('.react-flow__node[data-id="web"]').evaluate("""node => {
+        window.fixtureHidden = false;
+        new MutationObserver(() => {
+            if (getComputedStyle(node).visibility === "hidden") window.fixtureHidden = true;
+        }).observe(node, { attributes: true, attributeFilter: ["style"] });
+    }""")
+    canvas.relabel("Renamed service")
+    canvas.settle()
+    assert canvas.node("Renamed service").is_visible()
+    assert not canvas.page.evaluate("window.fixtureHidden"), "the canvas hid a measured node during an edit"
 
 
 def check_late_result_after_edit(browser):
@@ -1136,9 +1149,37 @@ def choose(canvas, label, name, text="name: Fixture"):
 
 
 def relabel(canvas, node, label):
-    canvas.page.locator(f'.react-flow__node[data-id="{node}"]').click()
+    target = canvas.page.locator(f'.react-flow__node[data-id="{node}"]')
+    target.wait_for()
+    # FitOnChange schedules a refit after mount. A click can start before the
+    # animation and finish on the pane, closing the inspector instead.
+    target.evaluate("""node => new Promise((resolve, reject) => {
+        const start = performance.now();
+        let last, since;
+        function sample(now) {
+            const { x, y, width, height } = node.getBoundingClientRect();
+            const rect = [x, y, width, height].join();
+            if (rect !== last) { last = rect; since = now; }
+            if (!node.isConnected || now - since >= 150) resolve();
+            else if (now - start > 4000) reject(new Error("The diagram kept moving before the edit"));
+            else requestAnimationFrame(sample);
+        }
+        requestAnimationFrame(sample);
+    })""")
+    target.click()
     drawer = canvas.page.get_by_role("complementary", name="Edit ")
-    drawer.get_by_label("Label", exact=True).fill(label)
+    # The inspector copies the selected component into its inputs after it renders.
+    # Wait for that copy before editing, including when reopening a different node.
+    field = drawer.get_by_label("Label", exact=True)
+    field.wait_for()
+    canvas.page.wait_for_function(
+        """() => {
+          const field = document.getElementById("resource-label");
+          return field && field.closest("[aria-label^='Edit ']")?.getAttribute("aria-label") === "Edit " + field.value;
+        }"""
+    )
+    field.fill(label)
+    assert field.input_value() == label, "the inspector lost the edit before Apply"
     drawer.get_by_role("button", name="Apply", exact=True).click()
     canvas.node(label).wait_for()
 
@@ -1805,6 +1846,7 @@ def cases(browser, key):
     yield "protected fallback", partial(check_protected_design, browser, key, fallback=True)
     for check in (
         check_late_401_after_edit,
+        check_edit_keeps_the_node_visible,
         check_late_result_after_edit,
         check_late_result_after_new,
         check_dragged_node_keeps_the_request,
@@ -1935,7 +1977,7 @@ def main():
                 print(f"PASS {name}", flush=True)
             except Exception as error:
                 failed.append(name)
-                print(f"FAIL {name}: {type(error).__name__}: {str(error).partition(chr(10))[0]}", flush=True)
+                print(f"FAIL {name}: {type(error).__name__}: {error}", flush=True)
             finally:
                 for context in browser.contexts:
                     context.close()

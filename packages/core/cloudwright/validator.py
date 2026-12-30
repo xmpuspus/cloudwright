@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from cloudwright.catalog.store import is_azure_region
@@ -11,9 +12,31 @@ from cloudwright.compliance import normalize_framework
 from cloudwright.providers.gcp import has_standby
 from cloudwright.spec import ArchSpec, Connection, ValidationCheck, ValidationResult
 
-# Services that qualify for BAA / regulated workloads per provider
+# Services that qualify for BAA / regulated workloads per provider.
+# Checked on 2026-12-23 for AWS and Google. These two lists show each covered service:
+# https://aws.amazon.com/compliance/hipaa-eligible-services-reference/
+# https://docs.cloud.google.com/docs/security/compliance/hipaa
 _BAA_ELIGIBLE = {
     "aws": {
+        "athena",
+        "codebuild",
+        "codecommit",
+        "codepipeline",
+        "config",
+        "direct_connect",
+        "dms",
+        "ebs",
+        "ecr",
+        "efs",
+        "eventbridge",
+        "fsx",
+        "glue",
+        "guardduty",
+        "inspector",
+        "kinesis",
+        "security_hub",
+        "shield",
+        "step_functions",
         "ec2",
         "ecs",
         "eks",
@@ -42,6 +65,12 @@ _BAA_ELIGIBLE = {
         "sagemaker",
     },
     "gcp": {
+        "alloydb",
+        "app_engine",
+        "artifact_registry",
+        "cloud_build",
+        "cloud_interconnect",
+        "dataflow",
         "compute_engine",
         "gke",
         "cloud_run",
@@ -344,7 +373,7 @@ def connection_review_scope(head: ArchSpec, base: ArchSpec | None = None) -> Con
 def _unencrypted_connections(spec: ArchSpec) -> list[Connection]:
     """Identify each connection using a known cleartext protocol."""
     insecure = {"HTTP", "PLAIN", "FTP"}
-    return [conn for conn in spec.connections if (conn.protocol or "").strip().upper() in insecure]
+    return [conn for conn in spec.connections if (conn.protocol or "").strip().upper().split("/1")[0] in insecure]
 
 
 def _count(value: object) -> int:
@@ -446,8 +475,11 @@ def _check_hipaa(spec: ArchSpec) -> ValidationResult:
     )
 
     # BAA eligibility
-    provider_baa = _BAA_ELIGIBLE.get(spec.provider, set())
-    non_baa = [c.id for c in spec.components if c.service not in provider_baa]
+    non_baa = [
+        c.id
+        for c in spec.components
+        if c.service not in _BAA_ELIGIBLE.get((c.provider or spec.provider).lower(), set())
+    ]
     checks.append(
         ValidationCheck(
             name="baa_eligible",
@@ -852,6 +884,14 @@ def provider_name(provider: str) -> str:
     return provider if provider.isalpha() and len(provider) < 20 else "an unknown provider"
 
 
+def _is_not_authorized(provider: str, region: str) -> bool:
+    return region not in _FEDRAMP_REGIONS.get(provider, set())
+
+
+def _is_outside_europe(provider: str, region: str) -> bool:
+    return not (region.startswith(_EU_PREFIXES) or (provider == "gcp" and region == "EU"))
+
+
 def _location_issues(unauthorized: set[str], unresolved: set[str], failure: str, success: str) -> str:
     issues = []
     if unauthorized:
@@ -861,14 +901,14 @@ def _location_issues(unauthorized: set[str], unresolved: set[str], failure: str,
     return ". ".join(issues) or success
 
 
-def _location_parts(spec: ArchSpec, check: ValidationCheck) -> list[ValidationCheck]:
+def _location_parts(
+    spec: ArchSpec, check: ValidationCheck, is_bad: Callable[[str, str], bool]
+) -> list[ValidationCheck]:
     """One finding for each component with a bad location, so that a second one shows as new."""
     from cloudwright.deployment_regions import deployment_locations, gcp_provider_region
 
-    unknown, parts, placed = [], [], set()
+    unknown, parts = [], []
     listed = {(provider, region) for provider, region in check.region_subjects}
-    # The design itself can be in the region or list it. That finding stays when the last component leaves.
-    declared = spec.constraints.regions if spec.constraints else []
     for component in spec.components:
         once = deployment_locations(spec.model_copy(update={"components": [component]}))
         twice = deployment_locations(spec.model_copy(update={"components": [component, component]}))
@@ -876,25 +916,23 @@ def _location_parts(spec: ArchSpec, check: ValidationCheck) -> list[ValidationCh
         own = {(provider.lower(), _readable_region(region)) for provider, region in twice[len(once) :]}
         if bad := sorted((provider, region) for provider, region in own if (provider, region) in listed):
             parts.append(check.model_copy(update={"region_subjects": bad, "region_component": component.id}))
-            placed.update(bad)
         if any(region is None for _, region in own):
             unknown.append(component.id)
-    # A provider keeps its own finding when the design names an unknown location outside its components.
+    # The design itself can be in a location or list it. That finding stays when the last component leaves.
     outside = _get_locations(spec.model_copy(update={"components": []}))
-    providers = {provider for provider, region in outside if region is None}
-    if "gcp_region" in spec.metadata:
+    if "gcp_region" in spec.metadata and "gcp" in {
+        spec.provider.lower(),
+        *(c.provider.lower() for c in spec.components),
+    }:
         override = gcp_provider_region(spec)
-        if not isinstance(override, str) or _readable_region(override) is None:
-            providers.add("gcp")
-    regions = [
-        (provider, region)
-        for provider, region in check.region_subjects
-        if (
-            provider in providers
-            if region.endswith(" (location unknown)")
-            else region in declared or (provider, region) in outside or (provider, region) not in placed
-        )
-    ]
+        outside.add(("gcp", _readable_region(override) if isinstance(override, str) else None))
+    # The components in a region decide its provider in the check, so compare only the name of the region.
+    names = {region for _, region in listed}
+    regions = sorted(
+        (provider, region or f"{provider} (location unknown)")
+        for provider, region in outside
+        if region is None or (region in names and is_bad(provider, region))
+    )
     if unknown:
         update = {"subjects": sorted(unknown), "subject_kind": "component", "region_subjects": []}
         parts.append(check.model_copy(update=update))
@@ -933,7 +971,7 @@ def _check_fedramp(spec: ArchSpec) -> ValidationResult:
     unauthorized_locations = {
         (provider, region)
         for provider, region in locations
-        if region is not None and region not in _FEDRAMP_REGIONS.get(provider, set())
+        if region is not None and _is_not_authorized(provider, region)
     }
     unauthorized = {region for _, region in unauthorized_locations}
     unknown_locations = {(provider, f"{provider} (location unknown)") for provider in unresolved}
@@ -956,7 +994,7 @@ def _check_fedramp(spec: ArchSpec) -> ValidationResult:
         )
     )
 
-    checks[-1].parts = _location_parts(spec, checks[-1])
+    checks[-1].parts = _location_parts(spec, checks[-1], _is_not_authorized)
 
     # Multi-factor auth — auth service present
     has_auth = bool(svcs & _AUTH_SERVICES)
@@ -1041,7 +1079,7 @@ def _check_gdpr(spec: ArchSpec) -> ValidationResult:
     non_eu_locations = {
         (provider, region)
         for provider, region in locations
-        if region is not None and not (region.startswith(_EU_PREFIXES) or (provider == "gcp" and region == "EU"))
+        if region is not None and _is_outside_europe(provider, region)
     }
     non_eu = {region for _, region in non_eu_locations}
     unknown_locations = {(provider, f"{provider} (location unknown)") for provider in unresolved}
@@ -1065,7 +1103,7 @@ def _check_gdpr(spec: ArchSpec) -> ValidationResult:
         )
     )
 
-    checks[-1].parts = _location_parts(spec, checks[-1])
+    checks[-1].parts = _location_parts(spec, checks[-1], _is_outside_europe)
 
     # Encryption at rest
     unencrypted = _stores_encrypted(spec)

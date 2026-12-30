@@ -89,7 +89,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
             recovery = cloud_sql_recovery_setting(db_version)
             settings += ["    backup_configuration {", "      enabled = true", f"      {recovery} = true", "    }"]
         # Without its own region, an instance follows the provider, which can read GOOGLE_REGION.
-        own_region = gcp_region_name(cfg.get("region"))
+        own_region = gcp_region_name(cfg.get("region")) if spec.metadata.get("gcp_use_design_region") is True else None
         lines += [
             f'resource "google_sql_database_instance" "{c.id}" {{',
             f"  name             = {_hcl_quote(safe_id)}",

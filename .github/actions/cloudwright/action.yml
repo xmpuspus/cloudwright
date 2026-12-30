@@ -1,37 +1,72 @@
 name: 'Cloudwright Architecture Check'
-description: 'Run architecture validation, cost estimation, scoring, analysis, and policy checks on ArchSpec files'
+description: 'Compare an architecture design with its base and run checks on the new design'
+
 inputs:
   spec-file:
-    description: 'Path to the ArchSpec YAML file'
+    description: 'Path of the ArchSpec file in the repository'
     required: true
+  discover-spec:
+    description: 'On a pull request, prefer a design that the change touches over spec-file'
+    required: false
+    default: 'false'
   old-spec-file:
-    description: 'Path to previous ArchSpec for diff comparison (optional)'
+    description: 'Local base file for a run without a pull request'
     required: false
     default: ''
   checks:
-    description: 'Comma-separated list of checks: validate,cost,score,analyze,lint,diff,policy'
+    description: 'Comma-separated checks: validate,cost,score,analyze,lint,policy'
     required: false
     default: 'validate,cost,score,lint'
   compliance:
-    description: 'Comma-separated compliance frameworks: hipaa,pci-dss,soc2,fedramp,gdpr'
+    description: 'Comma-separated frameworks: hipaa,pci-dss,soc2,fedramp,gdpr'
+    required: false
+    default: ''
+  require:
+    description: 'Comma-separated requirements: no-introduced-blockers, preview'
+    required: false
+    default: ''
+  workload-profile:
+    description: 'Workload sizing profile: small, medium, large or enterprise'
     required: false
     default: ''
   policy-file:
-    description: 'Path to policy YAML file'
+    description: 'Policy rules file in the repository. The policy check needs it'
     required: false
     default: ''
   fail-on:
-    description: 'Fail on: error (deny/critical only), warning (warn+deny), none'
+    description: 'Level of a check finding that fails the job: error, warning or none'
     required: false
     default: 'error'
   comment:
-    description: 'Post results as PR comment (true/false)'
+    description: 'Post or update the comment on a pull request from a branch of this repository'
     required: false
     default: 'true'
+  cloudwright-version:
+    description: 'Cloudwright release to install. Empty installs nothing and uses the packages of the job'
+    required: false
+    default: '1.11.0'
+  artifact-name:
+    description: 'Name of the report artifact. Give each use in one run its own name'
+    required: false
+    default: 'cloudwright-architecture-check-${{ github.run_attempt }}'
   python-version:
-    description: 'Python version'
+    description: 'Python version of the action'
     required: false
     default: '3.12'
+
+outputs:
+  comment-body:
+    description: 'Path of the comment Markdown'
+    value: ${{ steps.review.outputs.comment_body_path }}
+  report:
+    description: 'Path of review.json'
+    value: ${{ steps.review.outputs.report_path }}
+  cost-delta-monthly:
+    description: 'Monthly price change. Empty if it is unknown'
+    value: ${{ steps.review.outputs.cost_delta_monthly }}
+  exit-code:
+    description: '0 passed, 1 a required check failed, 2 the review did not complete'
+    value: ${{ steps.review.outputs.exit_code }}
 
 runs:
   using: 'composite'
@@ -42,141 +77,64 @@ runs:
         python-version: ${{ inputs.python-version }}
 
     - name: Install Cloudwright
+      if: inputs.cloudwright-version != ''
       shell: bash
-      run: pip install cloudwright-ai 'cloudwright-ai-cli'
-
-    - name: Run checks
-      shell: bash
-      id: checks
       env:
-        SPEC_FILE: ${{ inputs.spec-file }}
-        OLD_SPEC_FILE: ${{ inputs.old-spec-file }}
-        CHECKS: ${{ inputs.checks }}
-        COMPLIANCE: ${{ inputs.compliance }}
-        POLICY_FILE: ${{ inputs.policy-file }}
-        FAIL_ON: ${{ inputs.fail-on }}
+        VERSION: ${{ inputs.cloudwright-version }}
       run: |
-        RESULTS=""
-        HAS_ERRORS=0
-        HAS_WARNINGS=0
-
-        _append() { RESULTS="$RESULTS"$'\n'"## $1"$'\n'"$2"$'\n'; }
-
-        # Validate
-        if echo "$CHECKS" | grep -q "validate"; then
-          echo "::group::Validation"
-          COMPLIANCE_ARGS=""
-          if [ -n "$COMPLIANCE" ]; then
-            for fw in $(echo "$COMPLIANCE" | tr ',' ' '); do
-              COMPLIANCE_ARGS="$COMPLIANCE_ARGS --compliance $fw"
-            done
-          fi
-          VALIDATE_OUT=$(cloudwright validate "$SPEC_FILE" $COMPLIANCE_ARGS --json 2>&1) || true
-          echo "$VALIDATE_OUT"
-          _append "Validation" "$VALIDATE_OUT"
-          if echo "$VALIDATE_OUT" | python3 -c "import json,sys; d=json.load(sys.stdin); exit(0 if d.get('passed', True) else 1)" 2>/dev/null; then
-            :
-          else
-            HAS_ERRORS=1
-          fi
-          echo "::endgroup::"
+        if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "::error::cloudwright-version must name one release, for example 1.11.0."
+          exit 2
         fi
+        # -I keeps a pip.py of the checkout out of this command.
+        python -I -m pip install --no-input "cloudwright-ai[cli]==$VERSION"
 
-        # Cost
-        if echo "$CHECKS" | grep -q "cost"; then
-          echo "::group::Cost Estimation"
-          COST_OUT=$(cloudwright cost "$SPEC_FILE" --json 2>&1) || true
-          echo "$COST_OUT"
-          _append "Cost Estimate" "$COST_OUT"
-          echo "::endgroup::"
-        fi
-
-        # Score
-        if echo "$CHECKS" | grep -q "score"; then
-          echo "::group::Score"
-          SCORE_OUT=$(cloudwright score "$SPEC_FILE" --json 2>&1) || true
-          echo "$SCORE_OUT"
-          _append "Score" "$SCORE_OUT"
-          echo "::endgroup::"
-        fi
-
-        # Lint
-        if echo "$CHECKS" | grep -q "lint"; then
-          echo "::group::Lint"
-          LINT_OUT=$(cloudwright lint "$SPEC_FILE" --json 2>&1) || true
-          echo "$LINT_OUT"
-          _append "Lint" "$LINT_OUT"
-          if echo "$LINT_OUT" | python3 -c "import json,sys; d=json.load(sys.stdin); issues=d if isinstance(d,list) else d.get('issues',[]); exit(1 if any(i.get('severity')=='error' for i in issues if isinstance(i,dict)) else 0)" 2>/dev/null; then
-            :
-          else
-            HAS_WARNINGS=1
-          fi
-          echo "::endgroup::"
-        fi
-
-        # Analyze
-        if echo "$CHECKS" | grep -q "analyze"; then
-          echo "::group::Blast Radius Analysis"
-          ANALYZE_OUT=$(cloudwright analyze "$SPEC_FILE" --json 2>&1) || true
-          echo "$ANALYZE_OUT"
-          _append "Analyze" "$ANALYZE_OUT"
-          echo "::endgroup::"
-        fi
-
-        # Diff (requires old-spec-file and diff in checks)
-        if [ -n "$OLD_SPEC_FILE" ] && echo "$CHECKS" | grep -q "diff"; then
-          echo "::group::Diff"
-          DIFF_OUT=$(cloudwright diff "$OLD_SPEC_FILE" "$SPEC_FILE" --json 2>&1) || true
-          echo "$DIFF_OUT"
-          _append "Diff" "$DIFF_OUT"
-          echo "::endgroup::"
-        fi
-
-        # Policy
-        if echo "$CHECKS" | grep -q "policy"; then
-          if [ -n "$POLICY_FILE" ]; then
-            echo "::group::Policy Check"
-            POLICY_OUT=$(cloudwright policy "$SPEC_FILE" "$POLICY_FILE" --json 2>&1) || true
-            echo "$POLICY_OUT"
-            _append "Policy" "$POLICY_OUT"
-            if echo "$POLICY_OUT" | python3 -c "import json,sys; d=json.load(sys.stdin); exit(0 if d.get('passed', True) else 1)" 2>/dev/null; then
-              :
-            else
-              HAS_ERRORS=1
-            fi
-            echo "::endgroup::"
-          fi
-        fi
-
-        printf '%s' "$RESULTS" > /tmp/cloudwright-results.md
-
-        # Determine exit code
-        if [ "$FAIL_ON" = "error" ] && [ "$HAS_ERRORS" = "1" ]; then
-          echo "exit_code=1" >> "$GITHUB_OUTPUT"
-        elif [ "$FAIL_ON" = "warning" ] && [ "$HAS_WARNINGS" = "1" ] || [ "$FAIL_ON" = "warning" ] && [ "$HAS_ERRORS" = "1" ]; then
-          echo "exit_code=1" >> "$GITHUB_OUTPUT"
-        else
-          echo "exit_code=0" >> "$GITHUB_OUTPUT"
-        fi
-
-    - name: Format PR comment
-      if: inputs.comment == 'true' && github.event_name == 'pull_request'
+    - name: Write the review report
+      id: review
       shell: bash
-      run: python3 ${{ github.action_path }}/format-comment.py /tmp/cloudwright-results.md > /tmp/cloudwright-comment.md
+      env:
+        CW_EVENT: ${{ github.event_name }}
+        CW_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        CW_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        CW_SPEC: ${{ inputs.spec-file }}
+        CW_DISCOVER_SPEC: ${{ inputs.discover-spec }}
+        CW_OLD_SPEC: ${{ inputs.old-spec-file }}
+        CW_CHECKS: ${{ inputs.checks }}
+        CW_COMPLIANCE: ${{ inputs.compliance }}
+        CW_REQUIRE: ${{ inputs.require }}
+        CW_WORKLOAD: ${{ inputs.workload-profile }}
+        CW_POLICY_FILE: ${{ inputs.policy-file }}
+        CW_FAIL_ON: ${{ inputs.fail-on }}
+      run: python "$GITHUB_ACTION_PATH/../cloudwright-pr-comment/action_runtime.py" collect
 
-    - name: Post PR comment
-      if: inputs.comment == 'true' && github.event_name == 'pull_request'
+    - name: Upload the review report
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ steps.review.outputs.report_path }}
+        if-no-files-found: error
+        retention-days: 14
+
+    - name: Post or update the pull request comment
+      if: >-
+        inputs.comment == 'true' && github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
-      run: |
-        if [ -f /tmp/cloudwright-comment.md ]; then
-          gh pr comment ${{ github.event.pull_request.number }} --body-file /tmp/cloudwright-comment.md
-        fi
+        CW_PR: ${{ github.event.pull_request.number }}
+        CW_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        CW_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        CW_COMMENT_PATH: ${{ steps.review.outputs.comment_body_path }}
+      run: python "$GITHUB_ACTION_PATH/../cloudwright-pr-comment/action_runtime.py" post
 
-    - name: Check exit status
-      if: steps.checks.outputs.exit_code != '0'
+    - name: Set the check result
       shell: bash
+      env:
+        CW_EXIT: ${{ steps.review.outputs.exit_code }}
       run: |
-        echo "::error::Cloudwright architecture checks failed"
-        exit 1
+        case "$CW_EXIT" in
+          0) ;;
+          1) echo "::error::A required Cloudwright check failed."; exit 1 ;;
+          *) echo "::error::Cloudwright could not complete the review."; exit 2 ;;
+        esac

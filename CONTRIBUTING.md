@@ -5,18 +5,19 @@
 ```bash
 git clone https://github.com/xmpuspus/cloudwright.git
 cd cloudwright
-pip install -e packages/core -e packages/cli -e packages/web
-pip install pytest pytest-timeout ruff
+pip install -e packages/core -e packages/cli -e packages/web -e packages/mcp
+pip install pytest pytest-timeout pytest-asyncio pytest-cov ruff
 ```
 
 ## Running Tests
 
 ```bash
-# All tests
-pytest
+# Run the packages separately because they share the tests module name.
+unset OPENAI_API_KEY ANTHROPIC_API_KEY
+export PYTHON_DOTENV_DISABLED=1
 
 # Core only
-pytest packages/core/tests/ -x -q
+pytest packages/core/tests/ -x -q --timeout=30 -m "not slow" --cov=cloudwright --cov-fail-under=70
 
 # Web API tests
 pytest packages/web/tests/ -x -q
@@ -27,11 +28,20 @@ pytest packages/cli/tests/ -x -q
 # MCP tests
 pytest packages/mcp/tests/ -x -q
 
-# Frontend unit tests (requires npm install in packages/web/frontend/)
-cd packages/web/frontend && npx vitest run
+# Review actions and release checks
+pytest .github/actions -x -q
+python -m unittest discover -s scripts -p 'test_release_*.py'
+python scripts/check_version_sync.py
 
-# With coverage
-pytest --cov=cloudwright --cov-report=term-missing
+# Build from the lockfile and compare the files that the web wheel serves.
+npm ci --prefix packages/web/frontend
+npm run build --prefix packages/web/frontend
+diff -qr packages/web/frontend/dist packages/web/cloudwright_web/static
+
+# Exercise the packaged canvas in Chromium using a local fixture.
+python -m pip install playwright==1.66.1
+python -m playwright install chromium
+CLOUDWRIGHT_PREVIEW_FIXTURE_API_KEY=local-fixture python packages/web/frontend/tests/check_preview_auth.py
 ```
 
 ## Linting
@@ -98,7 +108,7 @@ packages/
 
 ## Architecture
 
-Everything flows through `ArchSpec` — the central Pydantic model. The design pipeline:
+The CLI, web app and MCP server use the same Pydantic model, `ArchSpec`.
 
 1. User describes architecture in natural language
 2. `Architect` (designer.py) calls LLM to generate an `ArchSpec`

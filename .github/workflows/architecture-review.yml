@@ -3,56 +3,39 @@ name: Architecture Review
 on:
   pull_request:
     paths:
-      - '**.yaml'
-      - '**.yml'
       - '.cloudwright/**'
+      - 'examples/change-review/**'
+      - '**/*spec*.yaml'
+      - '**/*arch*.yaml'
 
 jobs:
   review:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Find changed specs
-        id: specs
-        run: |
-          SPECS=$(git diff --name-only HEAD~1 HEAD -- '*.yaml' '*.yml' | grep -v '^\.github/' | grep -E '(spec|arch)' | head -1 || true)
-          echo "file=$SPECS" >> "$GITHUB_OUTPUT"
-          echo "found=$([ -n "$SPECS" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
-      - name: Get previous spec for diff
-        id: prev
-        if: steps.specs.outputs.found == 'true'
-        env:
-          SPEC: ${{ steps.specs.outputs.file }}
-        run: |
-          if git show HEAD~1:"$SPEC" > /tmp/prev-spec.yaml 2>/dev/null; then
-            echo "path=/tmp/prev-spec.yaml" >> "$GITHUB_OUTPUT"
-          else
-            echo "path=" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Install the packages of this checkout
+        run: python -m pip install ./packages/core ./packages/cli
 
       - name: Run Cloudwright checks
-        if: steps.specs.outputs.found == 'true'
-        id: architecture
         uses: ./.github/actions/cloudwright
         with:
-          spec-file: ${{ steps.specs.outputs.file }}
-          old-spec-file: ${{ steps.prev.outputs.path }}
-          checks: validate,cost,score,lint,diff
+          spec-file: examples/change-review/base.yaml
+          discover-spec: 'true'
           compliance: hipaa,soc2
-          fail-on: error
+          # The findings are advice here. A check that cannot run still fails the job.
+          fail-on: none
+          cloudwright-version: ''
           comment: 'false'
-
-      - name: Write architecture check summary
-        if: always() && steps.specs.outputs.found == 'true'
-        env:
-          OUTCOME: ${{ steps.architecture.outcome }}
-        run: |
-          printf '## Cloudwright Architecture Check\n\nResult: %s. See the check step for details.\n' "$OUTCOME" >> "$GITHUB_STEP_SUMMARY"

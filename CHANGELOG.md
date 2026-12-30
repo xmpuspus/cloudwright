@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-30
+
 ### Compare a change with its baseline
 
 - **`cloudwright check base.yaml proposed.yaml` compares two designs** with the same prices and checks. It shows
@@ -30,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A report hides each text under a name such as `password`, `token` or `api_key`, and a password in a URL. It shows
   only that the value changed.
 - An error about a YAML file gives the line number. Before, it also printed the line, which can hold a password.
+  With `--verbose`, an error about a design no longer prints its values.
+- The transport check also reads `HTTP/1.0` and `HTTP/1.1` as plain links.
 - Findings in JSON output now show the connection or the scorer rule. The transport check reports each plain
   connection.
 
@@ -53,29 +57,48 @@ A replaced database or bucket can lose its data.
 - **An Azure export can move its resource group.** Before, it always used East US. An Azure design now exports
   its own region, such as `northeurope`, `eastus2` or `westeurope`. A region name without the Azure form, such as
   `us-east-1` or `North Europe`, still gives East US.
-- **A Google Cloud export can move resources to the region of the design.** Before, Compute Engine, GKE, Cloud Run,
-  Cloud Functions and Memorystore always used `us-central1` if the component did not set a place. They now follow a
-  Google Cloud region in the design, such as `europe-west4`. Cloud Storage and BigQuery also follow it outside the
-  United States, and use `US` inside.
-- **To keep one of these seven resources in its old place, set `region: us-central1` in its config.** A bucket or a
-  dataset then stays in `US`. Do not add the key to a Cloud SQL instance, because it already used the region of the
-  design. Before, only Memorystore read `region`. If another service in your design has this key, its resource can
-  also move.
+- **Google Cloud exports keep their earlier location defaults.** To use the design region for resources without
+  a location, set `gcp_use_design_region: true` under `metadata` in the ArchSpec. This also enables the
+  `config.region` override on Cloud SQL and lets Terraform use a Cloud Storage bucket's `config.location`.
+  Review the plan for replacements before applying an export with this setting.
+- With the setting enabled, Compute Engine, GKE, Cloud Run, Cloud Functions and Memorystore follow the design
+  region when the component does not set a location. Cloud Storage and BigQuery inherit the design region outside the
+  United States and use `US` inside. Set the component's `zone`, `location` or `region` to keep it in a
+  specific place.
 - **An RDS export now reads `storage_gb`, so an existing disk can grow.** Before, it read only `allocated_storage` and
   used 20 GB without it. AWS cannot make the disk smaller again. To keep the old disk, set `allocated_storage: 20`.
 - **An ECS export now reads `count` if the design does not have `desired_count`.** Before, it started one task. To keep
   one task, set `desired_count: 1`.
 - With an AWS or Azure region name in the design, such as `us-east-1`, these resources stay in `us-central1`. The
   Terraform provider then uses `GOOGLE_REGION`, and a Pulumi export uses `us-central1`.
-- A Pulumi export now sets the region of each Cloud SQL instance. Before, the stack configuration set it.
-  If the two differ, Pulumi replaces the instance.
-- A Terraform export now puts a Cloud Storage bucket in its `location`. Before, it always used `US`. To keep such a
-  bucket in its old place, set `location: US`.
+- Pulumi still uses the stack's configured region for Cloud SQL by default. With the setting enabled, Pulumi
+  uses the component's region or the design's Google Cloud region. If the regions differ, Pulumi can replace
+  the instance.
 - A GKE export now reads `node_count` and `num_nodes`. A new node count can replace the cluster.
 - A CloudFormation export now creates one instance for each unit of an EC2 `count`. The first keeps its logical ID.
 - VM exports now read the size from older key names, and Cloud SQL exports read `instance_class` as the tier.
   Both can change the size of an existing resource.
 - A Cloud SQL instance with `multi_az` now exports as regional, with backups.
+
+### The GitHub actions comment with the real change
+
+- A pull request that changes a design gets one comment. It shows the price before and after, the findings that the
+  change adds or resolves, and the policy result. Later runs update the comment. Both actions compare the design
+  with `change_review`, as `cloudwright check` does.
+- Both actions upload `review.json` and write the job summary. A pull request from a fork gets both, and its job
+  does not post a comment.
+- `require` is a new input. The actions need Cloudwright 1.11.0 or later. By default, `cloudwright-version` is `1.11.0`.
+  An empty value uses the packages that your job installed.
+- Change your workflow if you use these inputs. The PR comment action does not take `marker` or `github-token` now.
+  The comment needs `permissions: pull-requests: write` for the job token.
+- `cost-delta-monthly` is now empty when the change is unknown. Before, it was `0`.
+- The Architecture Check fails the job on a failed `validate` check or a lint error with the default
+  `fail-on: error`. In 1.10.1 both commands used an invalid option. Validation always failed and lint could not
+  fail the job at that level. Set `fail-on: none` to keep check findings as advice.
+  A `policy` check without `policy-file` shows as skipped.
+- A pull request run reads the committed head design and compares it with the merge base.
+  `base-ref` and `old-spec-file` apply only to runs outside a pull request.
+- Both actions need the full history. Use `actions/checkout` with `fetch-depth: 0`.
 
 ### Web canvas
 
@@ -86,7 +109,23 @@ A replaced database or bucket can lose its data.
 - **The chat says when the server does not have a model provider.** For any other setup error, it shows
   "Internal server error", and the server log has the cause.
 - **A new design does not show an old price or check score.** The canvas asks for both again. After
-  **Stop**, it shows neither, and the chat says that the new design is on the canvas.
+  **Stop**, a price and a score that arrived stay, and the chat says that the new design is on the canvas.
+- **You can start without a model key.** Open the example or a YAML or JSON file of at most 256 KiB. Then edit,
+  undo, check again and export. Design from a description says which key is missing.
+- **An edit shows at once.** The price and checks follow. A newer edit cancels the older request. If the price
+  request fails, the old price does not stay. A part without a price shows "price unknown". A price that leaves out a
+  part or a transfer charge shows as a subtotal.
+- **The Review tab compares the design with a baseline file.** It shows changed fields, both prices, the state of
+  each finding. The tab does not set a policy, so its result is advice. Select a finding to see its part. **Esc** or
+  **Back** returns to the finding.
+  If the design lists a framework without checks, such as `iso27001`, the tab says so.
+- **The web server has four new routes that work without a model key:** `GET /api/spec/example`,
+  `POST /api/spec/open`, `GET /api/health/live` and `GET /api/health/catalog`.
+- **`GET /api/health` follows the chosen model provider.** With `CLOUDWRIGHT_LLM_PROVIDER=openai` and only an
+  Anthropic key, it now answers 503. Its new `capabilities` field says which parts work, and `missing_key` says which
+  variable to set.
+- **Images and C4 files have the correct type.** The diagram buttons save SVG and PNG images. The C4 export is a
+  D2 file.
 - **A late reply does not replace a newer design.** A design edit stops the running chat request,
   and the chat says so. It also cancels a running Plan check. A node drag stops neither. A node
   that you drag after the new design arrives stays where you put it.
@@ -178,6 +217,21 @@ A replaced database or bucket can lose its data.
 - A chosen provider without its key now says which variable is not set. Cloudwright removes spaces and newlines
   around a model key.
 - A bundled template does not match a request with a region of another cloud, such as `uksouth` or `us-west-2`.
+- **A migration, import or comparison request gives a design again.** An example is "Migrate our Oracle database to AWS".
+  Before, the request did not show the model the form of the answer. A real model then used its own form, and Cloudwright
+  returned a design without components and without an error.
+- If the model does not return any components, Cloudwright asks once more. After that, you get an error.
+- **A design has only the connections that the model gives.** Before, each component without a connection got one, such
+  as a queue that connects to a KMS key. A connection also keeps the protocol that the model gives. Before, an `HTTP`
+  connection without a port became `HTTPS`, so no check reported it.
+- The check for a missing load balancer now reads the load balancers of Google Cloud and Azure. Before, most Google
+  designs had this finding, and Cloudwright asked the model to fix it. The check for a missing web firewall now reads
+  Google Cloud Armor.
+- In a design on two clouds, the HIPAA check reads each component in the list of its own cloud. Before, it used the list
+  of the main cloud for all of them.
+- The HIPAA check reads 19 more AWS services and 6 more Google services as covered, such as GuardDuty and Dataflow. The
+  source is the public list of each vendor. The Azure list did not change, because Microsoft does not show its list on
+  a public page. A few Azure services can still show as not confirmed.
 - **The GDPR and FedRAMP region checks read the region of the design.** Before, a design in `us-east-1` passed the GDPR
   region check if you asked for `eu-west-1`.
 
@@ -194,8 +248,11 @@ A replaced database or bucket can lose its data.
   components a route, such as through a new queue. It also does not come back if you ask to remove a connection.
 - If the model uses another name for a setting, such as `storage_gb` for `allocated_storage`, both names get the new
   value.
-- An edit also keeps `gcp_project` and `gcp_region` in the metadata. If it changes the region of the design, it drops
-  `gcp_region`, and each `region`, `zone` and `location` of a component in the old region.
+- **An edit keeps the metadata of the design, such as approved Terraform modules.** Before, a rename could take a module
+  out of the Terraform export. An edit drops the saved results of the checks, because they belong to the old design.
+  If the edit changes the service or a setting of a component in a module, the export uses the component itself.
+- If an edit changes the region of the design, it drops each `region`, `zone` and `location` of a component in the old
+  region. A move to a Google region also drops `gcp_region`. If only AWS moves, the Google components stay in place.
 - **A model does not get the text of a setting that Cloudwright does not know, such as a password.** It gets numbers,
   switches, sizes, counts and places. It also does not get the metadata of the design. The same applies to
   `cloudwright adr`, which sent the whole design before. For `adr`, the model still gets the reasons (`rationale`).

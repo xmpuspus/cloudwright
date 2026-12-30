@@ -85,3 +85,27 @@ def test_a_yaml_error_gives_the_line_and_not_its_text(tmp_path, switches):
         result = CliRunner().invoke(app, [*switches, command[0], str(design), *command[1:]])
         assert result.exit_code != 0
         assert "line 4" in result.output and "fake-value" not in result.output
+
+
+@pytest.mark.parametrize(
+    ("rules", "shown"),
+    [
+        ("rules:\n  - name: fake-value: more\n", "line 2"),
+        ("rules:\n  - name: budget\n", "Invalid rules file: field 'check'"),
+    ],
+)
+def test_an_error_in_a_rules_file_says_where_it_is(design, tmp_path, rules, shown):
+    path = tmp_path / "rules.yaml"
+    path.write_text(rules)
+    result = CliRunner().invoke(app, ["--verbose", "policy", design, "--rules", str(path)], env={"COLUMNS": "200"})
+    assert result.exit_code == 1
+    assert shown in result.output and "fake-value" not in result.output
+
+
+def test_a_trace_of_a_design_that_is_not_valid_does_not_print_a_password(tmp_path):
+    path = tmp_path / "design.yaml"
+    part = "{id: db, service: rds, provider: aws, config: {master_password: fake-value}}"
+    path.write_text(f"name: Shop\ncomponents:\n  - {part}\n")
+    result = CliRunner().invoke(app, ["--verbose", "check", str(path), str(path)], env={"COLUMNS": "200"})
+    assert result.exit_code == 2
+    assert "label" in result.output and "fake-value" not in result.output

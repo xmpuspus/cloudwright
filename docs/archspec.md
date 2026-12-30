@@ -182,9 +182,18 @@ one task. A CloudFormation export creates only the cluster.
 
 ## Google Cloud places and GKE nodes
 
-A Google Cloud resource follows the region of the design. With an AWS or Azure region name, such as `us-east-1`, it
-goes to `us-central1`. A Terraform export then leaves the region of a Cloud SQL instance to `GOOGLE_REGION`. To put one
-resource in another region, set `config.region`. These services also read the setting that Google uses:
+Google Cloud exports keep their earlier location defaults unless you opt in to use the design region.
+To opt in, add this setting to the ArchSpec:
+
+```yaml
+metadata:
+  gcp_use_design_region: true
+```
+
+With this setting, resources without a location use `metadata.gcp_region` or the design's Google Cloud region.
+An AWS or Azure region name falls back to `us-central1` for those resources. Terraform leaves the provider region
+to `GOOGLE_REGION` when the design does not specify a Google Cloud region. To put one component in another region, set
+`config.region`. These service-specific keys take precedence:
 
 | Service | Setting |
 |---|---|
@@ -193,6 +202,11 @@ resource in another region, set `config.region`. These services also read the se
 
 For a region in the United States, `cloud_storage` and `bigquery` use `US`. Set `location` to choose one
 region there.
+
+Without the setting, Terraform keeps Cloud Storage buckets in `US`. Pulumi still reads the bucket's
+`config.location`. Terraform Cloud SQL uses the provider region. Pulumi Cloud SQL uses the stack's provider
+configuration. Cost and location checks use Terraform placement. Review the plan or preview before
+applying exports over existing resources. Changing a location can cause a replacement.
 
 For `gke`, `node_count` is the total that you want. A cluster in a region has the same number of nodes
 in each of three zones, so the export and the estimate round the total up to a multiple of three.

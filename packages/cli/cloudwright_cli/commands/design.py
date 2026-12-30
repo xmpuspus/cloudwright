@@ -73,6 +73,7 @@ def design(
         validate_design_limits(constraints)
     except ValueError as e:
         emit_error(ctx, e)
+    chosen = provider
     if provider is None and system == DESIGN_SYSTEM:
         provider = requested_provider(description)
 
@@ -86,7 +87,7 @@ def design(
         }
         template = None
         if system == DESIGN_SYSTEM:
-            template = _match_template_for_design(description, provider, constraints.regions)
+            template = _match_template_for_design(description, provider, constraints.regions, chosen is not None)
         if template is not None and template[1] >= TEMPLATE_MIN_CONFIDENCE:
             emit_dry_run(ctx, {**details, "template": template[0]["name"], "stages": []})
         model = projection_model = None
@@ -126,7 +127,7 @@ def design(
             spec = architect.design(
                 description,
                 constraints=constraints,
-                provider=provider,
+                provider=chosen,
                 pricing_tier=pricing_tier,
                 workload_profile=workload_profile,
             )

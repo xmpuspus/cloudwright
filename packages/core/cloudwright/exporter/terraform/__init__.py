@@ -79,9 +79,14 @@ def has_module_blocks(spec: "ArchSpec") -> bool:
     return next(_terraform_module_instances(spec), None) is not None
 
 
+def module_components(spec: "ArchSpec") -> set[str]:
+    """The components that the export takes from an approved module."""
+    return {component_id for _, _, ids in _terraform_module_instances(spec) for component_id in ids}
+
+
 def supports_all_components(spec: "ArchSpec") -> bool:
     """Check that each component emits a managed resource or belongs to an emitted module."""
-    module_ids = {component_id for _, _, ids in _terraform_module_instances(spec) for component_id in ids}
+    module_ids = module_components(spec)
     return all(
         component.id in module_ids or _render_resource(component, spec).startswith('resource "')
         for component in spec.components

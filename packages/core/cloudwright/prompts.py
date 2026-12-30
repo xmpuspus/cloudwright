@@ -447,57 +447,60 @@ Free text only. Do NOT output JSON. Do NOT wrap in code fences. Plain bullets.
 {MODEL_VERSION_GUIDANCE}"""
 
 
-DESIGN_PROJECTION_SYSTEM = f"""You are a strict JSON projector. Given architectural reasoning
-written by a cloud architect, output ONLY a valid ArchSpec JSON matching the schema below.
-
-Do NOT add components or connections that the reasoning did not mention. Do NOT remove ones
-it did mention. Your job is faithful projection from prose to schema, NOT redesign.
-
-Output schema:
-{{
+# A prompt without this form lets the model invent one, and the parser then finds no components.
+_SPEC_FORMAT = """Output schema:
+{
   "name": "Short descriptive name",
   "provider": "aws|gcp|azure|databricks",
   "region": "primary region (e.g. us-east-1, us-central1, eastus)",
   "components": [
-    {{
+    {
       "id": "unique_snake_case_id",
       "service": "<service_key from the allowed list below>",
       "provider": "aws|gcp|azure|databricks",
       "label": "Human-readable label",
       "description": "Brief purpose note",
       "tier": <integer 0-4>,
-      "config": {{"instance_type": "...", "encryption": true, ...}}
-    }}
+      "config": {"instance_type": "...", "encryption": true, ...}
+    }
   ],
   "connections": [
-    {{
+    {
       "source": "component_id",
       "target": "component_id",
       "label": "HTTPS/443",
       "protocol": "HTTPS",
       "port": 443,
       "kind": "sync_request|async_event|stream|replication|batch"
-    }}
+    }
   ],
   "boundaries": [
-    {{
+    {
       "id": "main_vpc",
       "kind": "vpc|subnet|security_group|availability_zone|region|account",
       "label": "Main VPC",
       "parent": "<parent boundary id, optional>",
       "component_ids": ["comp_a", "comp_b"]
-    }}
+    }
   ],
-  "rationale": [{{"decision": "...", "reason": "..."}}],
+  "rationale": [{"decision": "...", "reason": "..."}],
   "suggestions": ["...", "...", "..."]
-}}
+}
 
 TIER RULES (vertical positioning, top to bottom):
 - Tier 0: Internet-facing entry points (CDN, DNS, API gateway, WAF)
 - Tier 1: Load balancing and ingress
 - Tier 2: Compute (VMs, containers, serverless functions)
 - Tier 3: Data layer (databases, caches, message queues)
-- Tier 4: Storage, backup, analytics, ML, monitoring
+- Tier 4: Storage, backup, analytics, ML, monitoring"""
+
+DESIGN_PROJECTION_SYSTEM = f"""You are a strict JSON projector. Given architectural reasoning
+written by a cloud architect, output ONLY a valid ArchSpec JSON matching the schema below.
+
+Do NOT add components or connections that the reasoning did not mention. Do NOT remove ones
+it did mention. Your job is faithful projection from prose to schema, NOT redesign.
+
+{_SPEC_FORMAT}
 
 CONNECTION KIND MAPPING — populate `kind` based on the reasoning:
 - "calls", "queries", "reads from", "fetches" -> sync_request
@@ -622,6 +625,7 @@ Response:
 
 # The parser of an edit follows this rule, so change both together.
 EDIT_RULE = (
+    "Return the updated architecture itself, not inside an architecture field. "
     "Copy each label, description and setting that the request does not change from the current architecture. "
     "A setting that you leave out of a config keeps its old value, so an omission does not remove it. "
     'If the request removes a setting, include the setting with the value null, for example {"replicas": null}. '
@@ -662,12 +666,13 @@ When the user asks questions or wants to discuss trade-offs, respond conversatio
 
 IMPORT_SYSTEM = f"""You parse infrastructure descriptions or state into structured JSON architecture specs.
 
-Given a description of existing infrastructure, produce a JSON object using the same schema as a design prompt
-(name, provider, region, components, connections).
+Given a description of existing infrastructure, produce a JSON object that matches the schema below.
 Focus on mapping existing resources to the correct service keys, preserving the actual topology,
 and including real configuration values (instance types, storage sizes, etc.).
 
 Respond with ONLY the JSON object — no markdown, no explanation.
+
+{_SPEC_FORMAT}
 
 {SERVICE_KEYS}
 
@@ -719,6 +724,8 @@ and including realistic instance types for the target provider.
 
 Respond with ONLY the JSON object — no markdown, no explanation.
 
+{_SPEC_FORMAT}
+
 {SERVICE_KEYS}
 
 RULES:
@@ -733,6 +740,8 @@ Given a workload description, produce a JSON object representing a single canoni
 This architecture will be re-priced across multiple cloud providers for comparison.
 
 Respond with ONLY the JSON object — no markdown, no explanation.
+
+{_SPEC_FORMAT}
 
 {SERVICE_KEYS}
 

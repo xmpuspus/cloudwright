@@ -1,13 +1,18 @@
 import React from "react";
+import { isSubtotal } from "../lib/price";
 
 interface CostEstimate {
   monthly_total: number;
   breakdown: { component_id: string; service: string; monthly: number; notes: string }[];
   currency: string;
+  unpriced_components?: string[];
+  omitted_transfer_connections?: number[];
 }
 
 function CostTable({ estimate }: { estimate: CostEstimate }) {
   const largest = estimate.breakdown.reduce((max, item) => Math.max(max, item.monthly), 0);
+  const unpriced = estimate.unpriced_components ?? [];
+  const transfers = estimate.omitted_transfer_connections?.length ?? 0;
 
   return (
     <div className="panel__body">
@@ -51,10 +56,16 @@ function CostTable({ estimate }: { estimate: CostEstimate }) {
                 <td style={{ color: "var(--text-muted)", fontSize: "var(--text-sm)" }}>{item.notes}</td>
               </tr>
             ))}
+            {unpriced.map((id) => (
+              <tr key={id}>
+                <td>{id}</td>
+                <td colSpan={4}>price unknown</td>
+              </tr>
+            ))}
           </tbody>
           <tfoot>
             <tr>
-              <td colSpan={2}>Total</td>
+              <td colSpan={2}>{isSubtotal(estimate) ? "Subtotal" : "Total"}</td>
               <td className="num" style={{ color: "var(--accent-text)" }}>
                 ${estimate.monthly_total.toFixed(2)}
               </td>
@@ -65,6 +76,12 @@ function CostTable({ estimate }: { estimate: CostEstimate }) {
           </tfoot>
         </table>
       </div>
+      {transfers > 0 && (
+        <p style={{ color: "var(--text-muted)", marginTop: "var(--space-3)" }}>
+          The subtotal leaves out the transfer charge of {transfers} {transfers === 1 ? "connection" : "connections"},
+          because the design does not give a volume.
+        </p>
+      )}
     </div>
   );
 }

@@ -77,7 +77,9 @@ NO_PROVIDER = """
 import sys
 from fastapi.testclient import TestClient
 from cloudwright_web.app import app
-response = TestClient(app, raise_server_exceptions=False).post(sys.argv[1], content=sys.argv[2])
+response = TestClient(app, raise_server_exceptions=False).post(
+    sys.argv[1], content=sys.argv[2], headers={"Content-Type": "application/json"}
+)
 assert response.status_code == 200, response.status_code
 sys.stdout.write(response.text)
 """
@@ -88,7 +90,10 @@ window.fixtureFetches = [];
 const send = window.fetch;
 window.fetch = (input, init = {{}}) => {{
     const key = new Headers(init.headers).get("X-API-Key");
-    window.fixtureFetches.push([String(input).split("?")[0], key, init.redirect ?? null]);
+    // The health probe is public. It carries no key.
+    if (String(input) !== "/api/health") {{
+        window.fixtureFetches.push([String(input).split("?")[0], key, init.redirect ?? null]);
+    }}
     return send(input, init);
 }};
 """
@@ -103,6 +108,7 @@ KEYED_PATHS = {
     "/api/review",
     "/api/export",
     "/api/download",
+    "/api/diagram",
     "/api/catalog/services",
     "/api/modules",
     "/api/modules/fixture-queue",
@@ -232,6 +238,8 @@ def open_panel(browser, key, *, storage_fails=False, protected_design=False, des
         prompt = page.get_by_label("Describe your architecture")
         prompt.fill(DESCRIPTION)
         prompt.press("Enter")
+        # The end of the turn opens the diagram, so an earlier tab click does not last.
+        page.get_by_text("Designed", exact=False).wait_for()
         page.locator("#tab-plan").click()
     return page, requests, state
 
@@ -239,7 +247,7 @@ def open_panel(browser, key, *, storage_fails=False, protected_design=False, des
 class Canvas:
     """A page on the fixture server that can hold a response back until the check releases it."""
 
-    def __init__(self, browser, script=None):
+    def __init__(self, browser, script=None, health=None, viewport=None):
         self.hold = set()
         self.held = {}
         self.sent = []
@@ -254,9 +262,17 @@ class Canvas:
         self.results = []
         self.plan = None
         self.plan_status = 200
-        self.page = browser.new_page(viewport={"width": 1280, "height": 900})
+        self.health = health
+        self.spec = None
+        self.price_status = 200
+        self.review = None
+        self.change = None
+        self.export = None
+        self.aborted = []
+        self.page = browser.new_page(viewport=viewport or {"width": 1280, "height": 900})
         self.page.set_default_timeout(8_000)
         self.page.on("pageerror", lambda error: self.errors.append(str(error)))
+        self.page.on("requestfailed", lambda request: self.aborted.append(request.url[len(ORIGIN) :]))
         if script:
             self.page.add_init_script(script)
         self.page.route("**/*", self.reply)
@@ -270,6 +286,9 @@ class Canvas:
         if not path.startswith("/api/"):
             return serve_static(route, path)
         path = path.partition("?")[0]
+        if path == "/api/health":
+            status, answer = self.health or (503, {"detail": "Fixture stop"})
+            return route.fulfill(status=status, json=answer)
         body = route.request.post_data_json
         self.sent.append((path, body))
         self.keys.append((path, route.request.header_value("x-api-key")))
@@ -295,7 +314,15 @@ class Canvas:
         if path == "/api/plan":
             return route.fulfill(status=self.plan_status, json=self.plan)
         if path == "/api/cost":
-            return route.fulfill(json={"estimate": self.price})
+            return route.fulfill(status=self.price_status, json={"estimate": self.price})
+        if path in ("/api/spec/example", "/api/spec/open") and self.spec:
+            return route.fulfill(json={"spec": self.spec})
+        if path == "/api/review" and self.review:
+            return route.fulfill(json=self.review(body))
+        if path == "/api/review/change" and self.change:
+            return route.fulfill(json=self.change(body))
+        if path == "/api/export" and self.export:
+            return route.fulfill(json={"content": self.export, "format": body["format"]})
         if path == "/api/validate":
             return route.fulfill(json={"results": self.results})
         if path == "/api/catalog/services":
@@ -1027,6 +1054,617 @@ def check_stop_before_the_design(browser):
     assert canvas.reply_text() == "Stopped.", canvas.reply_text()
 
 
+NO_MODEL = (503, {"capabilities": {"generation_configured": False, "catalog_ready": True}})
+NO_MODEL_TEXT = "Design from a description needs a model key."
+EXAMPLE = {
+    **SPEC,
+    "name": "Example fixture",
+    "components": [
+        {"id": "web", "provider": "aws", "service": "ec2", "tier": 2, "label": "Web", "config": {}},
+        {"id": "db", "provider": "aws", "service": "rds", "tier": 3, "label": "Database", "config": {}},
+    ],
+    "connections": [{"source": "web", "target": "db", "label": "TCP"}],
+}
+
+
+WIDE = {"width": 1440, "height": 900}
+
+
+def finding(code, message, component=None, severity="high"):
+    return {
+        "severity": severity,
+        "source": "linter",
+        "code": code,
+        "message": message,
+        "recommendation": f"Fix {code}.",
+        "component": component,
+    }
+
+
+BACKUP = finding("no_backup", "Database has no backup", "db")
+MONITOR = finding("no_monitoring", "No monitoring service")
+WAF = finding("no_waf", "No firewall", severity="medium")
+
+
+def single_review(body):
+    database = next((c for c in body["spec"]["components"] if c["id"] == "db"), None)
+    missing = database and not database["config"].get("backup")
+    findings = [*([BACKUP] if missing else []), MONITOR, WAF]
+    return {"score": 50, "grade": "C", "findings": findings, "blocking_count": 2, "summary": ""}
+
+
+def change_review(body):
+    subtotal = {"monthly_total": None, "priced_subtotal": 90, "unpriced_components": ["db"]}
+    rows = [("introduced", BACKUP), ("worsened", MONITOR), ("existing", WAF)]
+    changes = [{"subject": "db", "path": ["db", "config", "multi_az"], "operation": "updated"}]
+    return {
+        "review": {
+            "changes": [{**changes[0], "before": True, "after": False}],
+            "findings": [
+                *({"id": state, "disposition": state, "before": None, "after": row} for state, row in rows),
+                {"id": "gone", "disposition": "resolved", "after": None, "before": finding("old", "Old fault", "web")},
+            ],
+            "cost": {
+                "base": {"monthly_total": 70, "priced_subtotal": 70, "unpriced_components": []},
+                "head": subtotal,
+                "delta_monthly": None,
+            },
+            "checks": [{"name": "preview", "status": "skipped", "reason": "No preview evidence was supplied."}],
+            "decision": "advisory",
+        }
+    }
+
+
+def opened(browser, **options):
+    """A server without a model key, with the example open."""
+    canvas = Canvas(browser, health=NO_MODEL, **options)
+    canvas.spec = EXAMPLE
+    canvas.review = single_review
+    canvas.change = change_review
+    canvas.price = price(70)
+    canvas.results = scored(3, 7)
+    canvas.page.get_by_role("button", name="Open the example", exact=True).first.click()
+    canvas.node("Database").wait_for()
+    canvas.page.get_by_text("$70/mo", exact=False).wait_for()
+    return canvas
+
+
+def choose(canvas, label, name, text="name: Fixture"):
+    canvas.page.get_by_label(label).set_input_files(
+        files=[{"name": name, "mimeType": "text/plain", "buffer": text.encode()}]
+    )
+
+
+def relabel(canvas, node, label):
+    canvas.page.locator(f'.react-flow__node[data-id="{node}"]').click()
+    drawer = canvas.page.get_by_role("complementary", name="Edit ")
+    drawer.get_by_label("Label", exact=True).fill(label)
+    drawer.get_by_role("button", name="Apply", exact=True).click()
+    canvas.node(label).wait_for()
+
+
+def run_review(canvas):
+    canvas.page.locator("#tab-review").click()
+    canvas.page.get_by_role("button", name="Run review", exact=True).click()
+    canvas.page.get_by_role("button", name=f"Inspect {BACKUP['message']}").wait_for()
+    return canvas
+
+
+def row(canvas, item):
+    return canvas.page.get_by_role("button", name=f"Inspect {item['message']}")
+
+
+def has_focus(locator):
+    for _ in range(40):
+        if locator.evaluate("element => element === document.activeElement"):
+            return True
+        locator.page.wait_for_timeout(50)
+    return False
+
+
+def check_start_screen_without_a_model_key(browser):
+    canvas = opened(browser)
+    page = canvas.page
+    assert page.get_by_label("Describe your architecture").is_disabled()
+    assert page.get_by_text(NO_MODEL_TEXT, exact=False).first.is_visible()
+    assert canvas.paid() == []
+    assert canvas.paths("/api/spec/example", "/api/cost", "/api/validate") == [
+        "/api/spec/example",
+        "/api/cost",
+        "/api/validate",
+    ]
+
+
+def check_start_screen_offers_three_ways(browser):
+    canvas = Canvas(browser, health=NO_MODEL)
+    page = canvas.page
+    for name in ("Open the example", "Open a file"):
+        assert page.locator(".sidebar").get_by_role("button", name=name, exact=True).is_visible()
+    page.get_by_text(NO_MODEL_TEXT, exact=False).wait_for()
+    ready = Canvas(browser)
+    ready.settle()
+    assert ready.page.get_by_label("Describe your architecture").is_enabled()
+    assert ready.page.get_by_text(NO_MODEL_TEXT, exact=False).count() == 0
+
+
+def check_open_a_file(browser):
+    for name, kind in (("design.yaml", "yaml"), ("design.JSON", "json")):
+        canvas = Canvas(browser, health=NO_MODEL)
+        canvas.spec = EXAMPLE
+        choose(canvas, "Architecture file", name)
+        canvas.node("Database").wait_for()
+        body = next(body for path, body in canvas.sent if path == "/api/spec/open")
+        assert body == {"document": "name: Fixture", "format": kind}, body
+
+
+def check_bad_file_is_named(browser):
+    canvas = Canvas(browser, health=NO_MODEL)
+    canvas.page.route(
+        "**/api/spec/open", lambda route: route.fulfill(status=422, json={"detail": "Invalid ArchSpec fields: name"})
+    )
+    choose(canvas, "Architecture file", "design.yaml")
+    canvas.page.get_by_text("Invalid ArchSpec fields: name", exact=True).wait_for()
+    choose(canvas, "Architecture file", "large.yaml", "a" * (256 * 1024 + 1))
+    canvas.page.get_by_text("Architecture files must be at most 256 KiB.", exact=True).wait_for()
+    assert canvas.page.locator(".react-flow__node").count() == 0
+
+
+def check_open_asks_for_the_server_key(browser):
+    canvas = Canvas(browser, health=NO_MODEL)
+    canvas.spec = EXAMPLE
+    canvas.key = "fixture-open-key"
+    canvas.page.get_by_role("button", name="Open the example", exact=True).first.click()
+    canvas.page.get_by_label("Server API key").fill(canvas.key)
+    canvas.page.get_by_role("button", name="Retry open", exact=True).click()
+    canvas.node("Database").wait_for()
+
+
+def check_late_open_keeps_the_new_design(browser):
+    canvas = Canvas(browser)
+    canvas.hold.add("/api/spec/example")
+    canvas.page.get_by_role("button", name="Open the example", exact=True).first.click()
+    late = canvas.wait_for_held("/api/spec/example")
+    canvas.design()
+    late.fulfill(json={"spec": EXAMPLE})
+    canvas.settle()
+    assert canvas.node("Database").count() == 0, "a late file replaced the new design"
+    assert canvas.node("Web").count() == 1
+
+
+def check_edit_shows_at_once_and_cancels_the_older_request(browser):
+    canvas = opened(browser)
+    canvas.price = price(80)
+    canvas.hold.add("/api/cost")
+    relabel(canvas, "web", "First label")
+    assert "$" not in canvas.bar(), "the price of the old design stays"
+    late = canvas.wait_for_held("/api/cost")
+    relabel(canvas, "web", "Second label")
+    canvas.page.get_by_text("$80/mo", exact=False).wait_for()
+    assert "/api/cost" in canvas.aborted, "the older price request still runs"
+    late.fulfill(json={"estimate": price(5)})
+    canvas.settle()
+    assert "$80/mo" in canvas.bar(), canvas.bar()
+
+
+def check_quick_edits_ask_one_price(browser):
+    canvas = opened(browser)
+    before = len(canvas.paths("/api/cost"))
+    canvas.page.evaluate("""() => {
+        const undo = [...document.querySelectorAll('button')].find(b => b.textContent === 'Check again');
+        undo.click();
+        setTimeout(() => undo.click(), 20);
+    }""")
+    canvas.settle()
+    assert len(canvas.paths("/api/cost")) == before + 1, canvas.paths("/api/cost")[before:]
+
+
+def check_failed_price_clears_the_old_one(browser):
+    canvas = opened(browser)
+    canvas.price_status = 500
+    relabel(canvas, "web", "New local label")
+    canvas.settle()
+    assert "$" not in canvas.bar() and "Price unknown" in canvas.bar(), canvas.bar()
+    canvas.page.locator("#tab-cost").click()
+    canvas.page.get_by_text("No price for this design.", exact=True).wait_for()
+    canvas.page.locator("#panel-cost .empty__hint").wait_for()
+
+
+def check_drag_asks_nothing(browser):
+    canvas = opened(browser)
+    before = len(canvas.sent)
+    canvas.drag()
+    assert len(canvas.sent) == before, canvas.sent[before:]
+    assert "$70/mo" in canvas.bar(), canvas.bar()
+
+
+def check_undo_and_check_again(browser):
+    canvas = opened(browser)
+    undo = canvas.page.get_by_role("button", name="Undo", exact=True)
+    assert undo.is_disabled()
+    relabel(canvas, "web", "New local label")
+    canvas.settle()
+    before = len(canvas.paths("/api/cost"))
+    undo.click()
+    canvas.node("Web").wait_for()
+    canvas.settle()
+    assert len(canvas.paths("/api/cost")) == before + 1
+    assert undo.is_disabled()
+    assert has_focus(canvas.page.get_by_role("button", name="Check again", exact=True)), "the last undo lost the focus"
+    canvas.price = price(90)
+    canvas.page.get_by_role("button", name="Check again", exact=True).click()
+    canvas.page.get_by_text("$90/mo", exact=False).wait_for()
+
+
+def check_unpriced_part_is_unknown(browser):
+    canvas = opened(browser)
+    canvas.price = {
+        **price(30),
+        "unpriced_components": ["db"],
+        "breakdown": [{"component_id": "web", "service": "ec2", "monthly": 30, "notes": ""}],
+    }
+    canvas.page.get_by_role("button", name="Check again", exact=True).click()
+    canvas.page.get_by_text("Subtotal $30/mo", exact=False).wait_for()
+    node = canvas.page.locator('.react-flow__node[data-id="db"]')
+    assert "price unknown" in node.inner_text(), node.inner_text()
+    node.click()
+    assert "price unknown" in canvas.page.get_by_role("complementary", name="Edit ").inner_text()
+    canvas.page.locator("#tab-cost").click()
+    table = canvas.page.locator("#panel-cost table").inner_text()
+    assert "price unknown" in table and "Subtotal" in table, table
+
+
+def check_every_price_asks_for_known_prices_only(browser):
+    canvas = opened(browser)
+    relabel(canvas, "web", "New local label")
+    canvas.settle()
+    canvas.page.get_by_role("button", name="Check again", exact=True).click()
+    canvas.settle()
+    asked = [body.get("require_known") for path, body in canvas.sent if path == "/api/cost"]
+    assert asked == [True, True, True], asked
+
+
+def check_framework_without_checks_shows(browser):
+    canvas = opened(browser)
+    canvas.page.route("**/api/validate", lambda route: route.fulfill(json={"results": [], "not_covered": ["iso27001"]}))
+    canvas.page.locator("#tab-validate").click()
+    canvas.page.get_by_role("button", name="HIPAA", exact=True).click()
+    canvas.page.get_by_text("Not checked: iso27001.", exact=False).wait_for()
+
+
+def check_a_less_severe_failure_shows_as_partial(browser):
+    canvas = opened(browser)
+    checks = [
+        {
+            "name": n,
+            "category": "security",
+            "passed": n == "a",
+            "severity": "medium",
+            "detail": "",
+            "recommendation": "",
+        }
+        for n in "ab"
+    ]
+    result = {"framework": "SOC 2", "passed": True, "score": 0.5, "checks": checks}
+    canvas.page.route("**/api/validate", lambda route: route.fulfill(json={"results": [result], "not_covered": []}))
+    canvas.page.locator("#tab-validate").click()
+    canvas.page.get_by_role("button", name="SOC 2", exact=True).click()
+    canvas.page.locator("#panel-validate .badge").get_by_text("Partial", exact=True).wait_for()
+
+
+def check_c4_export_names_its_file(browser):
+    canvas = opened(browser)
+    canvas.export = "web -> db"
+    canvas.page.locator("#tab-export").click()
+    canvas.page.get_by_role("button", name="C4 container diagram").click()
+    with canvas.page.expect_download() as download:
+        canvas.page.locator("#panel-export").get_by_role("button", name="Download", exact=True).click()
+    assert download.value.suggested_filename == "architecture.d2"
+    canvas.page.locator("#tab-diagram").click()
+    relabel(canvas, "web", "New local label")
+    canvas.page.locator("#tab-export").click()
+    assert canvas.page.locator("#panel-export pre").count() == 0, "the export of the older design stays"
+
+
+def open_image_export(browser, status, **answer):
+    canvas = opened(browser)
+    canvas.page.route("**/api/diagram", lambda route: route.fulfill(status=status, **answer))
+    return canvas
+
+
+def check_image_button_saves_an_image(browser, name, content_type, data):
+    canvas = open_image_export(browser, 200, content_type=content_type, body=data)
+    with canvas.page.expect_download() as download:
+        canvas.page.get_by_title(f"Download the diagram as {name}").click()
+    saved = Path(download.value.path()).read_bytes()
+    assert saved[:8] == data[:8], saved[:40]
+
+
+def check_image_error_saves_no_file(browser):
+    error = {"code": "render_failed", "message": "D2 failed on the fixture.", "suggestion": "Check the D2 program."}
+    canvas = open_image_export(browser, 502, json=error)
+    downloads = []
+    canvas.page.on("download", lambda download: downloads.append(download))
+    canvas.page.get_by_title("Download the diagram as SVG").click()
+    canvas.page.get_by_text(f"{error['message']} {error['suggestion']}", exact=True).wait_for()
+    canvas.settle()
+    assert not downloads, "an error reply was saved as a file"
+
+
+def check_review_compares_with_a_baseline(browser):
+    canvas = run_review(opened(browser))
+    choose(canvas, "Baseline file", "before.yaml")
+    panel = canvas.page.locator("#panel-review")
+    panel.get_by_text("Changed fields (1)").wait_for()
+    body = [body for path, body in canvas.sent if path == "/api/review/change"][-1]
+    assert body["base"] == EXAMPLE and body["head"]["name"] == EXAMPLE["name"], body
+    text = panel.inner_text()
+    for shown in (
+        "Baseline: before.yaml",
+        "db.config.multi_az",
+        "Before: true",
+        "After: false",
+        "$70.00",
+        "$90.00 subtotal",
+        "price unknown: db",
+        "advisory, no policy set",
+        "not run",
+        "State: new",
+        "State: worse",
+        "State: same",
+        "State: resolved",
+    ):
+        assert shown in text, (shown, text)
+    panel.get_by_label("Show").select_option("new")
+    assert row(canvas, BACKUP).count() == 1 and row(canvas, WAF).count() == 0
+    panel.get_by_role("button", name="Remove baseline", exact=True).click()
+    row(canvas, BACKUP).wait_for()
+    assert panel.get_by_text("Changed fields", exact=False).count() == 0
+
+
+def check_review_shows_a_framework_without_checks(browser):
+    canvas = opened(browser)
+    canvas.review = lambda body: {**single_review(body), "findings": [], "not_covered": ["iso27001"]}
+    canvas.page.locator("#tab-review").click()
+    canvas.page.get_by_role("button", name="Run review", exact=True).click()
+    panel = canvas.page.locator("#panel-review")
+    panel.get_by_text("Not checked: iso27001.", exact=False).wait_for()
+    assert panel.get_by_text("passes every critic", exact=False).count() == 0
+
+    def compare(body):
+        answer = change_review(body)
+        reason = "The design lists a framework that Cloudwright does not check: iso27001."
+        answer["review"]["checks"].append({"name": "compliance", "status": "unavailable", "reason": reason})
+        return answer
+
+    canvas.change = compare
+    choose(canvas, "Baseline file", "before.yaml")
+    panel.get_by_text("The design lists a framework that Cloudwright does not check: iso27001.", exact=False).wait_for()
+
+
+def check_late_review_after_edit(browser):
+    canvas = run_review(opened(browser, viewport=WIDE))
+    row(canvas, BACKUP).click()
+    canvas.settle()
+    canvas.hold.add("/api/review")
+    relabel(canvas, "web", "First label")
+    late = canvas.wait_for_held("/api/review")
+    relabel(canvas, "web", "Second label")
+    canvas.settle()
+    late.fulfill(json={**single_review({"spec": EXAMPLE}), "findings": [finding("late", "Late fault")]})
+    canvas.settle()
+    assert canvas.page.get_by_text("Late fault", exact=True).count() == 0, "a late review replaced a newer one"
+    assert row(canvas, BACKUP).count() == 1
+    assert "/api/review" in canvas.aborted, "the older review request still runs"
+
+
+def check_hidden_review_asks_nothing(browser):
+    canvas = run_review(opened(browser))
+    before = len(canvas.paths("/api/review"))
+    canvas.page.locator("#tab-diagram").click()
+    relabel(canvas, "web", "New local label")
+    canvas.settle()
+    assert len(canvas.paths("/api/review")) == before, "a hidden tab asked for a review"
+    canvas.page.locator("#tab-review").click()
+    row(canvas, BACKUP).wait_for()
+    canvas.settle()
+    assert len(canvas.paths("/api/review")) == before + 1
+    canvas.page.locator("#tab-diagram").click()
+    canvas.page.locator("#tab-review").click()
+    canvas.settle()
+    assert len(canvas.paths("/api/review")) == before + 1, "the same design was reviewed twice"
+
+
+def check_second_inspect_moves_the_drawer(browser):
+    canvas = run_review(opened(browser, viewport=WIDE))
+    row(canvas, BACKUP).click()
+    canvas.page.get_by_role("complementary", name="Edit Database").wait_for()
+    canvas.settle()
+    canvas.page.locator('.react-flow__node[data-id="web"]').click()
+    canvas.page.get_by_role("complementary", name="Edit Web").wait_for()
+    row(canvas, BACKUP).click()
+    canvas.page.get_by_role("complementary", name="Edit Database").wait_for()
+
+
+def check_failed_review_does_not_say_that_a_finding_is_gone(browser):
+    canvas = run_review(opened(browser, viewport=WIDE))
+    row(canvas, BACKUP).click()
+    canvas.settle()
+    canvas.review = None
+    relabel(canvas, "db", "Orders database")
+    canvas.page.locator("#panel-review").get_by_role("alert").wait_for()
+    canvas.page.keyboard.press("Escape")
+    canvas.settle()
+    assert canvas.page.get_by_text("That finding is gone", exact=False).count() == 0
+    assert has_focus(canvas.page.get_by_role("button", name="Run review", exact=True))
+
+
+def check_filter_that_hides_a_finding_says_so(browser):
+    canvas = run_review(opened(browser, viewport=WIDE))
+    canvas.page.get_by_label("Show").select_option("blocking")
+    row(canvas, BACKUP).click()
+    canvas.settle()
+    lower = {**BACKUP, "severity": "medium"}
+    canvas.review = lambda body: {**single_review(body), "findings": [lower, MONITOR, WAF]}
+    relabel(canvas, "db", "Orders database")
+    canvas.settle()
+    canvas.page.keyboard.press("Escape")
+    canvas.page.get_by_text("The filter hides that finding.", exact=False).wait_for()
+
+
+def check_escape_on_a_dialog_keeps_the_finding(browser):
+    canvas = run_review(opened(browser, viewport=WIDE))
+    row(canvas, BACKUP).click()
+    drawer = canvas.page.get_by_role("complementary", name="Edit Database")
+    drawer.get_by_role("button", name="Delete", exact=False).click()
+    canvas.page.locator("dialog[open]").wait_for()
+    canvas.page.keyboard.press("Escape")
+    canvas.settle()
+    assert canvas.page.locator("dialog[open]").count() == 0
+    assert drawer.is_visible(), "Escape also closed the inspector"
+
+
+def check_open_moves_the_focus_and_says_so(browser):
+    canvas = opened(browser)
+    assert has_focus(canvas.page.locator("#tab-diagram")), "the focus is lost after an open"
+    canvas.page.get_by_role("status").get_by_text(f"Opened {EXAMPLE['name']}.", exact=True).wait_for(state="attached")
+
+
+def check_open_error_shows_on_a_phone(browser):
+    canvas = Canvas(browser, health=NO_MODEL, viewport={"width": 375, "height": 812})
+    canvas.page.get_by_role("button", name="Workspace", exact=True).click()
+    canvas.page.locator("#panel-diagram").get_by_role("button", name="Open the example", exact=True).click()
+    canvas.page.get_by_role("alert").get_by_text("Fixture stop", exact=False).wait_for()
+
+
+def check_missing_key_is_the_one_of_the_chosen_provider(browser):
+    canvas = Canvas(browser, health=(503, {**NO_MODEL[1], "missing_key": "OPENAI_API_KEY"}))
+    canvas.page.get_by_text("Set OPENAI_API_KEY on the server", exact=False).wait_for()
+    assert "ANTHROPIC" not in canvas.page.locator(".sidebar").inner_text()
+
+
+def check_price_without_transfers_is_a_subtotal(browser):
+    canvas = opened(browser)
+    canvas.price = {**price(30), "omitted_transfer_connections": [0]}
+    canvas.page.get_by_role("button", name="Check again", exact=True).click()
+    canvas.page.get_by_text("Subtotal $30/mo", exact=False).wait_for()
+    canvas.page.locator("#tab-cost").click()
+    cost = canvas.page.locator("#panel-cost").inner_text()
+    assert "Subtotal" in cost and "transfer charge of 1 connection," in cost, cost
+    canvas.page.locator("#tab-spec").click()
+    canvas.page.locator("#panel-spec").get_by_text("Monthly subtotal", exact=False).wait_for()
+
+
+def check_undo_clears_a_standards_result(browser):
+    canvas = opened(browser)
+    answer = {"passed": True, "violations": []}
+    canvas.page.route("**/api/canvas/validate", lambda route: route.fulfill(json=answer))
+    relabel(canvas, "web", "New local label")
+    canvas.page.get_by_role("button", name="Add Resource").click()
+    canvas.page.get_by_role("tab", name="standards").click()
+    canvas.page.get_by_role("button", name="Check Standards", exact=True).click()
+    result = canvas.page.get_by_text("Standards passed", exact=False)
+    result.wait_for()
+    canvas.page.get_by_role("button", name="Undo", exact=True).click()
+    result.wait_for(state="detached")
+
+
+def check_design_text_is_not_markup(browser):
+    canvas = opened(browser)
+    hostile = "<img src=x onerror=window.hacked=1>"
+    relabel(canvas, "web", hostile)
+    canvas.review = lambda body: {**single_review(body), "findings": [{**MONITOR, "message": hostile}]}
+    canvas.page.locator("#tab-review").click()
+    canvas.page.get_by_role("button", name="Run review", exact=True).click()
+    canvas.page.get_by_role("button", name=f"Inspect {hostile}").wait_for()
+    assert canvas.page.evaluate("window.hacked") is None
+
+
+def check_database_finding_shows_its_part(browser, back):
+    canvas = run_review(opened(browser, viewport={"width": 1440, "height": 900}))
+    page = canvas.page
+    row(canvas, BACKUP).click()
+    node = page.locator('.react-flow__node[data-id="db"]')
+    assert has_focus(node), "the database node has no focus"
+    drawer = page.get_by_role("complementary", name="Edit Database")
+    assert drawer.is_visible() and page.locator("#panel-review").is_visible()
+    canvas.settle()
+    part, inspector = node.bounding_box(), drawer.bounding_box()
+    assert part["x"] + part["width"] <= inspector["x"], ("the inspector covers the part", part, inspector)
+    if back == "Esc":
+        page.keyboard.press("Escape")
+    else:
+        page.get_by_role("button", name=back, exact=True).click()
+    assert has_focus(row(canvas, BACKUP)), "the focus did not return to the row"
+    assert drawer.count() == 0
+
+
+def check_finding_without_a_part_shows_in_the_report(browser):
+    canvas = run_review(opened(browser))
+    row(canvas, MONITOR).click()
+    box = canvas.page.get_by_role("region", name="Report-level finding")
+    assert MONITOR["recommendation"] in box.inner_text()
+    canvas.page.keyboard.press("Escape")
+    assert has_focus(row(canvas, MONITOR))
+    assert box.count() == 0
+    row(canvas, MONITOR).click()
+    box.get_by_role("button", name="Back to finding", exact=True).click()
+    assert has_focus(row(canvas, MONITOR))
+
+
+def check_fixed_finding_moves_the_focus(browser):
+    canvas = run_review(opened(browser, viewport={"width": 1440, "height": 900}))
+    page = canvas.page
+    row(canvas, BACKUP).click()
+    drawer = page.get_by_role("complementary", name="Edit Database")
+    drawer.get_by_label("Configuration", exact=False).fill("backup=true")
+    drawer.get_by_role("button", name="Apply", exact=True).click()
+    row(canvas, BACKUP).wait_for(state="detached")
+    page.keyboard.press("Escape")
+    assert has_focus(row(canvas, MONITOR)), "the next finding has no focus"
+    page.get_by_role("status").get_by_text("That finding is gone.", exact=False).wait_for()
+
+
+def check_phone_keeps_the_place(browser):
+    canvas = opened(browser, viewport={"width": 1280, "height": 900})
+    page = canvas.page
+    page.set_viewport_size({"width": 375, "height": 812})
+    last = page.get_by_role("button", name="Download YAML", exact=True).bounding_box()
+    assert last["x"] + last["width"] <= 375, ("a summary action is cut off", last)
+    run_review(canvas)
+    panel = page.locator("#panel-review")
+    panel.get_by_label("Show").select_option("blocking")
+    row(canvas, BACKUP).scroll_into_view_if_needed()
+    row(canvas, BACKUP).evaluate("element => element.closest('#panel-review').scrollBy(0, 60)")
+    top = panel.evaluate("element => element.scrollTop")
+    assert top > 0
+    row(canvas, BACKUP).click()
+    assert panel.is_hidden() and page.locator("#panel-diagram").is_visible()
+    page.get_by_role("button", name="Back to finding", exact=True).click()
+    assert has_focus(row(canvas, BACKUP))
+    assert panel.get_by_label("Show").input_value() == "blocking"
+    assert panel.evaluate("element => element.scrollTop") == top
+    for name in ("Chat", "Workspace"):
+        page.locator(".app__pane--active .pane-switch").get_by_role("button", name=name).click()
+    assert panel.evaluate("element => element.scrollTop") == top
+    assert panel.get_by_label("Show").input_value() == "blocking"
+    assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
+
+
+def check_list_keeps_its_scroll(browser):
+    canvas = run_review(opened(browser, viewport={"width": 1280, "height": 500}))
+    panel = canvas.page.locator("#panel-review")
+    row(canvas, BACKUP).scroll_into_view_if_needed()
+    panel.evaluate("element => element.scrollBy(0, 40)")
+    top = panel.evaluate("element => element.scrollTop")
+    assert top > 0
+    row(canvas, BACKUP).click()
+    canvas.settle()
+    panel.evaluate("element => { element.scrollTop = 0; }")
+    canvas.page.keyboard.press("Escape")
+    assert has_focus(row(canvas, BACKUP))
+    assert panel.evaluate("element => element.scrollTop") == top
+
+
 def load_script(name):
     spec = importlib.util.spec_from_file_location(name, ROOT / f"scripts/{name}.py")
     module = importlib.util.module_from_spec(spec)
@@ -1203,9 +1841,52 @@ def cases(browser, key):
         check_late_price_keeps_running_preview,
         check_edit_during_the_late_price,
         check_stop_before_the_design,
+        check_start_screen_without_a_model_key,
+        check_start_screen_offers_three_ways,
+        check_open_a_file,
+        check_bad_file_is_named,
+        check_open_asks_for_the_server_key,
+        check_late_open_keeps_the_new_design,
+        check_edit_shows_at_once_and_cancels_the_older_request,
+        check_quick_edits_ask_one_price,
+        check_failed_price_clears_the_old_one,
+        check_drag_asks_nothing,
+        check_undo_and_check_again,
+        check_unpriced_part_is_unknown,
+        check_every_price_asks_for_known_prices_only,
+        check_framework_without_checks_shows,
+        check_review_shows_a_framework_without_checks,
+        check_hidden_review_asks_nothing,
+        check_second_inspect_moves_the_drawer,
+        check_failed_review_does_not_say_that_a_finding_is_gone,
+        check_filter_that_hides_a_finding_says_so,
+        check_escape_on_a_dialog_keeps_the_finding,
+        check_open_moves_the_focus_and_says_so,
+        check_open_error_shows_on_a_phone,
+        check_missing_key_is_the_one_of_the_chosen_provider,
+        check_price_without_transfers_is_a_subtotal,
+        check_undo_clears_a_standards_result,
+        check_design_text_is_not_markup,
+        check_a_less_severe_failure_shows_as_partial,
+        check_c4_export_names_its_file,
+        check_image_error_saves_no_file,
+        check_review_compares_with_a_baseline,
+        check_late_review_after_edit,
+        check_finding_without_a_part_shows_in_the_report,
+        check_fixed_finding_moves_the_focus,
+        check_phone_keeps_the_place,
+        check_list_keeps_its_scroll,
     ):
         yield check.__name__.removeprefix("check_").replace("_", " "), partial(check, browser)
 
+    for back in ("Esc", "Back to finding", "Close panel"):
+        yield f"database finding, {back}", partial(check_database_finding_shows_its_part, browser, back)
+    for name, content_type, data in (
+        ("SVG", "image/svg+xml", b"<svg xmlns='http://www.w3.org/2000/svg'/>"),
+        ("PNG", "image/png", b"\x89PNG\r\n\x1a\nfixture"),
+    ):
+        check = partial(check_image_button_saves_an_image, browser, name, content_type, data)
+        yield f"{name} button saves an image", check
     for cut, name in (("", "ends"), ("drop", "drops")):
         yield f"stream {name} after a change", partial(check_stream_cut_after_design, browser, cut)
         for path in ("design", "modify"):

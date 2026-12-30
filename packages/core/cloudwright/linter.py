@@ -9,10 +9,10 @@ from cloudwright.spec import ArchSpec
 
 _DATA_STORE_KEYWORDS = ("rds", "dynamodb", "s3", "elasticache", "redshift", "aurora", "cosmos", "cloud_sql", "storage")
 _COMPUTE_KEYWORDS = ("ec2", "ecs", "eks", "compute", "vm", "app_service", "cloud_run")
-_LB_KEYWORDS = ("alb", "nlb", "load_balancer", "elb", "app_gateway")
+_LB_KEYWORDS = ("alb", "nlb", "load_balanc", "elb", "app_gateway", "azure_lb")
 _DB_KEYWORDS = ("rds", "dynamodb", "elasticache", "redshift", "aurora", "cosmos", "cloud_sql")
 _MONITORING_KEYWORDS = ("monitoring", "cloudwatch", "logging", "stackdriver", "azure_monitor", "datadog", "newrelic")
-_WAF_KEYWORDS = ("waf", "shield")
+_WAF_KEYWORDS = ("waf", "shield", "cloud_armor")
 _AUTH_KEYWORDS = ("cognito", "auth", "iam", "azure_ad", "identity", "okta")
 _API_GATEWAY_KEYWORDS = ("api_gateway", "apigw", "api-gateway")
 _OVERSIZED_KEYWORDS = ("16xlarge", "24xlarge", "metal")

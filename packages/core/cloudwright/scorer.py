@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from math import isfinite
 from typing import Any
 
 from cloudwright.providers.gcp import has_standby
@@ -275,7 +276,9 @@ class Scorer:
             # Budget check
             if spec.constraints and spec.constraints.budget_monthly is not None:
                 budget = spec.constraints.budget_monthly
-                if total > budget:
+                if not isfinite(total):
+                    details.append("Budget status is unknown because the total is not a number.")
+                elif total > budget:
                     score -= 20
                     qualification = "at least " if incomplete else ""
                     recs.append(("over-budget", None, f"Over budget by {qualification}${total - budget:,.2f}"))

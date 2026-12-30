@@ -154,3 +154,22 @@ def test_the_vpc_box_clears_the_tier_boxes_inside_it():
     source = DIAGRAM.read_text()
     assert "const VPC_GAP" in source
     assert "Wrap the tier boxes, not the raw components" in source
+
+
+# Editor contracts
+
+
+def test_the_shipped_bundle_has_the_editor_routes():
+    """A source change without a rebuild ships the old canvas in the wheel."""
+    js = _asset(".js")
+    for route in ("/spec/example", "/spec/open", "/health", "/diagram", "/change"):
+        assert route in js, f"{route} missing from the shipped bundle"
+    assert "Open the example" in js
+    assert "panel-host--beside" in _asset(".css")
+
+
+def test_the_c4_export_names_the_format_it_holds():
+    """The label promised Structurizr DSL and the exporter writes D2."""
+    source = (SRC / "components" / "ExportPanel.tsx").read_text()
+    assert "Structurizr" not in source
+    assert 'label: "C4 container diagram", ext: "d2"' in source

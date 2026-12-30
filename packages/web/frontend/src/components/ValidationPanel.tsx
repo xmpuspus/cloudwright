@@ -53,13 +53,14 @@ const CATEGORY_LABELS: Record<string, string> = {
   cost: "Cost Optimization",
 };
 
-function ScoreArc({ score, passed }: { score: number; passed: boolean }) {
+function ScoreArc({ score, passed, partial }: { score: number; passed: boolean; partial: boolean }) {
   const pct = Math.round(score * 100);
   const radius = 48;
   const stroke = 8;
   const circumference = 2 * Math.PI * radius;
   const offset = circumference * (1 - Math.max(0, Math.min(1, score)));
-  const color = passed ? "var(--success)" : pct >= 70 ? "var(--warn)" : "var(--danger)";
+  const color = partial || (!passed && pct >= 70) ? "var(--warn)" : passed ? "var(--success)" : "var(--danger)";
+  const [label, style] = partial ? ["Partial", "warn"] : passed ? ["Passed", "success"] : ["Failed", "danger"];
 
   return (
     <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "var(--space-2)" }}>
@@ -85,9 +86,7 @@ function ScoreArc({ score, passed }: { score: number; passed: boolean }) {
           checks passed
         </text>
       </svg>
-      <span className={`badge ${passed ? "badge--success" : "badge--danger"}`}>
-        {passed ? "Passed" : "Failed"}
-      </span>
+      <span className={`badge badge--${style}`}>{label}</span>
     </div>
   );
 }
@@ -178,6 +177,7 @@ export default function ValidationPanel({ spec, apiBase }: ValidationPanelProps)
   const [activeFramework, setActiveFramework] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notCovered, setNotCovered] = useState<string[]>([]);
   const [expandedChecks, setExpandedChecks] = useState<Set<string>>(new Set());
   const [showPassed, setShowPassed] = useState(false);
 
@@ -186,6 +186,7 @@ export default function ValidationPanel({ spec, apiBase }: ValidationPanelProps)
       setActiveFramework(fw);
       setLoading(true);
       setError(null);
+      setNotCovered([]);
       setExpandedChecks(new Set());
       setShowPassed(false);
       try {
@@ -198,6 +199,7 @@ export default function ValidationPanel({ spec, apiBase }: ValidationPanelProps)
         if (!res.ok) throw new Error(await parseApiError(res));
         const data = await res.json();
         setResults(data.results);
+        setNotCovered(data.not_covered ?? []);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Validation failed");
         setResults(null);
@@ -279,13 +281,23 @@ export default function ValidationPanel({ spec, apiBase }: ValidationPanelProps)
 
       {error && <div className="callout callout--danger">{error}</div>}
 
+      {notCovered.length > 0 && !loading && (
+        <p className="callout" role="status">
+          Not checked: {notCovered.join(", ")}. Cloudwright has no checks for these names.
+        </p>
+      )}
+
       {result && !loading && (
         <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-6)" }}>
           <div
             className="card"
             style={{ display: "flex", gap: "var(--space-6)", alignItems: "flex-start", padding: "var(--space-5)", flexWrap: "wrap" }}
           >
-            <ScoreArc score={result.score} passed={result.passed} />
+            <ScoreArc
+              score={result.score}
+              passed={result.passed}
+              partial={result.passed && failedChecks.length > 0}
+            />
 
             <div style={{ flex: 1, minWidth: 240 }}>
               <h3 style={{ fontSize: "var(--text-lg)", marginBottom: 4 }}>{result.framework}</h3>

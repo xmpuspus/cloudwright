@@ -157,3 +157,16 @@ def test_well_architected_reads_the_cloud_sql_availability_type(availability):
     checks = {check.name: check.passed for check in result.checks}
     regional = availability == "REGIONAL"
     assert (checks["multi_az"], checks["no_single_point_of_failure"]) == (regional, regional)
+
+
+NEW_AWS = """athena codebuild codecommit codepipeline config direct_connect dms ebs ecr efs eventbridge fsx glue guardduty
+inspector kinesis security_hub shield step_functions""".split()
+NEW_GOOGLE = "alloydb app_engine artifact_registry cloud_build cloud_interconnect dataflow".split()
+
+
+@pytest.mark.parametrize(("provider", "services"), [("aws", NEW_AWS), ("gcp", NEW_GOOGLE)])
+def test_hipaa_counts_each_service_of_the_public_list(provider, services):
+    parts = [Component(id=name.replace("_", "-"), service=name, provider=provider, label=name) for name in services]
+    for main in ("aws", "gcp"):  # The cloud of each component decides, also in a design on two clouds.
+        [result] = Validator().validate(ArchSpec(name="Clinic", provider=main, components=parts), compliance=["hipaa"])
+        assert next(check for check in result.checks if check.name == "baa_eligible").passed

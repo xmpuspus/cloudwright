@@ -208,11 +208,13 @@ def test_an_edit_keeps_the_google_project_and_region_of_the_export(entry_point, 
 
 @pytest.mark.parametrize("entry_point", ["architect", "architect-two-stage", "session"])
 @pytest.mark.parametrize("selector", ["machine_type", "instance_type", "vm_size"])
-def test_a_rename_preserves_gcp_component_locations_and_vm_sku(entry_point, selector):
+@pytest.mark.parametrize(("metadata", "bucket_location"), [({}, "US"), ({"gcp_use_design_region": True}, "EU")])
+def test_a_rename_preserves_gcp_component_locations_and_vm_sku(entry_point, selector, metadata, bucket_location):
     spec = ArchSpec(
         name="GCP design",
         provider="gcp",
         region="europe-west1",
+        metadata=metadata,
         components=[
             Component(
                 id="web",
@@ -246,7 +248,9 @@ def test_a_rename_preserves_gcp_component_locations_and_vm_sku(entry_point, sele
     terraform = render(updated).replace(" ", "")
     assert 'machine_type="n2-standard-8"' in terraform
     assert 'zone="europe-west1-b"' in terraform
-    assert 'location="EU"' in terraform
+    assert updated.metadata.get("gcp_use_design_region") == metadata.get("gcp_use_design_region")
+    assert f'location="{bucket_location}"' in terraform
+    assert f'location="{bucket_location}"' in render(spec).replace(" ", "")
     assert 'region="europe-west1"' in terraform
 
 

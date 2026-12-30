@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from cloudwright.parsing import _extract_json
+from cloudwright.parsing import _extract_json, _parse_arch_spec
 
 
 def test_parsing_plain_json():
@@ -63,3 +63,8 @@ def test_parsing_no_json_raises():
 def test_parsing_invalid_json_raises():
     with pytest.raises(ValueError):
         _extract_json('{"unterminated": ')
+
+
+def test_a_null_tier_gets_the_default():
+    spec = _parse_arch_spec({"components": [{"id": "db", "service": "rds", "tier": None}]}, None)
+    assert spec.components[0].tier == 2

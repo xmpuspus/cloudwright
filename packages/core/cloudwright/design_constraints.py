@@ -88,6 +88,8 @@ def saved_design_options(spec: ArchSpec) -> DesignOptions:
         saved = {}
     if quote and quote.pricing_tier:  # A later price of the same design does not change the metadata.
         saved = {**saved, "pricing_tier": quote.pricing_tier, "workload_profile": quote.workload_profile}
+    elif quote and quote.workload_profile:
+        saved = {**saved, "workload_profile": quote.workload_profile}
     provider, tier, profile = saved.get("provider"), saved.get("pricing_tier"), saved.get("workload_profile")
     return design_options(
         spec,

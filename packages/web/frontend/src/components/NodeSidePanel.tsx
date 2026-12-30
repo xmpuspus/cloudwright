@@ -22,6 +22,8 @@ interface CostBreakdownItem {
 interface NodeSidePanelProps {
   component: ComponentData | null;
   cost?: CostBreakdownItem | null;
+  unpriced: boolean;
+  fromReview: boolean;
   onClose: () => void;
   onApply: (component: ComponentData) => void;
   onDelete: (componentId: string) => void;
@@ -76,6 +78,8 @@ function parseKeyValue(text: string): Record<string, unknown> {
 export default function NodeSidePanel({
   component,
   cost,
+  unpriced,
+  fromReview,
   onClose,
   onApply,
   onDelete,
@@ -98,7 +102,8 @@ export default function NodeSidePanel({
   useEffect(() => {
     if (!component) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      // An open dialog closes first.
+      if (event.key === "Escape" && !document.querySelector("dialog[open]")) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -176,6 +181,7 @@ export default function NodeSidePanel({
         <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", marginTop: "var(--space-2)" }}>
           <span className="badge badge--neutral">{component.provider}</span>
           <code className="inline">{component.service}</code>
+          {unpriced && <span style={{ marginLeft: "auto" }}>price unknown</span>}
           {monthly !== null && (
             <span style={{ marginLeft: "auto", color: "var(--accent-text)", fontWeight: 650, fontSize: "var(--text-base)" }}>
               ${monthly.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/mo
@@ -185,6 +191,11 @@ export default function NodeSidePanel({
       </div>
 
       <div className="drawer__body">
+        {fromReview && (
+          <button className="btn btn--sm" onClick={onClose} style={{ marginBottom: "var(--space-3)" }}>
+            Back to finding
+          </button>
+        )}
         <p className="section-label" style={{ marginBottom: "var(--space-2)" }}>Overview</p>
 
         <label className="field-label" htmlFor="resource-label">Label</label>

@@ -818,6 +818,7 @@ class CostEngine:
             source_only = {"gcp_region", "modules", "requirements", "design_pricing", "critique"}
             metadata = {key: value for key, value in spec.metadata.items() if key not in source_only}
             mapped_components: list[Component] = []
+            mapped_buckets: list[str] = []
             differences: list[str] = []
             missing_sizes: list[str] = []
             unmapped = set()
@@ -874,6 +875,8 @@ class CostEngine:
                     field = _GCP_COMPARISON_LOCATION_FIELDS.get(service)
                     if field:
                         config[field] = _GCP_COMPARISON_ZONES[region] if field == "zone" else region
+                    if service == "cloud_storage" and equivalent:
+                        mapped_buckets.append(comp.id)
                 mapped = comp.model_copy(update={"service": service, "provider": target_provider, "config": config})
                 mapped_components.append(mapped)
                 sized = _apply_profile(mapped, workload_profile) if workload_profile else mapped
@@ -883,6 +886,14 @@ class CostEngine:
                     if nodes != authored:
                         moved.append(f"{nodes} nodes in place of {authored} for {comp.id}")
 
+            if mapped_buckets:
+                # Keep any target buckets that were already mapped by an earlier comparison.
+                earlier_buckets = metadata.get("gcp_mapped_buckets")
+                if isinstance(earlier_buckets, list):
+                    mapped_buckets.extend(bucket for bucket in earlier_buckets if isinstance(bucket, str))
+                metadata["gcp_mapped_buckets"] = list(dict.fromkeys(mapped_buckets))
+            elif target_provider != "gcp":
+                metadata.pop("gcp_mapped_buckets", None)
             alt_spec = spec.model_copy(
                 update={
                     "provider": target_provider,

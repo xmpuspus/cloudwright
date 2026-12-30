@@ -53,3 +53,30 @@ jobs:
         with:
           packages-dir: .release-dist/
           password: ${{ secrets.PYPI_API_TOKEN }}
+      - name: Match published wheels and source archives to the tested digests
+        run: |
+          python scripts/release_wheels.py pypi --version "${GITHUB_REF_NAME#v}" --revision "$(git rev-parse HEAD)" \
+            "$RUNNER_TEMP/ci-distributions" --requirements "$RUNNER_TEMP/public-wheels.txt" >> "$GITHUB_STEP_SUMMARY"
+          python -m pip download --require-hashes --no-deps --only-binary=:all: \
+            --dest "$RUNNER_TEMP/public-wheels" -r "$RUNNER_TEMP/public-wheels.txt"
+          python scripts/smoke_release_wheels.py "$RUNNER_TEMP/public-wheels" "${GITHUB_REF_NAME#v}"
+
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish the changelog for this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/release_notes.py "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+          if ! gh release view "$GITHUB_REF_NAME" --json tagName; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "Cloudwright $GITHUB_REF_NAME" \
+              --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          gh release view "$GITHUB_REF_NAME" --json tagName,url,isDraft,isPrerelease

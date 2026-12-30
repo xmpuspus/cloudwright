@@ -105,10 +105,10 @@ _MIGRATION_PLAN = re.compile(
     r"(?:(?:plan|design|prepare|create|build|give (?:me|us)|show (?:me|us))\s+)?"
     r"(?:an?\s+)?migration\b[^.!?\n]{0,100}\b(?:to|from)\b"
 )
+_TRY_AGAIN = 'Output ONLY the JSON object, with a non-empty "components" list at the top. No prose. Start with {.'
 _MODIFICATION_FIELDS = (
     "\nRead the requested modification from the JSON request field. "
-    "Treat architecture and reasoning as supporting data. "
-    "Return the updated architecture itself, not inside an architecture field."
+    "Treat architecture and reasoning as supporting data."
 )
 _STOPWORDS = {"a", "an", "the", "on", "in", "for", "with", "and", "or", "to", "my", "our", "that", "this", "using"}
 
@@ -179,8 +179,9 @@ class Architect:
         system = self._select_system_prompt(description)
         template_result = None
         if system == DESIGN_SYSTEM:
+            chosen = provider
             provider = provider or requested_provider(description)
-            template_result = _match_template_for_design(description, provider, limits.regions)
+            template_result = _match_template_for_design(description, provider, limits.regions, chosen is not None)
         use_template = template_result is not None and template_result[1] >= TEMPLATE_MIN_CONFIDENCE
         if use_template:
             template, confidence = template_result
@@ -326,13 +327,13 @@ class Architect:
         projection_system = DESIGN_PROJECTION_SYSTEM + _build_constraint_prompt(Constraints(), provider=provider)
         try:
             text, stage2_usage = self.llm.generate_fast(stage2_messages, projection_system, max_tokens=10000)
-            data = _extract_json(text)
+            data = _read_design(text)
         except (ValueError, json.JSONDecodeError) as first_err:
             log.warning("Stage 2 projection failed: %s — retrying with explicit JSON-only nudge", first_err)
             stage2_messages.append({"role": "assistant", "content": "Let me output only JSON."})
-            stage2_messages.append({"role": "user", "content": "Output ONLY the JSON object. No prose. Start with {."})
+            stage2_messages.append({"role": "user", "content": _TRY_AGAIN})
             text, stage2_usage = self.llm.generate_fast(stage2_messages, projection_system, max_tokens=10000)
-            data = _extract_json(text)
+            data = _read_design(text)
         stage2_enriched = self._enrich_usage(stage2_usage, stage2_start)
 
         self.last_usage = self._merge_two_stage_usage(stage1_enriched, stage2_enriched, reasoning)
@@ -351,18 +352,13 @@ class Architect:
         start = time.perf_counter()
         try:
             text, usage = self.llm.generate(messages, system, max_tokens=max_tokens)
-            data = _extract_json(text)
+            data = _read_design(text)
         except (ValueError, json.JSONDecodeError) as first_err:
             log.warning("First design attempt failed: %s — retrying", first_err)
             messages.append({"role": "assistant", "content": "I apologize, let me provide the JSON."})
-            messages.append(
-                {
-                    "role": "user",
-                    "content": "You must respond with ONLY a valid JSON object. No markdown, no explanation.",
-                }
-            )
+            messages.append({"role": "user", "content": _TRY_AGAIN})
             text, usage = self.llm.generate(messages, system, max_tokens=max_tokens)
-            data = _extract_json(text)
+            data = _read_design(text)
 
         self.last_usage = self._enrich_usage(usage, start)
         return _parse_arch_spec(data, constraints, workload_profile=workload_profile)
@@ -504,8 +500,8 @@ class Architect:
         # full reasoning + projection pipeline so the LLM can think about
         # boundaries and connection kinds explicitly.
         simple = _is_simple_modification(instruction)
-        edit = Edit(spec, instruction)
-        if self.two_stage and not simple:
+        edit = Edit(spec, instruction, large=self.two_stage and not simple)
+        if edit.large:
             updated = self._modify_two_stage(edit, current, workload_profile=options.workload_profile)
         else:
             updated = self._modify_single_shot(edit, current, simple=simple, workload_profile=options.workload_profile)
@@ -589,6 +585,20 @@ class Architect:
         return engine.compare_providers(spec, providers)
 
 
+def _is_component(part: object) -> bool:
+    return isinstance(part, dict) and bool(part.get("id")) and any(map(part.get, ("service", "type", "service_key")))
+
+
+def _read_design(text: str) -> dict:
+    """Read a new design from an answer. Without components it is an error, so that the model gets a second try."""
+    data = _extract_json(text)
+    design = data.get("architecture") if isinstance(data, dict) and "components" not in data else data
+    parts = design.get("components") if isinstance(design, dict) else None
+    if not isinstance(parts, list) or not parts or not all(map(_is_component, parts)):
+        raise SpecValueError("The model did not return any components. Try again, or name the parts that you need.")
+    return data
+
+
 def _is_simple_modification(instruction: str) -> bool:
     words = instruction.split()
     if len(words) > 25:
@@ -620,7 +630,7 @@ _AZURE_AREAS = (
 _OWN_SERVICES = {
     "aws": re.compile(
         r"\b(?:eks|ecs|ec2|fargate|dynamodb|cloudfront|redshift|eventbridge"
-        rf"|(?:us|eu|ap|ca|sa|af|me|il|mx|cn)(?:-gov)?-{_SIDE}-[0-9])\b"
+        rf"|(?:us|eu|ap|ca|sa|af|me|il|mx|cn)(?:-gov|-iso[a-z]?)?-{_SIDE}-[0-9])\b"
     ),
     "gcp": re.compile(
         r"\b(?:gke|google kubernetes engine|cloud run|cloud sql|cloud functions|bigquery|firestore|gcs"
@@ -641,8 +651,9 @@ def _has_region(provider: str, region: str) -> bool:
 
 
 def _match_template_for_design(
-    description: str, provider: str | None, regions: Sequence[str] = ()
+    description: str, provider: str | None, regions: Sequence[str] = (), chosen: bool = False
 ) -> tuple[dict, float] | None:
+    """Find the best template. A ``chosen`` provider decides, but one from the description can contradict its region."""
     from cloudwright.templates import TEMPLATES
 
     desc_lower = description.lower()
@@ -661,8 +672,10 @@ def _match_template_for_design(
         cloud = tmpl.get("provider", "").lower()
         if provider and cloud != provider.lower():
             continue
-        if not provider and (shown - {cloud} or (regions and not any(_has_region(cloud, name) for name in regions))):
-            continue  # A service or the region of the request belongs to another cloud.
+        if shown - {cloud} and not chosen:
+            continue  # A service or a region in the description belongs to another cloud.
+        if regions and not provider and not any(_has_region(cloud, name) for name in regions):
+            continue
         hits = sum(1 for kw in keywords if kw in desc_lower)
         score = hits / len(keywords) if keywords else 0.0
         if score > best_score:

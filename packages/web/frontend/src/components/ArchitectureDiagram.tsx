@@ -54,6 +54,8 @@ interface CostEstimate {
   monthly_total: number;
   breakdown: { component_id: string; service: string; monthly: number; notes: string }[];
   currency: string;
+  unpriced_components?: string[];
+  omitted_transfer_connections?: number[];
 }
 
 interface TerraformModuleRef {
@@ -354,7 +356,7 @@ function layoutOrder(spec: ArchSpec): LayoutOrder {
 function buildNodes(
   spec: ArchSpec,
   showBoundaries: boolean,
-  costMap: Record<string, number>
+  costMap: Record<string, number | null>
 ): Node[] {
   const nodes: Node[] = [];
   const explicitBoundaries = spec.boundaries || [];
@@ -591,23 +593,39 @@ const DELETE_KEYS = ["Backspace", "Delete"];
 /** ReactFlow's `fitView` prop only fires when nodes exist at mount, and this
  *  diagram builds its nodes in an effect. Refit whenever the node set changes,
  *  but not when a drag only moves one, so a hand-placed layout survives. */
-function FitOnChange({ signature }: { signature: string }) {
+function FitOnChange({ signature, focus, focusCount }: { signature: string; focus: string | null; focusCount: number }) {
   const { fitView } = useReactFlow();
   useEffect(() => {
     const id = window.setTimeout(() => {
-      void fitView({ ...FIT_VIEW_OPTIONS, duration: 250 });
+      const only = focus ? { nodes: [{ id: focus }], maxZoom: 1 } : {};
+      void fitView({ ...FIT_VIEW_OPTIONS, ...only, duration: 250 });
+      if (!focus) return;
+      document
+        .querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(focus)}"]`)
+        ?.focus({ preventScroll: true });
     }, 60);
     return () => window.clearTimeout(id);
-  }, [signature, fitView]);
+  }, [signature, focus, focusCount, fitView]);
   return null;
 }
 
 function ArchitectureDiagram({
   spec,
+  designKey,
   onSpecChange,
+  focus,
+  focusCount,
+  onBack,
 }: {
   spec: ArchSpec;
+  /** The design as JSON, without its price and node positions. */
+  designKey: string;
   onSpecChange: (spec: ArchSpec) => void | Promise<void>;
+  /** The component of the review finding that is open. */
+  focus: string | null;
+  /** Moves on each Inspect, so a second finding of one component also moves the inspector. */
+  focusCount: number;
+  onBack: () => void;
 }) {
   const [showBoundaries, setShowBoundaries] = useState(true);
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
@@ -625,14 +643,27 @@ function ArchitectureDiagram({
     };
   }, [spec]);
 
-  const applySpec = useCallback((nextSpec: ArchSpec) => {
+  useEffect(() => setSelectedNode(focus), [focus, focusCount]);
+
+  const closeInspector = useCallback(() => {
+    setSelectedNode(null);
+    if (focus) onBack();
+  }, [focus, onBack]);
+
+  // A standards result belongs to one design, so an edit, an undo or a new design clears it.
+  const latestKey = useRef(designKey);
+  useEffect(() => {
+    latestKey.current = designKey;
     setStandardsResult(null);
+  }, [designKey]);
+
+  const applySpec = useCallback((nextSpec: ArchSpec) => {
     void onSpecChange(nextSpec);
   }, [onSpecChange]);
 
   const handleExport = useCallback(async (format: "svg" | "png") => {
     try {
-      const res = await fetchWithApiKey(`${API_BASE}/export`, {
+      const res = await fetchWithApiKey(`${API_BASE}/diagram`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ spec, format }),
@@ -653,10 +684,13 @@ function ArchitectureDiagram({
     }
   }, [notify, spec]);
 
-  const costMap = useMemo<Record<string, number>>(() => {
-    const m: Record<string, number> = {};
+  const costMap = useMemo<Record<string, number | null>>(() => {
+    const m: Record<string, number | null> = {};
     for (const item of spec.cost_estimate?.breakdown ?? []) {
       m[item.component_id] = item.monthly;
+    }
+    for (const id of spec.cost_estimate?.unpriced_components ?? []) {
+      m[id] = null;
     }
     return m;
   }, [spec.cost_estimate]);
@@ -692,10 +726,6 @@ function ArchitectureDiagram({
     if (!node.id.startsWith("boundary-")) {
       setSelectedNode(node.id);
     }
-  }, []);
-
-  const onPaneClick = useCallback(() => {
-    setSelectedNode(null);
   }, []);
 
   // Every node now carries an absolute position, so there is no parent origin to
@@ -778,9 +808,9 @@ function ArchitectureDiagram({
       boundaries: updateBoundariesAfterDelete(spec.boundaries, componentId),
       metadata,
     });
-    setSelectedNode(null);
+    closeInspector();
     setPendingDelete(null);
-  }, [applySpec, pendingDelete, spec]);
+  }, [applySpec, closeInspector, pendingDelete, spec]);
 
   const handleApplyComponent = useCallback((updated: Component) => {
     applySpec({
@@ -907,14 +937,15 @@ function ArchitectureDiagram({
         notify(await parseApiError(response));
         return;
       }
-      setStandardsResult((await response.json()) as StandardsResult);
+      const checked = (await response.json()) as StandardsResult;
+      if (latestKey.current === designKey) setStandardsResult(checked);
     } catch {
-      setStandardsResult({
+      if (latestKey.current === designKey) setStandardsResult({
         passed: false,
         violations: [{ code: "request_failed", severity: "error", message: "Standards check failed." }],
       });
     }
-  }, [notify, spec]);
+  }, [designKey, notify, spec]);
 
   return (
     <div style={{ width: "100%", height: "100%", position: "relative" }}>
@@ -944,11 +975,11 @@ function ArchitectureDiagram({
         proOptions={{ hideAttribution: true }}
         style={{ background: "var(--canvas)" }}
         onNodeClick={onNodeClick}
-        onPaneClick={onPaneClick}
+        onPaneClick={closeInspector}
       >
         <Background color="var(--canvas-dot)" gap={20} />
         <Controls />
-        <FitOnChange signature={layoutSignature} />
+        <FitOnChange signature={layoutSignature} focus={focus} focusCount={focusCount} />
       </ReactFlow>
       <DiagramLegend components={spec.components} />
       <DiagramControls
@@ -960,7 +991,9 @@ function ArchitectureDiagram({
       <NodeSidePanel
         component={selectedComponent ?? null}
         cost={selectedCost}
-        onClose={() => setSelectedNode(null)}
+        unpriced={Boolean(selectedNode && spec.cost_estimate?.unpriced_components?.includes(selectedNode))}
+        fromReview={focus !== null}
+        onClose={closeInspector}
         onApply={(component) => handleApplyComponent({
           ...component,
           description: component.description ?? "",

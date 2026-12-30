@@ -10,7 +10,7 @@ from itertools import combinations
 import pytest
 from cloudwright.architect import ConversationSession
 from cloudwright.designer import Architect
-from cloudwright.edits import model_view, shown_settings
+from cloudwright.edits import match_links, model_view, shown_settings
 from cloudwright.errors import SpecValueError
 from cloudwright.exporter.terraform import render
 from cloudwright.prompts import EDIT_RULE
@@ -76,6 +76,21 @@ def _configure(**config):
     return lambda design: design["components"][0].update(config=config)
 
 
+@pytest.mark.parametrize("opt_in", [False, True])
+def test_a_model_edit_cannot_change_the_gcp_region_opt_in(opt_in):
+    spec = _design(_part("compute_engine", "gcp"), region="europe-west1")
+    if opt_in:
+        spec.metadata["gcp_use_design_region"] = True
+
+    def change(design):
+        design["metadata"] = {"gcp_use_design_region": not opt_in}
+
+    edited = _edit(spec, change)
+    assert (edited.metadata.get("gcp_use_design_region") is True) == opt_in
+    expected_zone = "europe-west1-b" if opt_in else "us-central1-a"
+    assert f'zone="{expected_zone}"' in render(edited).replace(" ", "")
+
+
 def _part(service="ec2", provider="aws", part="part", **config):
     return Component(
         id=part, service=service, provider=provider, label="Part", tier=3, description="Old", config=config
@@ -135,6 +150,7 @@ def test_a_model_gets_numbers_switches_and_known_texts():
         "auth_token": 12345678,
         "authorization": 12345678,
         "aws_cred": 12345678,
+        "mfa": 123456,
         "note": "hidden",
         "backup": {"password": "hidden"},
         "rules": [{"header": "hidden"}],
@@ -323,6 +339,9 @@ def test_a_null_removes_a_setting():
     spec = _design(_part("rds", replicas=2, multi_az=True, note="keep", backup={"days": 7}))
     edited = _edit(spec, _configure(replicas=None, backup=None), "Use one database")
     assert edited.components[0].config == {"multi_az": True, "note": "keep"}
+    spec = _design(_part("rds", storage_gb=500, allocated_storage=500, memory_mb=2048, memory_gb=2))
+    edited = _edit(spec, _configure(allocated_storage=None, memory_gb=None), "Use the default sizes")
+    assert edited.components[0].config == {}  # The export reads the other name.
 
 
 @pytest.mark.parametrize(
@@ -425,6 +444,7 @@ def test_only_a_new_component_gets_the_safe_defaults():
         ("us-central1", {"zone": "us-central1-a"}, "us-central1", {"zone": "us-central1-a"}),
         ("us-central1", {"zone": "us-central1-a"}, "europe-west1", {}),
         ("us-east-1", {"zone": "us-central1-a"}, "europe-west1", {}),  # Google has no "us-east-1".
+        ("us-east-1", {"zone": "us-central1-a"}, "eu-west-1", {"zone": "us-central1-a"}),  # Only AWS moves.
         ("us-east-1", {"zone": "us-east-1a", "region": "us-east-1"}, "eu-west-1", {}),
         ("eastus", {"zone": "1", "location": "eastus2"}, "westeurope", {"zone": "1", "location": "eastus2"}),
     ],
@@ -445,13 +465,64 @@ def test_a_move_to_another_region_drops_the_old_places(before, places, after, ke
     assert _edit(spec, move, "Move it").components[0].config == kept
 
 
+@ENTRY_POINTS
+@pytest.mark.parametrize(("region", "google_moves"), [("eu-west-1", False), ("us-west-2", False), ("us-east1", True)])
+def test_an_edit_keeps_the_metadata_of_the_design(entry_point, region, google_moves):
+    module = {"component_ids": ["part"], "approved": True, "terraform": {"source": "git::https://example.com/web"}}
+    kept = {"owner": "orders", "gcp_project": "shop", "modules": {"instances": {"compute": module}}}
+    computed = "requirements design_pricing critique cost_stale template_name template_confidence".split()
+    spec = _design(_part(), metadata={**kept, "gcp_region": "europe-west4", **dict.fromkeys(computed, "old")})
+    edited = _edit(spec, lambda design: {"region": region}, entry_point=entry_point)
+    assert {name: edited.metadata.get(name) for name in kept} == kept
+    assert edited.metadata.get("gcp_region") == (None if google_moves else "europe-west4")
+    assert "old" not in edited.metadata.values()
+    assert 'module "compute"' in render(edited)
+
+
+@pytest.mark.parametrize(
+    "change", [{"service": "dynamodb"}, {"provider": "gcp", "service": "cloud_sql"}, {"config": {"engine": "mysql"}}]
+)
+def test_a_module_ends_when_the_edit_changes_one_of_its_components(change):
+    module = {"component_ids": ["part"], "approved": True, "terraform": {"source": "git::https://example.com/db"}}
+    modules = {"instances": {"database": module, "broken": 5}}
+    spec = _design(_part("rds", engine="postgres"), metadata={"modules": modules})
+    assert "module " in render(_edit(spec, lambda design: design["components"][0].update(label="Orders")))
+    checked = spec.model_copy(update={"constraints": Constraints(compliance=["hipaa"])})
+    renamed = _edit(checked, lambda design: None)
+    # The export takes the database from the module, so the design does not say that encryption is on.
+    assert "encryption" not in renamed.components[0].config and "module " in render(renamed)
+    # The export does not use a module that lost a component.
+    modules["instances"]["database"]["expected_component_count"] = 2
+    renamed = _edit(checked, lambda design: None)
+    assert renamed.components[0].config["encryption"] is True and "module " not in render(renamed)
+    del modules["instances"]["database"]["expected_component_count"]
+    edited = _edit(checked, lambda design: design["components"][0].update(change))
+    # Now the export uses the database itself, so the design says that encryption is on.
+    assert edited.components[0].config["encryption"] is True and "module " not in render(edited)
+    assert edited.metadata["modules"]["instances"]["database"]["partial"] is True
+    assert spec.metadata["modules"] == modules
+
+
+def test_a_module_ends_when_the_edit_removes_one_of_its_components():
+    module = {"component_ids": ["web", "db"], "approved": True, "terraform": {"source": "git::https://example.com/app"}}
+    spec = _design(_part(part="web"), _part("rds", part="db"), metadata={"modules": {"instances": {"app": module}}})
+    edited = _edit(spec, lambda design: design.update(components=design["components"][:1]), "Remove the database")
+    assert [part.id for part in edited.components] == ["web"] and "module " not in render(edited)
+
+
 @pytest.mark.parametrize("service", ["postgres", "aws_rds"])
 @pytest.mark.parametrize("answer", [None, "rds"])
 def test_an_edit_keeps_a_component_whose_service_the_parser_renames(service, answer):
     def rename(design):
         design["components"][0]["service"] = answer or service
 
-    edited = _edit(_design(_part(service, deletion_protection=True, note="keep")), rename).components[0]
+    module = {"component_ids": ["part"], "approved": True, "terraform": {"source": "git::https://example.com/db"}}
+    spec = _design(
+        _part(service, deletion_protection=True, note="keep"), metadata={"modules": {"instances": {"db": module}}}
+    )
+    design = _edit(spec, rename)
+    assert "module " in render(design)
+    edited = design.components[0]
     assert (edited.service, edited.description) == ("rds", "Old")
     assert edited.config["deletion_protection"] is True and edited.config["note"] == "keep"
 
@@ -476,6 +547,36 @@ def test_an_edit_can_change_the_text_and_the_tier_of_a_component():
     text = {"label": "Orders", "description": "New", "tier": 1}
     edited = _edit(_design(_part()), lambda design: design["components"][0].update(text)).components[0]
     assert (edited.label, edited.description, edited.tier) == ("Orders", "New", 1)
+
+
+@pytest.mark.parametrize(
+    ("instruction", "entry_point", "result"),
+    [
+        ("Rename the design", "architect-two-stage", ["Old", "New db"]),
+        ("Write better descriptions", "architect-two-stage", ["New web", "New db"]),
+        ("Redesign the system and state the purpose of each part", "architect-two-stage", ["New web", "New db"]),
+        ("Redesign it and rewrite each note", "architect-two-stage", ["New web", "New db"]),
+        ("Rename the design", "architect", ["New web", "New db"]),
+    ],
+)
+def test_a_large_edit_keeps_the_description_of_a_component_that_it_does_not_change(instruction, entry_point, result):
+    def reword(design):
+        for part in design["components"]:
+            part["description"] = f"New {part['id']}"
+        design["components"][1]["config"]["count"] = 3
+
+    spec = _design(_part(part="web", note="keep"), _part(part="db", count=2))
+    edited = _edit(spec, reword, instruction, entry_point)
+    assert [part.description for part in edited.components] == result
+
+
+@pytest.mark.parametrize("change", [{"label": "Orders API"}, {"tier": 4}])
+def test_a_large_edit_gives_a_changed_component_its_new_description(change):
+    def reword(design):
+        design["components"][0].update(change, description="New")
+
+    edited = _edit(_design(_part()), reword, "Redesign it", "architect-two-stage")
+    assert edited.components[0].description == "New"
 
 
 def test_a_new_link_field_wins_and_an_empty_one_keeps_the_old_value():
@@ -504,10 +605,22 @@ def test_parallel_links_keep_their_own_volumes_if_their_labels_differ(labels, vo
 def test_only_a_new_link_gets_a_default_port():
     def add_link(design):
         design["connections"].append({"source": "db", "target": "copy"})
+        design["connections"].append({"source": "web", "target": "db", "label": "Reports"})
 
     parts = [_part(part="web"), _part("rds", part="db"), _part("rds", part="copy")]
     spec = _design(*parts, connections=[Connection(source="web", target="db")])
-    assert [link.port for link in _edit(spec, add_link, "Copy the database").connections] == [None, 5432]
+    assert [link.port for link in _edit(spec, add_link, "Copy the database").connections] == [None, 5432, 5432]
+    health = {"source": "web", "target": "db", "label": "Health", "protocol": "HTTP/1.1"}
+    links = _edit(spec, lambda design: design["connections"].append(health), "Add a health check").connections
+    assert [(link.protocol, link.port) for link in links] == [(None, None), ("HTTP/1.1", 5432)]
+    app = _design(_part(part="web"), _part("ecs", part="app"))
+    app.components[0].tier = 2
+    for protocol, expected in (("HTTP", ("HTTP", None)), ("https", ("https", 443)), (None, ("HTTPS", 443))):
+        link = {"source": "web", "target": "app", "protocol": protocol}
+        [new] = _edit(app, lambda design, link=link: design.update(connections=[link]), "Connect them").connections
+        assert (new.protocol, new.port) == expected
+    [renamed] = _edit(spec, lambda design: design["connections"][0].update(label="Reads")).connections
+    assert (renamed.label, renamed.port) == ("Reads", None)
 
 
 def test_a_second_link_does_not_get_the_volume_of_the_first():
@@ -537,6 +650,15 @@ def test_a_new_label_does_not_remove_two_links(labels, result):
 
     links = [link for link in _edit(spec, answer, "Change the links").connections if link.target == "db"]
     assert {link.label: link.estimated_monthly_gb for link in links} == result and len(links) == len(result)
+
+
+@pytest.mark.parametrize("port", [5432, 3306])
+def test_a_rename_keeps_two_links_that_differ_only_in_their_port(port):
+    links = [Connection(source="web", target="db", port=n, estimated_monthly_gb=n) for n in (5432, 3306)]
+    spec = _design(_part(part="web"), _part("rds", part="db"), connections=links)
+    left = {"source": "web", "target": "db", "port": port}
+    edited = _edit(spec, lambda design: design.update(connections=[left]))
+    assert sorted(edited.connections, key=str) == sorted(links, key=str)
 
 
 def test_a_rename_keeps_each_link_that_the_answer_leaves_out():
@@ -616,6 +738,232 @@ def test_an_edit_can_change_a_boundary():
     assert (subnet.config, subnet.component_ids, subnet.parent) == ({"cidr": "10.0.1.0/24"}, ["web", "files"], "vpc")
     empty = _edit(_shop(), lambda design: design["boundaries"][1].update(config={"cidr": None}), "Clear the range")
     assert empty.boundaries[1].config == {}
+    alone = _edit(_shop(), lambda design: design["boundaries"][1].update(parent=None), "Take the subnet out")
+    assert [group.parent for group in alone.boundaries] == [None, None]
+
+
+def test_a_component_stays_in_one_subnet():
+    spec = _shop()
+    spec.boundaries.append(Boundary(id="data", kind="subnet", parent="vpc", component_ids=["db"]))
+
+    def move(design):
+        design["boundaries"] = [group for group in design["boundaries"] if group["id"] != "data"]
+        design["boundaries"][1]["component_ids"].append("db")
+
+    moved = _edit(spec, move, "Put the database in the web subnet").boundaries
+    assert {group.id: group.component_ids for group in moved} == {"vpc": ["web", "db"], "web": ["web", "db"]}
+
+    def move_without_the_part(design):
+        groups = {group["id"]: group["component_ids"] for group in design["boundaries"]}
+        groups["data"].remove("db")
+        groups["web"].append("db")
+        design["components"] = [part for part in design["components"] if part["id"] != "db"]
+
+    both = [{"id": "web", "kind": "subnet", "component_ids": ["web", "db"]}]
+    added = _edit(spec, lambda design: design.update(boundaries=both), "Put the database in the web subnet as well")
+    assert {group.id: group.component_ids for group in added.boundaries if group.kind == "subnet"} == {
+        "web": ["web", "db"],
+        "data": ["db"],
+    }
+
+    for request in ("Move both the database and the web server to one subnet", "Also move the database"):
+        moved = _edit(spec, lambda design: design.update(boundaries=both), request).boundaries
+        assert {group.id: group.component_ids for group in moved if group.kind == "subnet"} == {"web": ["web", "db"]}
+
+    moved = _edit(spec, move_without_the_part, "Put the database in the web subnet").boundaries
+    assert {group.id: group.component_ids for group in moved if group.kind == "subnet"} == {
+        "web": ["web", "db"],
+        "data": [],
+    }
+
+    def forget(design):
+        design["components"] = [part for part in design["components"] if part["id"] != "db"]
+        for group in design["boundaries"]:
+            group["component_ids"] = [part for part in group["component_ids"] if part != "db"]
+
+    assert _edit(spec, forget).boundaries == spec.boundaries
+
+
+@pytest.mark.parametrize("kind", ["vpc", "subnet", "region", "account"])
+def test_a_component_leaves_its_old_group_in_a_move(kind):
+    spec = _shop()
+    spec.boundaries = [Boundary(id="old", kind=kind, component_ids=["web", "db"])]
+    new = [{"id": "new", "kind": kind, "component_ids": ["db"]}]
+    moved = _edit(spec, lambda design: design.update(boundaries=new), "Move the database").boundaries
+    assert {group.id: group.component_ids for group in moved} == {"old": ["web"], "new": ["db"]}
+    spec.boundaries.append(Boundary(id="new", kind=kind))  # The other group can also exist before the edit.
+    moved = _edit(spec, lambda design: design.update(boundaries=new), "Move the database").boundaries
+    assert {group.id: group.component_ids for group in moved} == {"old": ["web"], "new": ["db"]}
+
+
+@pytest.mark.parametrize("kind", ["security_group", "availability_zone"])
+def test_a_component_stays_in_its_other_groups(kind):
+    spec = _shop()
+    groups = [Boundary(id=name, kind=kind, component_ids=[part]) for name, part in (("a", "web"), ("b", "db"))]
+    spec.boundaries = groups
+    edited = _edit(
+        spec, lambda design: design.update(boundaries=[{"id": "b", "kind": kind, "component_ids": ["db", "web"]}])
+    )
+    assert {group.id: sorted(group.component_ids) for group in edited.boundaries} == {"a": ["web"], "b": ["db", "web"]}
+    added = [{"id": "c", "kind": kind, "component_ids": ["web"]}]
+    for request in ("Add another group to the web server", "Add a bastion that reaches the web server"):
+        edited = _edit(spec, lambda design: design.update(boundaries=added), request)
+        assert {group.id: group.component_ids for group in edited.boundaries} == {
+            "a": ["web"],
+            "b": ["db"],
+            "c": ["web"],
+        }
+    edited = _edit(spec, lambda design: design.update(boundaries=added), "Replace the group of the web server")
+    assert {group.id: group.component_ids for group in edited.boundaries} == {"b": ["db"], "c": ["web"]}
+    joined = [{"id": "b", "kind": kind, "component_ids": ["db", "web"]}]
+    edited = _edit(spec, lambda design: design.update(boundaries=joined), "Replace group a with b on the web server")
+    assert {group.id: group.component_ids for group in edited.boundaries} == {"b": ["db", "web"]}
+
+
+@pytest.mark.parametrize(("parent", "expected"), [("", "vpc"), (None, None)])
+def test_only_a_null_takes_a_subnet_out_of_its_network(parent, expected):
+    edited = _edit(_shop(), lambda design: design["boundaries"][1].update(parent=parent))
+    assert {group.id: group.parent for group in edited.boundaries}["web"] == expected
+
+
+def test_two_links_with_one_label_keep_their_protocol_and_volume():
+    links = [
+        Connection(source="web", target="db", label="SQL", protocol=protocol, port=port, estimated_monthly_gb=port)
+        for protocol, port in (("TCP", 5432), ("TLS", 3306))
+    ]
+    spec = _design(_part(part="web"), _part("rds", part="db"), connections=links)
+    for name, values in (("port", (3306, 5432)), ("protocol", ("TLS", "TCP"))):
+        left = [{"source": "web", "target": "db", "label": "SQL", name: value} for value in values]
+        edited = _edit(spec, lambda design, left=left: design.update(connections=left))
+        assert sorted(edited.connections, key=str) == sorted(links, key=str)
+
+
+def test_a_change_of_one_parallel_link_keeps_the_other_one():
+    links = [Connection(source="web", target="db", label="SQL", protocol="TCP", port=port) for port in (5432, 3306)]
+    spec = _design(_part(part="web"), _part("rds", part="db"), connections=links)
+    secure = {"source": "web", "target": "db", "label": "SQL", "protocol": "TLS", "port": 3306}
+    edited = _edit(spec, lambda design: design.update(connections=[secure]), "Use TLS for MySQL")
+    assert sorted((link.protocol, link.port) for link in edited.connections) == [("TCP", 5432), ("TLS", 3306)]
+
+
+def _links(*rows):
+    names = ("label", "protocol", "port", "estimated_monthly_gb")
+    return [Connection(source="web", target="db", **dict(zip(names, row, strict=False))) for row in rows]
+
+
+@pytest.mark.parametrize(
+    ("request_text", "old", "answer", "result"),
+    [
+        (  # The answer does not say which link gets the new port, so both old ones stay.
+            "Move MySQL to port 3307",
+            _links(("SQL", "TCP", 5432, 10), ("SQL", "TCP", 3306, 20)),
+            _links(("SQL", "TCP", 3307)),
+            [("SQL", "TCP", 3306, 20), ("SQL", "TCP", 3307, None), ("SQL", "TCP", 5432, 10)],
+        ),
+        (  # The port is a surer sign than the label.
+            "Rename the SQL link to Reports",
+            _links(("SQL", "TCP", 5432, 10), ("Reports", "TCP", 3306, 20)),
+            _links(("Reports", "TCP", 5432)),
+            [("Reports", "TCP", 3306, 20), ("Reports", "TCP", 5432, 10)],
+        ),
+        (  # An answer with only the second link does not give it the volume of the first one.
+            "Add another SQL link on port 3306",
+            _links(("SQL", "TCP", 5432, 50)),
+            _links(("SQL", "TCP", 3306)),
+            [("SQL", "TCP", 3306, None), ("SQL", "TCP", 5432, 50)],
+        ),
+        (
+            "Add a TLS listener",
+            _links(("SQL", "TCP", 5432, 50)),
+            _links(("SQL", "TLS", 5432)),
+            [("SQL", "TCP", 5432, 50), ("SQL", "TLS", 5432, None)],
+        ),
+        (  # The answer forgets one link and adds a third one.
+            "Add a link on port 1433",
+            _links(("SQL", "TCP", 5432), ("SQL", "TCP", 3306, 20)),
+            _links(("SQL", "TCP", 5432), ("SQL", "TCP", 1433)),
+            [("SQL", "TCP", 1433, None), ("SQL", "TCP", 3306, 20), ("SQL", "TCP", 5432, None)],
+        ),
+        (
+            "Secure the link and add MySQL",
+            _links(("SQL", "TCP", 5432, 50)),
+            _links(("SQL", "TLS"), ("SQL", "TCP", 3306)),
+            [("SQL", "TCP", 3306, None), ("SQL", "TLS", 5432, 50)],
+        ),
+        (  # A secure link takes the place of the plain one, also with a new name.
+            "Add TLS to the link",
+            _links(("HTTP/80", "HTTP", 80, 50)),
+            _links(("HTTPS/443", "HTTPS", 443)),
+            [("HTTPS/443", "HTTPS", 443, 50)],
+        ),
+        (
+            "Add encryption in transit",
+            _links(("SQL", "TCP", 5432, 50)),
+            _links(("Encrypted SQL", "TLS")),
+            [("Encrypted SQL", "TLS", 5432, 50)],
+        ),
+        (  # The request adds another component, and the answer also gives the old link a new name.
+            "Add a Redis cache",
+            _links(("TCP/5432", "TCP", 5432, 50)),
+            _links(("SQL", "TCP", 5432)),
+            [("SQL", "TCP", 5432, 50)],
+        ),
+        (
+            "Add a second database link",
+            _links(("SQL", "TCP", 5432, 50)),
+            _links(("Reports", "TCP", 5432)),
+            [("Reports", "TCP", 5432, None), ("SQL", "TCP", 5432, 50)],
+        ),
+        (  # The only link between two parts can get another port.
+            "Add TLS on port 5433",
+            _links(("SQL", "TCP", 5432, 50)),
+            _links(("SQL", "TLS", 5433)),
+            [("SQL", "TLS", 5433, 50)],
+        ),
+        (  # An answer with only the new link does not remove the old one.
+            "Add a health check",
+            _links(("SQL", "TCP", 5432, 50)),
+            _links(("Health", "HTTP")),
+            [("Health", "HTTP", None, None), ("SQL", "TCP", 5432, 50)],
+        ),
+        (  # A new port on one link.
+            "Change the database link",
+            _links(("SQL", "TCP", 5432, 10), ("SQL", "TLS", 3306, 20)),
+            _links(("SQL", "TLS", 3307)),
+            [("SQL", "TCP", 5432, 10), ("SQL", "TLS", 3307, 20)],
+        ),
+        (  # A new name for one of three links.
+            "Change the database link",
+            _links(("SQL", "TCP", 5432), ("SQL", "TCP", 3306), ("SQL", "TCP", 1433)),
+            _links(("SQL", "TCP", 5432), ("Reports", "TCP", 3306)),
+            [("Reports", "TCP", 3306, None), ("SQL", "TCP", 1433, None), ("SQL", "TCP", 5432, None)],
+        ),
+        (  # A second link does not get the volume of the first one.
+            "Change the database link",
+            _links(("SQL", "TCP", 5432, 50)),
+            _links(("SQL", None, 5432), ("SQL", "TCP", 3306)),
+            [("SQL", "TCP", 3306, None), ("SQL", "TCP", 5432, 50)],
+        ),
+    ],
+)
+def test_an_edit_finds_each_parallel_link_again(request_text, old, answer, result):
+    spec = _design(_part(part="web"), _part("rds", part="db"), connections=old)
+    given = [link.model_dump(exclude_none=True) for link in answer]
+    edited = _edit(spec, lambda design: design.update(connections=given), request_text)
+    found = [(link.label, link.protocol, link.port, link.estimated_monthly_gb) for link in edited.connections]
+    assert sorted(found, key=str) == sorted(result, key=str)
+
+
+def test_a_warning_about_a_boundary_does_not_print_its_settings(caplog):
+    spec = _shop()
+    spec.boundaries = [Boundary(id="vpc", kind="", component_ids=["web"], config={"note": "hidden"})]
+    _edit(spec, lambda design: {"name": "Renamed"})
+    assert "hidden" not in caplog.text
+
+
+def test_a_model_gets_a_design_with_a_binary_value():
+    spec = _design(_part(certificate=b"\xff", count=2))
+    assert model_view(spec)["components"][0]["config"] == {"count": 2}
 
 
 @pytest.mark.parametrize(
@@ -664,3 +1012,45 @@ def test_an_empty_boundary_stays_for_itself_and_for_the_boundaries_in_it():
 def test_an_edit_does_not_change_the_export():
     spec = _shop()
     assert render(_edit(spec)).replace("Renamed", "Design") == render(spec)
+
+
+def test_a_null_for_an_unused_name_does_not_remove_the_setting():
+    spec = _design(_part(instance_type="m5.large", note="keep"))
+    answer = {"instance_type": "m5.large", "machine_type": None, "size": None}
+    edited = _edit(spec, lambda design: design["components"][0].update(config=answer))
+    assert edited.components[0].config == {"instance_type": "m5.large", "note": "keep"}
+    edited = _edit(spec, lambda design: design["components"][0].update(config={"machine_type": None}))
+    assert edited.components[0].config == {"instance_type": "m5.large", "note": "keep"}
+
+
+def test_a_null_also_removes_the_other_name_of_a_setting():
+    spec = _design(_part("rds", allocated_storage=500, storage_gb=500, note="keep"))
+    answer = {"allocated_storage": None, "storage_gb": 500}
+    edited = _edit(spec, lambda design: design["components"][0].update(config=answer), "Use the default disk size")
+    assert edited.components[0].config == {"note": "keep"}
+
+
+def test_many_connections_do_not_slow_an_edit_down():
+    links = [Connection(source=f"a{n}", target=f"b{n}", port=n) for n in range(1, 4_000)]
+    start = time.monotonic()
+    assert len(match_links(links, links)) == len(links)
+    assert time.monotonic() - start < 1
+
+
+def test_many_parallel_connections_do_not_slow_an_edit_down():
+    links = _links(*[("SQL", "TCP", 5432)] * 128)
+    start = time.monotonic()
+    assert match_links(links, links) == dict(enumerate(range(len(links))))
+    assert time.monotonic() - start < 1
+
+
+def test_a_large_edit_keeps_an_empty_description():
+    spec = _design(_part())
+    spec.components[0].description = ""
+    edited = _edit(
+        spec,
+        lambda design: design["components"][0].update(description="New"),
+        "Rename the design",
+        "architect-two-stage",
+    )
+    assert edited.components[0].description == ""

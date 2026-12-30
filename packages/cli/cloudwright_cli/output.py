@@ -172,7 +172,8 @@ def _friendly_message(e: Exception) -> str:
     first = errs[0]
     loc = ".".join(str(p) for p in first.get("loc", ())) or "spec"
     detail = "is required" if first.get("type") == "missing" else first.get("msg", "is invalid")
-    return f"Invalid spec file: field {loc!r} {detail}"
+    kind = "rules" if getattr(e, "title", "") == "PolicyRule" else "spec"
+    return f"Invalid {kind} file: field {loc!r} {detail}"
 
 
 def _classify_error(e: Exception) -> str:

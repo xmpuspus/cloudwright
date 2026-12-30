@@ -396,7 +396,10 @@ def test_a_second_component_in_a_forbidden_region_is_a_new_blocker(framework, re
     solved.components[0].config["region"] = good
     for update in ({"constraints": Constraints(regions=[region])}, {"region": region}):
         designs = [spec.model_copy(update=update) for spec in (base, solved)]
-        assert review_change(*designs, options).introduced_blockers == 0
+        report = review_change(*designs, options)
+        rows = [row.after or row.before for row in report.findings if row.disposition in ("existing", "introduced")]
+        own = [row for row in rows if row.component is None and row.message == f"Unauthorized region: {region} (aws)"]
+        assert len(own) == 1 and report.introduced_blockers == 0
 
 
 def test_a_relabelled_plain_link_is_not_a_new_blocker():
@@ -475,7 +478,13 @@ def test_only_the_name_of_a_region_goes_into_a_finding(location, shown):
     bucket = Component(
         id="files", service="cloud_storage", provider="gcp", label="Files", config={"location": location}
     )
-    spec = ArchSpec(name="Files", provider="gcp", region="europe-west1", components=[bucket])
+    spec = ArchSpec(
+        name="Files",
+        provider="gcp",
+        region="europe-west1",
+        metadata={"gcp_use_design_region": True},
+        components=[bucket],
+    )
     [result] = Validator().validate(spec, compliance=["gdpr"])
     check = next(check for check in result.checks if check.name == "data_residency")
     assert not check.passed
@@ -519,3 +528,41 @@ def test_the_text_of_a_provider_does_not_go_into_a_finding(framework):
     for lines in (details, messages):
         assert any("location is unknown for: an unknown provider" in line for line in lines)
         assert not any("other findings" in line for line in lines)
+
+
+@pytest.mark.parametrize("metadata", [{}, {"gcp_region": "us-central1"}])
+def test_a_google_part_that_moves_to_europe_does_not_add_a_blocker(metadata):
+    server = Component(id="vm", service="compute_engine", provider="gcp", label="VM", config={"zone": "us-central1-a"})
+    base = ArchSpec(name="Shop", region="eu-west-1", components=[server], metadata=metadata)
+    base.constraints = Constraints(regions=["us-central1"])
+    head = base.model_copy(deep=True)
+    head.components[0].config["zone"] = "europe-west1-b"
+    options = ChangeReviewOptions(compliance=["gdpr"], requirements=["no-introduced-blockers"])
+    report = review_change(base, head, options)
+    assert report.decision == "satisfied"
+    assert any(row.disposition == "resolved" and row.before.component == "vm" for row in report.findings)
+
+    # Without a Google part, nothing deploys to the saved Google region.
+    head.components[0] = Component(id="vm", service="ec2", provider="aws", label="VM")
+    messages = {row.after.message for row in review_change(base, head, options).findings if row.after}
+    assert "Unauthorized region: us-central1 (gcp)" not in messages
+
+
+@pytest.mark.parametrize(
+    ("provider", "regions", "other"),
+    [
+        (
+            "aws",
+            ("us-east-2", "us-east-1"),
+            ("gcp", "compute_engine", {"region": "us-east-1", "zone": "us-central1-a"}),
+        ),
+        ("gcp", ("us-east4", "us-central1"), ("aws", "ec2", {"region": "us-central1"})),
+    ],
+)
+def test_an_authorized_region_is_not_a_blocker_because_of_another_cloud(provider, regions, other):
+    cloud, service, config = other
+    part = Component(id="other", service=service, provider=cloud, label="Other", config=config)
+    base, head = (ArchSpec(name="Shop", provider=provider, region=region, components=[part]) for region in regions)
+    options = ChangeReviewOptions(compliance=["fedramp"], requirements=["no-introduced-blockers"])
+    messages = {row.after.message for row in review_change(base, head, options).findings if row.introduced_blocker}
+    assert f"Unauthorized region: {regions[1]} ({provider})" not in messages

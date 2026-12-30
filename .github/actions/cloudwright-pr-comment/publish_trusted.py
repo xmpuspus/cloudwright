@@ -28,11 +28,19 @@ SCOPE = re.compile(r"[0-9a-f]{64}")
 REPO = re.compile(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+")
 IDENTIFIER = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.:/ -]{0,100}")
 # The code of a PCI DSS finding for one connection has 103 characters.
-FINDING_CODE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:/ -]{0,105}")
+FINDING_CODE = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.:/ -]{0,105}")
 SPEC_PATH = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*")
 ASSOCIATIONS = {"MEMBER", "OWNER", "COLLABORATOR"}
 FIELDS = {"config.count", "config.multi_az", "config.backup", "config.encryption", "tier", "port"}
-DECISIONS = {"advisory", "satisfied", "violated", "missing-evidence"}
+# The comment shows what the "require" input of the action gave.
+DECISIONS = {
+    "advisory": "none set",
+    "satisfied": "passed",
+    "violated": "failed",
+    "missing-evidence": "failed, because evidence is missing",
+}
+# These checks have no pass level. Their status says only that they ran.
+WITHOUT_LEVEL = {"comparison", "findings", "compliance", "score", "analyze"}
 DISPOSITIONS = {"existing", "introduced", "resolved", "worsened", "improved", "unknown"}
 
 
@@ -253,6 +261,7 @@ def read_price(label, side):
     scope, confidence = side.get("omitted_transfer_scope_sha256"), side.get("confidence")
     require(scope is None or (isinstance(scope, str) and SCOPE.fullmatch(scope)), "Unexpected transfer scope.")
     require(confidence in (None, "high", "low"), "Unexpected price confidence.")
+    require(None in (priced, reported) or priced <= reported, "Unexpected priced component count.")
     every_component = priced is not None and priced == reported and unpriced == 0
     notes = [f"- {label} components with a price: {shown(priced)} of {shown(reported)}."]
     if omitted != 0:
@@ -260,6 +269,8 @@ def read_price(label, side):
     if confidence is not None:
         notes.append(f"- {label} price confidence: `{confidence}`.")
     total, subtotal = amount(side.get("monthly_total")), amount(side.get("priced_subtotal"))
+    if priced == 0 and reported != 0 and not subtotal:
+        return Price(notes=tuple(notes))  # No part has a known price, so a zero would be wrong.
     if every_component and omitted == 0 and status != "partial" and total is not None:
         return Price(total, WHOLE_DESIGN, tuple(notes))
     return Price(subtotal, (omitted, scope) if every_component and omitted and scope else None, tuple(notes))
@@ -278,10 +289,13 @@ def compare_prices(cost):
     """
     base, head = read_price("Base", cost.get("base")), read_price("Head", cost.get("head"))
     partial = any(side.amount is not None and side.left_out != WHOLE_DESIGN for side in (base, head))
-    change = None
-    if None not in (base.amount, head.amount, base.left_out, cost.get("delta_monthly")):
+    claimed, change = cost.get("delta_monthly"), None
+    require(claimed is None or (type(claimed) in (int, float) and abs(claimed) <= 10**12), "Unexpected price change.")
+    if None not in (base.amount, head.amount, base.left_out, claimed):
         if base.left_out == head.left_out:
             change = round(head.amount - base.amount, 2) + 0.0
+            # The report rounds the difference and the comment rounds each amount, so they can differ by one cent.
+            require(abs(claimed - change) < 0.011, "Unexpected price change. It does not match the two prices.")
     currency = cost.get("currency")
     return (
         "",
@@ -307,6 +321,8 @@ def render(report, repository, run_id, pair):
     require(type(outcome) is int and 0 <= outcome <= 2, "Unexpected review outcome.")
     base, head = pair
     lines = [MARKER, "## Cloudwright architecture review", "", f"- Base commit `{base}`", f"- Head commit `{head}`"]
+    if report.get("start_sha") is not None:
+        lines.append(f"- The comparison starts at `{revision(report['start_sha'])}`, where this branch left the base.")
     spec_path = report.get("head_spec")
     if spec_path is not None:
         require(
@@ -323,11 +339,19 @@ def render(report, repository, run_id, pair):
         )
     result = report.get("review")
     if result is None:
-        lines.extend(("", "Paired monthly cost change: unknown."))
+        if report.get("design_removed"):
+            lines.append("- The head commit does not contain this design, so its checks did not run.")
+        lines.extend(("", "Monthly price change: unknown."))
     else:
         result = dictionary(result)
         lines.extend(compare_prices(dictionary(result.get("cost"))))
-        lines.extend(("", f"### Architecture changes ({count(result.get('change_count'))})", ""))
+        if result.get("change_count") is None:
+            reason = (
+                "The base design could not be read." if report.get("base_unreadable") else "The base has no design."
+            )
+            lines.extend(("", "### Architecture changes", "", reason))
+        else:
+            lines.extend(("", f"### Architecture changes ({count(result['change_count'])})", ""))
         for row in list_of(result.get("changes"), 30):
             row = dictionary(row)
             subject, field, operation = row.get("subject") or row.get("scope"), row.get("field"), row.get("operation")
@@ -345,7 +369,11 @@ def render(report, repository, run_id, pair):
                     )
                     values = f" ({before} → {after})"
             lines.append(f"- `{label}` {operation}{values}")
-        lines.extend(("", "### Findings", "", f"- Introduced blockers: {count(result.get('introduced_blockers'))}"))
+        if result.get("hidden_changes"):
+            lines.append(f"- {count(result['hidden_changes'])} more changes are in the design files.")
+        blockers = result.get("introduced_blockers")
+        blockers = "unknown" if blockers is None else count(blockers)
+        lines.extend(("", "### Findings", "", f"- Introduced blockers: {blockers}"))
         for finding in list_of(result.get("findings"), 20):
             finding = dictionary(finding)
             severity, position = finding.get("severity"), finding.get("disposition")
@@ -354,9 +382,13 @@ def render(report, repository, run_id, pair):
                 require(position in DISPOSITIONS, "Unexpected finding disposition.")
                 require(isinstance(code, str) and FINDING_CODE.fullmatch(code), "Unexpected finding code.")
                 lines.append(f"- `{code}`, {severity}, {position}")
+        if result.get("hidden_findings"):
+            lines.append(f"- {count(result['hidden_findings'])} more rules have a finding.")
+        lines.append("- This list has only critical and high findings, and each rule once.")
         decision = result.get("decision")
-        require(decision in DECISIONS, "Unexpected architecture policy verdict.")
-        lines.append(f"- Policy verdict: `{decision}`")
+        require(isinstance(decision, str) and decision in DECISIONS, "Unexpected architecture policy verdict.")
+        lines.extend(("", "### Checks", "", f"- Required rules: {DECISIONS[decision]}"))
+        failed = False
         for check in list_of(result.get("checks"), 25):
             check = dictionary(check)
             check_status = check.get("status")
@@ -364,14 +396,19 @@ def render(report, repository, run_id, pair):
                 check_status in ("passed", "failed", "partial", "unavailable", "skipped"),
                 "Unexpected review check status.",
             )
-            lines.append(f"- `{identifier(check.get('name'))}`: `{check_status}`")
+            name = identifier(check.get("name"))
+            failed |= check_status == "failed"
+            ran = check_status == "passed" and name in WITHOUT_LEVEL
+            lines.append(f"- `{name}`: `{'ran' if ran else check_status}`")
+        if failed and outcome == 0:
+            lines.append("- A failed check is advice in this run. It does not fail the job.")
     label = ("completed", "required check failed", "execution failed")[outcome]
     attempt = positive_id(report.get("source_run_attempt"))
     lines.extend(
         (
             "",
             f"Review outcome: **{label}**.",
-            f"[Candidate assessment](https://github.com/{repository}/actions/runs/{run_id}/attempts/{attempt})",
+            f"[Job run](https://github.com/{repository}/actions/runs/{run_id}/attempts/{attempt})",
             "",
         )
     )

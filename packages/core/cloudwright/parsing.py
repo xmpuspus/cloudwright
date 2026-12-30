@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections import Counter
 
 from cloudwright.cost import workload_component_defaults
 from cloudwright.edits import Edit, keep_links
@@ -62,12 +63,14 @@ def _extract_json(text: str) -> dict:
 
 
 def _enforce_connections(spec: ArchSpec, before: ArchSpec | None = None) -> ArchSpec:
-    """Validate connection references and add defaults for isolated components.
+    """Remove connections to unknown components, and give the other ones a default protocol and port.
 
-    An edit gives ``before``. The components and connections of that design do not get defaults.
+    A component can stay without a connection. Services such as IAM and KMS do not carry the traffic of a design,
+    and a guess would put a wrong connection in the diagram. An edit gives ``before``, whose connections do not change.
     """
-    old_ids = {c.id for c in before.components} if before else set()
-    old_pairs = {(c.source, c.target) for c in before.connections} if before else set()
+    old = before.connections if before else []
+    old_links = {(c.source, c.target, c.label) for c in old}
+    old_pairs, pairs = (Counter((c.source, c.target) for c in links) for links in (old, spec.connections))
     component_ids = {c.id for c in spec.components}
     id_to_comp = {c.id: c for c in spec.components}
 
@@ -76,53 +79,22 @@ def _enforce_connections(spec: ArchSpec, before: ArchSpec | None = None) -> Arch
     if dropped_count:
         log.warning("Removed %d orphan connections (invalid component references)", dropped_count)
 
-    connected_ids: set[str] = set()
-    for c in valid_conns:
-        connected_ids.add(c.source)
-        connected_ids.add(c.target)
-
-    isolated = [c for c in spec.components if c.id not in connected_ids | old_ids]
-    new_conns = list(valid_conns)
-
-    if isolated and spec.components:
-        tier_sorted = sorted(spec.components, key=lambda c: c.tier)
-        for iso in isolated:
-            candidate = None
-            for comp in tier_sorted:
-                if comp.id != iso.id and comp.id in connected_ids:
-                    candidate = comp
-                    if abs(comp.tier - iso.tier) <= 1:
-                        break
-
-            if candidate:
-                if iso.tier <= candidate.tier:
-                    src, tgt = iso.id, candidate.id
-                else:
-                    src, tgt = candidate.id, iso.id
-
-                tgt_comp = id_to_comp.get(tgt)
-                if tgt_comp and tgt_comp.service in DATABASE_SERVICES:
-                    proto, port, label = "TCP", 5432, "TCP/5432"
-                elif tgt_comp and tgt_comp.service in {"elasticache", "memorystore", "azure_cache"}:
-                    proto, port, label = "TCP", 6379, "TCP/6379"
-                else:
-                    proto, port, label = "HTTPS", 443, "HTTPS/443"
-
-                new_conns.append(Connection(source=src, target=tgt, label=label, protocol=proto, port=port))
-                log.warning("Auto-connected isolated component %s -> %s", src, tgt)
-
     final_conns = []
-    for conn in new_conns:
-        if (conn.protocol is None or conn.port is None) and (conn.source, conn.target) not in old_pairs:
+    for conn in valid_conns:
+        pair = conn.source, conn.target
+        is_new = (*pair, conn.label) not in old_links and pairs[pair] > old_pairs[pair]
+        if (conn.protocol is None or conn.port is None) and is_new:
             src_comp = id_to_comp.get(conn.source)
             tgt_comp = id_to_comp.get(conn.target)
+            protocol, port = conn.protocol, conn.port
             if tgt_comp and tgt_comp.service in DATABASE_SERVICES:
-                conn = conn.model_copy(update={"protocol": "TCP", "port": 5432})
+                protocol, port = protocol or "TCP", port or 5432
             elif tgt_comp and tgt_comp.service in {"elasticache", "memorystore", "azure_cache"}:
-                conn = conn.model_copy(update={"protocol": "TCP", "port": 6379})
-            elif src_comp and tgt_comp:
-                if src_comp.tier <= 2:
-                    conn = conn.model_copy(update={"protocol": "HTTPS", "port": 443})
+                protocol, port = protocol or "TCP", port or 6379
+            elif src_comp and tgt_comp and src_comp.tier <= 2:
+                protocol = protocol or "HTTPS"
+                port = port or (443 if protocol.upper() == "HTTPS" else None)
+            conn = conn.model_copy(update={"protocol": protocol, "port": port})
         final_conns.append(conn)
 
     if final_conns != spec.connections or valid_conns != spec.connections:
@@ -311,7 +283,7 @@ def _parse_arch_spec(
             provider=c.get("provider", data.get("provider", "aws")),
             label=c.get("label", c["id"]),
             description=c.get("description", ""),
-            tier=int(c.get("tier", 2)),
+            tier=2 if c.get("tier") is None else int(c["tier"]),
             config=c.get("config", {}),
         )
         for c in data.get("components", [])
@@ -414,7 +386,7 @@ def _parse_arch_spec(
 
     if edit:
         fields = ("label", "protocol", "port", "estimated_monthly_gb", "kind")
-        connections = keep_links(edit.before.connections, connections, fields)
+        connections = keep_links(edit.before.connections, connections, fields, adds=edit.adds)
 
     # v1.4: parse boundaries (VPC/subnet/SG) when present.
     boundaries: list[Boundary] = []

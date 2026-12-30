@@ -352,3 +352,17 @@ def test_complexity_count_and_density_have_independent_rule_ids():
     dimension = next(item for item in Scorer().score(spec).dimensions if item.name == "Complexity")
     assert dimension.recommendation_rules == [("component-count-high", None), ("connection-density-high", None)]
     assert len(dimension.recommendations) == 2
+
+
+@pytest.mark.parametrize("total", ["nan", "inf"])
+def test_a_total_that_is_not_a_number_does_not_meet_a_budget(total):
+    from cloudwright.scorer import Scorer
+
+    part = Component(id="web", service="ec2", provider="aws", label="Web")
+    quote = CostEstimate(
+        monthly_total=float(total), breakdown=[ComponentCost(component_id="web", service="ec2", monthly=5)]
+    )
+    spec = ArchSpec(name="Shop", components=[part], cost_estimate=quote, constraints=Constraints(budget_monthly=50))
+    [cost] = [row for row in Scorer().score(spec).dimensions if row.name == "Cost Efficiency"]
+    assert "Budget status is unknown because the total is not a number." in cost.details
+    assert not any("budget by" in text for text in cost.recommendations)

@@ -10,6 +10,7 @@ from cloudwright.cost import CostEngine
 from cloudwright.design_constraints import saved_design_options
 from cloudwright.policy import PolicyEngine
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from cloudwright_cli.output import emit_success, err_console, is_json_mode, print_error
@@ -36,8 +37,10 @@ def policy(
                 workload_profile=saved.workload_profile,
                 require_known=True,
             )
-        except (OSError, sqlite3.Error):
-            err_console.print("[yellow]Warning:[/yellow] the price catalog is not available, so a budget rule fails.")
+        except (OSError, sqlite3.Error, ValueError, TypeError, ArithmeticError) as exc:
+            catalog = isinstance(exc, (OSError, sqlite3.Error))
+            reason = "The price catalog is not available." if catalog else str(exc)
+            err_console.print(f"[yellow]Warning:[/yellow] {escape(reason)} Without a price, a budget rule fails.")
             cost_estimate = None
 
         result = engine.evaluate_from_file(spec, rules, cost_estimate=cost_estimate)

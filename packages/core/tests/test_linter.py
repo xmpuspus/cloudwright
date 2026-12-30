@@ -1,5 +1,6 @@
 """Tests for the architecture anti-pattern linter."""
 
+import pytest
 from cloudwright.linter import LintWarning, lint
 from cloudwright.spec import ArchSpec, Component
 
@@ -137,12 +138,13 @@ class TestNoLoadBalancer:
         warnings = lint(spec)
         assert "no_load_balancer" in _rule_ids(warnings)
 
-    def test_passes_two_compute_with_alb(self):
+    @pytest.mark.parametrize("service", ["alb", "nlb", "cloud_load_balancing", "azure_lb", "app_gateway"])
+    def test_passes_two_compute_with_each_load_balancer(self, service):
         spec = _make_spec(
             [
                 _component("web1", "ec2"),
                 _component("web2", "ec2"),
-                _component("lb", "alb"),
+                _component("lb", service),
             ]
         )
         warnings = lint(spec)
@@ -168,6 +170,13 @@ class TestNoLoadBalancer:
         spec = _make_spec([_component("web1", "ec2"), _component("web2", "ec2")])
         warnings = [w for w in lint(spec) if w.rule == "no_load_balancer"]
         assert all(w.severity == "error" for w in warnings)
+
+
+@pytest.mark.parametrize("service", ["waf", "shield", "cloud_armor", "azure_waf"])
+def test_each_web_firewall_counts_as_one(service):
+    parts = [_component("lb", "cloud_load_balancing"), _component("edge", service)]
+    assert "no_waf" in _rule_ids(lint(_make_spec(parts[:1])))
+    assert "no_waf" not in _rule_ids(lint(_make_spec(parts)))
 
 
 # public_database

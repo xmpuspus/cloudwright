@@ -284,3 +284,6 @@ def test_the_advice_for_a_second_zone_names_the_setting_of_that_service(service,
     assert any(key in text and "availability zone" in text for text in advice)
     scan = SecurityScanner().scan(ArchSpec(name="Shop", components=parts)).findings
     assert [key in finding.remediation for finding in scan if finding.rule == "no_multi_az"] == [True]
+    results = Validator().validate(ArchSpec(name="Shop", components=parts), compliance=["soc2"], well_architected=True)
+    zones = [check for result in results for check in result.checks if check.name in ("availability", "multi_az")]
+    assert len(zones) == 2 and all(not check.passed and key in check.recommendation for check in zones)

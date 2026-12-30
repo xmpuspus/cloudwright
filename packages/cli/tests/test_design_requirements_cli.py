@@ -431,3 +431,29 @@ def test_saved_focus_uses_the_tier_recorded_on_the_quote(tmp_path):
     path.write_text(source.to_yaml())
     rows = list(csv.DictReader(StringIO(_run(tmp_path, "cost", path, "--saved", "--focus"))))
     assert rows and {row["PricingCategory"] for row in rows} == {"Committed"}
+
+
+@pytest.mark.parametrize(
+    ("place", "options", "template"),
+    [
+        ("on AWS in me-central1", [], None),
+        ("on AWS", [], "Kubernetes Platform (AWS EKS)"),
+        ("on GKE", ["--provider", "aws"], "Kubernetes Platform (AWS EKS)"),
+    ],
+)
+def test_the_dry_run_and_the_design_use_the_same_template(monkeypatch, place, options, template):
+    from cloudwright_cli.main import app
+    from typer.testing import CliRunner
+
+    request = f"Build a Kubernetes deployment {place} with k8s, containers, Docker, Helm and pods"
+    dry = CliRunner().invoke(app, ["--json", "--dry-run", "design", request, *options])
+    assert dry.exit_code == 0, dry.output
+    assert json.loads(dry.output)["data"]["dry_run"].get("template") == template
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CLOUDWRIGHT_LLM_PROVIDER"):
+        monkeypatch.delenv(name, raising=False)
+    # Without a template, the design needs a model, and this run does not have one.
+    real = json.loads(CliRunner().invoke(app, ["--json", "design", request, *options]).stdout)
+    if template:
+        assert real["data"]["spec"]["metadata"]["template_name"] == template
+    else:
+        assert "No LLM provider" in real["error"]["message"]

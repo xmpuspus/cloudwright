@@ -302,3 +302,19 @@ def test_paired_review_names_two_parts_with_one_id(client):
     response = client.post("/api/review/change", json={"head": head})
     assert response.status_code == 400
     assert response.json() == {"detail": "Duplicate component IDs prevent comparison."}
+
+
+def test_paired_review_returns_the_report_of_a_violated_policy(client):
+    from pathlib import Path
+
+    from cloudwright import ArchSpec
+
+    folder = Path(__file__).parents[3] / "examples/change-review"
+    base, head = (
+        ArchSpec.from_file(folder / f"{name}.yaml").model_dump(mode="json")
+        for name in ("with-controls", "with-logging")
+    )
+    policy = {"compliance": ["soc2"], "requirements": ["no-introduced-blockers"]}
+    response = client.post("/api/review/change", json={"base": base, "head": head, **policy})
+    assert response.status_code == 200, response.text
+    assert response.json()["review"]["decision"] == "violated"

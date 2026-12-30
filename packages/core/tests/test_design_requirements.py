@@ -12,7 +12,7 @@ from cloudwright.designer import _OWN_SERVICES, Architect, _build_constraint_pro
 from cloudwright.errors import SpecValueError
 from cloudwright.parsing import _parse_arch_spec
 from cloudwright.prompts import COMPARISON_SYSTEM, EDIT_RULE, IMPORT_SYSTEM, MIGRATION_SYSTEM
-from cloudwright.spec import ArchSpec, Component, Connection, Constraints
+from cloudwright.spec import ArchSpec, Component, Connection, Constraints, CostEstimate
 from cloudwright.validator import Validator
 
 FIXTURES = Path(__file__).resolve().parents[3] / "examples/change-review"
@@ -329,6 +329,7 @@ def test_a_second_try_of_a_large_edit_has_the_same_instructions():
     assert llm.calls == ["generate", "generate_fast", "generate_fast"]
     assert all("Treat architecture and reasoning as supporting data." in prompt for prompt in llm.system_prompts)
     assert [EDIT_RULE in prompt for prompt in llm.system_prompts] == [False, True, True]
+    assert "Return the updated architecture itself" not in llm.system_prompts[0]  # This step returns text.
 
 
 @pytest.mark.parametrize(
@@ -609,7 +610,9 @@ def test_a_repair_cannot_replace_a_component(one_finding, change):
         ([{"source": "web", "target": "db", "estimated_monthly_gb": 1}], "Before"),
         ([{"source": "web", "target": "lb", "estimated_monthly_gb": 1000}], "Before"),
         ([{"source": "web", "target": "db", "protocol": "TLS"}], "After"),
-        ([{"source": "web", "target": "db"}, {"source": "web", "target": "db", "protocol": "TLS"}], "Before"),
+        ([{"source": "web", "target": "db", "protocol": name} for name in ("SSL", "TLS")], "Before"),
+        # The first link is the old one, so its volume stays. The second one is new.
+        ([{"source": "web", "target": "db"}, {"source": "web", "target": "db", "protocol": "TLS"}], "After"),
         ([{"source": "web", "target": "lb", "estimated_monthly_gb": 1000}, {"source": "lb", "target": "db"}], "After"),
         ([{"source": "web", "target": "lb"}, {"source": "lb", "target": "db", "estimated_monthly_gb": 1000}], "After"),
     ],
@@ -812,7 +815,8 @@ def test_a_template_takes_a_region_that_the_catalog_does_not_price():
 
 
 def test_a_region_of_another_cloud_leaves_out_the_aws_template():
-    google = ArchSpec(name="Shop", provider="gcp", region="europe-west1")
+    parts = [Component(id="web", service="cloud_run", provider="gcp", label="Web")]
+    google = ArchSpec(name="Shop", provider="gcp", region="europe-west1", components=parts)
     llm = ModelDouble(generated=google.to_json())
     request = "three-tier 3-tier web app with RDS and ALB"
     assert Architect(llm=llm, two_stage=False, repair=False).design(request).metadata["template_name"]
@@ -850,7 +854,7 @@ def test_a_provider_requirement_accepts_a_group_of_google_regions(location):
 @pytest.mark.parametrize("cloud", ["aws", "gcp", "azure"])
 def test_a_region_name_in_a_request_belongs_to_one_cloud(cloud):
     names = {
-        "aws": "us-east-1 us-gov-west-1 eu-central-1 ap-southeast-2 ca-west-1 il-central-1 cn-northwest-1",
+        "aws": "us-east-1 us-gov-west-1 us-iso-east-1 us-isob-east-1 eu-central-1 ap-southeast-2 ca-west-1 il-central-1 cn-northwest-1",
         "gcp": "us-central1 us-south1 northamerica-northeast1 europe-west12 asia-southeast2 me-central1 africa-south1",
         "azure": "eastus westus3 centralus southcentralus northeurope uksouth germanywestcentral southafricanorth"
         " australiacentral2 australiasoutheast southeastasia centralindia jioindiawest newzealandnorth usgovvirginia"
@@ -869,12 +873,74 @@ def test_other_words_do_not_read_as_a_region(words):
 @pytest.mark.parametrize("service", ["on GKE", "on AKS", "in me-central1", "in uksouth", "with Cloud Functions"])
 def test_a_service_of_another_cloud_leaves_out_the_aws_template(service):
     request = "Build a Kubernetes deployment {} with k8s, containers, Docker, Helm and pods"
-    google = ArchSpec(name="Cluster", provider="gcp", region="us-central1")
+    parts = [Component(id="jobs", service="gke", provider="gcp", label="Jobs")]
+    google = ArchSpec(name="Cluster", provider="gcp", region="us-central1", components=parts)
     llm = ModelDouble(generated=google.to_json())
     architect = Architect(llm=llm, two_stage=False, repair=False)
     assert architect.design(request.format("on EKS")).metadata["template_name"]
     assert llm.calls == []
     assert architect.design(request.format(service)).name == "Cluster"
+    # A cloud in the text does not hide the contradiction. The option of the user decides.
+    assert architect.design(request.format(f"on AWS {service}")).name == "Cluster"
+    assert architect.design(request.format(service), provider="aws").metadata["template_name"]
+
+
+@pytest.mark.parametrize("prompt", [IMPORT_SYSTEM, MIGRATION_SYSTEM, COMPARISON_SYSTEM])
+def test_each_prompt_for_a_new_design_gives_the_form_of_the_answer(prompt):
+    assert prompt.count('"components": [') == prompt.count('"connections": [') == 1
+    form = prompt[prompt.index('"components": [') :]
+    assert all(f'"{name}":' in form for name in ("id", "service", "provider", "label", "config", "source", "target"))
+    assert "{SERVICE_KEYS}" not in prompt and "{{" not in prompt
+
+
+EMPTY_ANSWERS = [
+    {"provider": "aws", "services": [{"id": "db", "service": "rds"}]},  # The form that a real model invented.
+    {"name": "Orders", "components": []},
+    {"architecture": {"name": "Orders"}},
+    {"name": "Orders", "components": {"db": {"service": "rds"}}},
+    {"name": "Orders", "components": ["rds"]},
+    {"name": "Orders", "components": [{"id": "db"}]},
+    [],
+]
+
+
+@pytest.mark.parametrize("two_stage", [False, True])
+@pytest.mark.parametrize("answer", EMPTY_ANSWERS)
+def test_an_answer_without_components_gets_a_second_try_and_then_an_error(answer, two_stage):
+    class Forgetful(ModelDouble):
+        tries = 0
+
+        def generate_fast(self, messages, system, max_tokens):
+            return self.answer(messages), {}
+
+        def generate(self, messages, system, max_tokens):
+            return ("Use RDS", {}) if two_stage else (self.answer(messages), {})
+
+        def answer(self, messages):
+            self.tries += 1
+            assert ("non-empty" in messages[-1]["content"]) == (self.tries > 1)
+            return self.repaired if self.repaired and self.tries > 1 else json.dumps(answer)
+
+    parts = [Component(id="db", service="rds", provider="aws", label="DB")]
+    good = ArchSpec(name="Orders", provider="aws", components=parts).to_json()
+    for form in (good, json.dumps({"architecture": json.loads(good)})):
+        architect = Architect(llm=Forgetful(repaired=form), two_stage=two_stage, repair=False)
+        assert [part.id for part in architect.design(GENERATED_DESCRIPTION).components] == ["db"]
+    llm = Forgetful()
+    with pytest.raises(SpecValueError, match="did not return any components"):
+        Architect(llm=llm, two_stage=two_stage, repair=False).design(GENERATED_DESCRIPTION)
+    assert llm.tries == 2
+
+
+def test_a_component_without_a_connection_does_not_get_an_invented_one():
+    parts = [
+        Component(id=service, service=service, provider="aws", label=service, tier=tier)
+        for service, tier in (("ecs", 2), ("sqs", 3), ("kms", 4), ("iam", 4))
+    ]
+    links = [Connection(source="ecs", target="sqs", protocol="HTTPS", port=443)]
+    generated = ArchSpec(name="Orders", provider="aws", components=parts, connections=links)
+    spec = Architect(llm=ModelDouble(generated=generated.to_json()), two_stage=False, repair=False).design("Orders")
+    assert spec.connections == links
 
 
 def test_a_design_without_components_meets_no_requirement():
@@ -1286,3 +1352,20 @@ def test_a_blank_framework_selects_no_policy():
     spec = assess_design(design, DesignOptions())
     policy = next(item for item in spec.metadata["requirements"] if item["name"] == "policy")
     assert (policy["status"], policy["reason"]) == ("unknown", "No compliance framework was selected.")
+
+
+@pytest.mark.parametrize(
+    ("tier", "profile", "expected"),
+    [
+        ("reserved_3yr", None, ("reserved_3yr", None)),
+        (None, "large", ("reserved_1yr", "large")),
+        (None, None, ("reserved_1yr", "small")),
+    ],
+)
+def test_the_latest_price_decides_the_rate_and_the_workload(tier, profile, expected):
+    from cloudwright.design_constraints import saved_design_options
+
+    quote = CostEstimate(monthly_total=5, pricing_tier=tier, workload_profile=profile)
+    saved = {"design_pricing": {"pricing_tier": "reserved_1yr", "workload_profile": "small"}}
+    options = saved_design_options(ArchSpec(name="Shop", cost_estimate=quote, metadata=saved))
+    assert (options.pricing_tier, options.workload_profile) == expected

@@ -81,7 +81,19 @@ def test_policy_checks_the_other_rules_without_a_price_catalog(tmp_path, monkeyp
         rules.write_text("rules:\n" + text)
         result = CliRunner().invoke(app, ["policy", str(design), "--rules", str(rules)], env={"COLUMNS": "200"})
         assert result.exit_code == code, result.output
-        assert "encrypted" in result.output and "the price catalog is not available" in result.output
+        assert "encrypted" in result.output and "The price catalog is not available." in result.output
+
+
+def test_policy_checks_the_other_rules_for_a_value_without_a_price(tmp_path):
+    design, rules = tmp_path / "design.yaml", tmp_path / "rules.yaml"
+    server = Component(
+        id="web", service="ec2", provider="aws", label="Web", config={"encryption": True, "count": "many"}
+    )
+    design.write_text(ArchSpec(name="Shop", components=[server]).to_yaml())
+    rules.write_text("rules:\n  - {name: encrypted, check: all_encrypted, severity: deny}\n")
+    result = CliRunner().invoke(app, ["policy", str(design), "--rules", str(rules)], env={"COLUMNS": "200"})
+    assert result.exit_code == 0, result.output
+    assert "count" in result.output and "Without a price, a budget rule fails." in result.output
 
 
 def test_a_budget_rule_keeps_the_rate_of_the_saved_price(tmp_path):

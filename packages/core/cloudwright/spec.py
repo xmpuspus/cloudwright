@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from cloudwright.quantities import read_settings
 
@@ -209,6 +209,9 @@ class ArchVersion(BaseModel):
 
 class ArchSpec(BaseModel):
     """The core data format. Everything flows through this."""
+
+    # An error with the input can print a password from a config, for example in a trace.
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     name: str
     version: int = 1

@@ -68,6 +68,8 @@ def test_a_requested_framework_without_checks_is_refused():
 
     with pytest.raises(ValueError, match="Use HIPAA, PCI-DSS, SOC2, FedRAMP, GDPR"):
         ChangeReviewOptions(compliance=["iso27001"])
+    with pytest.raises(ValueError, match="blank"):
+        ChangeReviewOptions(compliance=[" "])
     assert ChangeReviewOptions(compliance=["SOC 2 Type II", "PCI", "fedramp moderate"]).compliance == [
         "fedramp",
         "pci-dss",
@@ -786,6 +788,7 @@ def test_the_report_hides_a_secret_but_shows_that_it_changed():
             "credentials": value,
             "api_tokens": [value],
             "tags": [{"Key": "TOKEN_PROD", "Value": value}],
+            "HTTP_TOKEN": value,
             "connection_string": value,
             "auth": {"token": value, "port": 1},
             "secrets": {value: "worker"},
@@ -805,7 +808,7 @@ def test_the_report_hides_a_secret_but_shows_that_it_changed():
     assert "old-value" not in report.model_dump_json() and "new-value" not in report.model_dump_json()
     hidden = {".".join(change.path[2:]): (change.before, change.after) for change in report.changes}
     assert hidden.pop("url") == ("postgres://shop:[removed]@db/orders",) * 2
-    names = "X-API-Key api_tokens auth.token connection_string credentials db_password env.0.value secrets tags.0.Value"
+    names = "HTTP_TOKEN X-API-Key api_tokens auth.token connection_string credentials db_password env.0.value secrets tags.0.Value"
     assert hidden == dict.fromkeys(names.split(), ("[removed]", "[removed]"))
     empty = design("old-value").model_copy(update={"components": []})
     [added] = review_change(empty, design("new-value")).changes
@@ -814,6 +817,7 @@ def test_the_report_hides_a_secret_but_shows_that_it_changed():
         "credentials": "[removed]",
         "api_tokens": "[removed]",
         "tags": [{"Key": "TOKEN_PROD", "Value": "[removed]"}],
+        "HTTP_TOKEN": "[removed]",
         "connection_string": "[removed]",
         "auth": {"token": "[removed]", "port": 1},
         "secrets": "[removed]",
@@ -876,3 +880,26 @@ def test_the_password_of_a_url_does_not_show_in_a_finding_or_a_price():
     report = review_change(spec("base"), head, ChangeReviewOptions(saved=True)).model_dump_json()
     assert "fake-value" not in report
     assert report.count("shop:[removed]@db") >= 3
+
+
+@pytest.mark.parametrize("protocol", ["HTTP/1.1", "http/1.0", "HTTP"])
+def test_a_plain_http_link_with_a_version_is_a_blocker(protocol):
+    base = spec("with-controls")
+    for link in base.connections:
+        link.protocol = "HTTPS"
+    head = base.model_copy(deep=True)
+    head.connections[0].protocol = protocol
+    options = ChangeReviewOptions(compliance=["hipaa"], requirements=["no-introduced-blockers"])
+    assert review_change(base, head, options).decision == "violated"
+    head.connections[0].protocol = "HTTP/3"
+    assert review_change(base, head, options).decision == "satisfied"
+
+
+def test_a_databricks_rate_name_must_be_text():
+    from cloudwright.change_review import InvalidReviewPricing, validate_review_pricing
+
+    part = Component(
+        id="sql", service="databricks_sql_warehouse", provider="databricks", label="SQL", config={"compute_type": [1]}
+    )
+    with pytest.raises(InvalidReviewPricing, match="Pricing SKU values must be text."):
+        validate_review_pricing(None, ArchSpec(name="Data", provider="databricks", components=[part]), saved=False)

@@ -34,7 +34,8 @@ _FRAMEWORKS = {"soc2": "SOC 2", "hipaa": "HIPAA", "pci-dss": "PCI-DSS", "fedramp
 _MISSING = object()
 # A report goes to a job log and a pull request, which more people can read than the design file.
 _SECRET_NAME = re.compile(
-    r"pass(?:word|wd|phrase)|pwd|secret|credential|authorization|(?<!http)(?<!http_)token|pass$|connection[_-]?string"
+    r"pass(?:word|wd|phrase)|pwd|secret|credential|authorization|pass$|connection[_-]?string"
+    r"|(?<!http)(?<!http_)token|http_?token(?!s)"  # The EC2 setting http_tokens is not a secret.
     r"|(?:private|api|access|auth|client|account)[_-]?key",
     re.IGNORECASE,
 )
@@ -45,7 +46,7 @@ GitSha = Annotated[str | None, Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 Scope = Literal["spec", "component", "boundary", "connection"]
 Decision = Literal["advisory", "satisfied", "violated", "missing-evidence"]
 DeltaBasis = Literal["monthly-total", "priced-subtotal"]
-_SKU_KEYS = frozenset({"instance_type", "machine_type", "vm_size", "instance_class", "node_type"})
+_SKU_KEYS = frozenset({"instance_type", "machine_type", "vm_size", "instance_class", "node_type", "compute_type"})
 _TIER_SKU_SERVICES = frozenset({"rds", "aurora", "cloud_sql", "azure_sql", "elasticache", "memorystore", "azure_cache"})
 
 
@@ -86,6 +87,8 @@ class ChangeReviewOptions(BaseModel):
         frameworks = {name.lower() for name in canonical_frameworks(value)}
         if frameworks - _FRAMEWORKS.keys():
             raise ValueError(f"Unsupported compliance framework. Use {', '.join(COVERED_FRAMEWORKS)}.")
+        if value and not frameworks:
+            raise ValueError("The list of compliance frameworks is blank.")
         return sorted(frameworks)
 
     @field_validator("requirements")

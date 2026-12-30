@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A report hides each text under a name such as `password`, `token` or `api_key`, and a password in a URL. It shows
   only that the value changed.
 - An error about a YAML file gives the line number. Before, it also printed the line, which can hold a password.
+  With `--verbose`, an error about a design no longer prints its values.
+- The transport check also reads `HTTP/1.0` and `HTTP/1.1` as plain links.
 - Findings in JSON output now show the connection or the scorer rule. The transport check reports each plain
   connection.
 
@@ -178,6 +180,21 @@ A replaced database or bucket can lose its data.
 - A chosen provider without its key now says which variable is not set. Cloudwright removes spaces and newlines
   around a model key.
 - A bundled template does not match a request with a region of another cloud, such as `uksouth` or `us-west-2`.
+- **A migration, import or comparison request gives a design again.** An example is "Migrate our Oracle database to AWS".
+  Before, the request did not show the model the form of the answer. A real model then used its own form, and Cloudwright
+  returned a design without components and without an error.
+- If the model does not return any components, Cloudwright asks once more. After that, you get an error.
+- **A design has only the connections that the model gives.** Before, each component without a connection got one, such
+  as a queue that connects to a KMS key. A connection also keeps the protocol that the model gives. Before, an `HTTP`
+  connection without a port became `HTTPS`, so no check reported it.
+- The check for a missing load balancer now reads the load balancers of Google Cloud and Azure. Before, most Google
+  designs had this finding, and Cloudwright asked the model to fix it. The check for a missing web firewall now reads
+  Google Cloud Armor.
+- In a design on two clouds, the HIPAA check reads each component in the list of its own cloud. Before, it used the list
+  of the main cloud for all of them.
+- The HIPAA check reads 19 more AWS services and 6 more Google services as covered, such as GuardDuty and Dataflow. The
+  source is the public list of each vendor. The Azure list did not change, because Microsoft does not show its list on
+  a public page. A few Azure services can still show as not confirmed.
 - **The GDPR and FedRAMP region checks read the region of the design.** Before, a design in `us-east-1` passed the GDPR
   region check if you asked for `eu-west-1`.
 
@@ -194,8 +211,11 @@ A replaced database or bucket can lose its data.
   components a route, such as through a new queue. It also does not come back if you ask to remove a connection.
 - If the model uses another name for a setting, such as `storage_gb` for `allocated_storage`, both names get the new
   value.
-- An edit also keeps `gcp_project` and `gcp_region` in the metadata. If it changes the region of the design, it drops
-  `gcp_region`, and each `region`, `zone` and `location` of a component in the old region.
+- **An edit keeps the metadata of the design, such as approved Terraform modules.** Before, a rename could take a module
+  out of the Terraform export. An edit drops the saved results of the checks, because they belong to the old design.
+  If the edit changes the service or a setting of a component in a module, the export uses the component itself.
+- If an edit changes the region of the design, it drops each `region`, `zone` and `location` of a component in the old
+  region. A move to a Google region also drops `gcp_region`. If only AWS moves, the Google components stay in place.
 - **A model does not get the text of a setting that Cloudwright does not know, such as a password.** It gets numbers,
   switches, sizes, counts and places. It also does not get the metadata of the design. The same applies to
   `cloudwright adr`, which sent the whole design before. For `adr`, the model still gets the reasons (`rationale`).

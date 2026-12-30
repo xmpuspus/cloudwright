@@ -60,7 +60,7 @@ inputs:
   cloudwright-version:
     description: 'Cloudwright release to install. Empty installs nothing and uses the packages of the job'
     required: false
-    default: '1.12.0'
+    default: '2.0.0'
   artifact-name:
     description: 'Name of the report artifact. The comment writer reads the default name'
     required: false

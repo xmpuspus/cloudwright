@@ -61,6 +61,24 @@ def test_paired_fixture_reprices_and_checks_demand_under_600(pair, floor, status
         assert {item.code for item in candidate.rejected_because} == {"demand_below_floor"}
 
 
+def test_paired_corrections_require_an_explicit_profile_for_unmeasured_transfer(pair):
+    base, head = pair
+    head.metadata["workload_profile"] = "large"
+    options = _options(budget_monthly=1000, assume_zero_transfer=False)
+    paired = compare_corrections(head, options, baseline=base)
+    assert paired.inputs.workload_profile is None
+    assert paired.current.monthly_total is None
+    assert paired.preferred_id is None
+    assert "price_unknown" in {reason.code for reason in paired.candidates[0].rejected_because}
+
+    requested = compare_corrections(head, options.model_copy(update={"workload_profile": "large"}), baseline=base)
+    standalone = compare_corrections(head, options)
+    assert standalone.inputs.workload_profile == requested.inputs.workload_profile == "large"
+    assert requested.current.monthly_total is not None
+    assert standalone.current.monthly_total == requested.current.monthly_total
+    assert requested.preferred_id == "resize:web:count:2"
+
+
 def test_explicit_pricing_applies_to_the_current_design_and_corrections(pair):
     base, supplied = pair
     options = _options(pricing_tier="on_demand", workload_profile="small", assume_zero_transfer=False)

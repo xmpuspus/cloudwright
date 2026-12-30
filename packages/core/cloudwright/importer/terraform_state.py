@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from cloudwright.importer.inventory import Coverage, DatedInventory, InventorySnapshot, ObservedResource
 from cloudwright.importer.utils import align_ids
 from cloudwright.spec import ArchSpec, Component, Connection
 
@@ -215,6 +217,53 @@ class TerraformStateImporter:
             spec = align_ids(spec, design_spec)
         return spec
 
+    def read_observation(
+        self,
+        path: str,
+        *,
+        observed_at: datetime,
+        provider: str,
+        region: str,
+        coverage: Coverage = "partial",
+    ) -> DatedInventory:
+        """Read only observed attributes, with an explicitly supplied time and scope."""
+        data = json.loads(Path(path).read_text())
+        if not isinstance(data, dict) or data.get("version") not in {3, 4}:
+            raise ValueError("Terraform observation requires a version 3 or version 4 state file")
+        resources = self._parse_v3(data) if data["version"] == 3 else self._parse_v4(data)
+        observed = []
+        unobserved = set()
+        for resource in resources:
+            kind = resource["type"]
+            resource_provider = next(
+                (val for prefix, val in _PROVIDER_PREFIXES.items() if kind.startswith(prefix)), None
+            )
+            if resource_provider is not None and resource_provider != provider:
+                unobserved.add(resource_provider)
+                continue
+            identity = resource["id"]
+            if not isinstance(identity, str) or not identity:
+                index = resource.get("index_key")
+                address = ".".join(filter(None, (resource["module"], kind, resource["name"])))
+                identity = address if index is None else f"{address}[{json.dumps(index)}]"
+            observed.append(
+                ObservedResource(
+                    id=identity, service=self._tf_map.get(kind, kind), **_observed_config(resource["attributes"])
+                )
+            )
+        if coverage == "denied":
+            observed = []
+        elif unobserved:
+            coverage = "partial"
+        return DatedInventory(
+            origin="terraform-state",
+            provider=provider,
+            region=region,
+            snapshots=[
+                InventorySnapshot(at=observed_at, resources=observed, coverage=coverage, unobserved=sorted(unobserved))
+            ],
+        )
+
     # Parsing
 
     def _parse_v3(self, data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -251,6 +300,7 @@ class TerraformStateImporter:
                         "module": module,
                         "attributes": attrs,
                         "id": attrs.get("id", ""),
+                        "index_key": instance.get("index_key"),
                     }
                 )
         return resources
@@ -299,6 +349,31 @@ class TerraformStateImporter:
 
 
 # Helpers
+
+
+def _observed_config(attrs: dict[str, Any]) -> dict[str, Any]:
+    """Keep allowlisted scalar values, including explicit false and zero."""
+    config = {}
+    for key, names in _CONFIG_EXTRACTORS:
+        if key not in {"instance_type", "engine", "storage_gb", "memory_mb", "count", "instance_class"}:
+            continue
+        for name in names:
+            raw = attrs.get(name)
+            if raw is None or raw == "" or not isinstance(raw, (int, float, str)) or isinstance(raw, bool):
+                continue
+            if key in {"storage_gb", "memory_mb", "count"} and isinstance(raw, str) and raw.isdecimal():
+                raw = int(raw)
+            if key == "instance_type" and isinstance(raw, str):
+                raw = raw.rsplit("/", 1)[-1]
+            config[key] = raw
+            break
+    for name, key in _BOOL_ATTRS.items():
+        raw = attrs.get(name)
+        if isinstance(raw, bool):
+            config[key] = raw
+        elif isinstance(raw, str) and raw.lower() in {"true", "false"}:
+            config[key] = raw.lower() == "true"
+    return config
 
 
 def _extract_config(attrs: dict[str, Any]) -> dict[str, Any]:

@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -477,6 +478,63 @@ def test_required_calm_cannot_use_a_policy_introduced_in_the_head(flow):
     assert flow.gate("cloudwright-pr-comment", outputs) == 1
 
 
+@pytest.mark.parametrize("action", BOTH)
+@pytest.mark.parametrize("project", ["retail", "platform"])
+def test_calm_relationship_mapping_keeps_the_host_project_approval(flow, tmp_path, action, project):
+    if not shutil.which(os.environ.get("CLOUDWRIGHT_CALM_BIN", "calm")):
+        pytest.skip("The project approval integration runs in the pinned CALM job")
+    from cloudwright.pattern_hub import PatternDocument, PatternRef
+    from cloudwright.pattern_store import PatternStore
+
+    store = PatternStore(tmp_path / "approvals.sqlite")
+    for tenant, version in (("retail", "1.0.0"), ("platform", "2.0.0")):
+        store.initialize_project(tenant, "owner")
+        store.grant(tenant, "owner", f"{tenant}-reader", "reviewer")
+        policy = json.loads((ROOT / "examples/calm/by-id.pattern.json").read_text())
+        policy["description"] = tenant
+        document = PatternDocument.from_bytes(PatternRef("local", "three-tier", version), json.dumps(policy).encode())
+        store.approve(tenant, "owner", "three-tier", document, document.approved_pattern.digest)
+    actor = f"{project}-reader"
+    expected = store.resolve(project, actor, "three-tier").approved_pattern.digest
+    for key in (
+        "CLOUDWRIGHT_CALM_PATTERN_FILE",
+        "CLOUDWRIGHT_CALM_PATTERN_SHA256",
+        "CLOUDWRIGHT_CALM_RELATIONSHIPS_FILE",
+    ):
+        flow.env.pop(key, None)
+    flow.env.update(
+        CLOUDWRIGHT_PATTERN_DB=str(store.path),
+        CLOUDWRIGHT_PATTERN_PROJECT=project,
+        CLOUDWRIGHT_PATTERN_ACTOR=actor,
+        CLOUDWRIGHT_PATTERN_NAME="three-tier",
+    )
+    proposal = yaml.safe_load(design())
+    next(c for c in proposal["connections"] if c["target"] == "db")["source"] = "alb"
+    mapping = (ROOT / "examples/calm/by-id.relationships.json").read_text()
+    flow.pair(
+        {"spec.yaml": design(), "map.json": mapping},
+        {"spec.yaml": yaml.safe_dump(proposal), "map.json": "{}"},
+    )
+    outputs, report, body, _ = flow.write(action, require="calm-pattern", calm_map_path="map.json")
+    assert report["calm"]["pattern_digest"] == expected
+    assert report["calm"]["pattern"] == "failed"
+    assert report["calm"]["diagnostics"][0]["actual"] == ["alb", "db"]
+    assert actor not in body and flow.gate(action, outputs) == 1
+
+
+def test_calm_project_approval_cannot_come_from_the_reviewed_checkout(flow):
+    flow.pair({"spec.yaml": design()}, {"spec.yaml": design("head-fresh")})
+    flow.env["CLOUDWRIGHT_PATTERN_DB"] = str(flow.workspace / "approvals.db")
+    assert "outside the pull request workspace" in flow.refused(require="calm-pattern")
+
+
+def test_calm_project_and_base_file_cannot_override_each_other(flow, tmp_path):
+    flow.pair({"spec.yaml": design()}, {"spec.yaml": design("head-fresh")})
+    flow.env["CLOUDWRIGHT_PATTERN_DB"] = str(tmp_path / "approvals.db")
+    message = flow.refused(calm_pattern_path="policy.json", calm_pattern_sha256="a" * 64)
+    assert "either a project approval or a base-commit CALM pattern" in message
+
+
 def test_a_wrong_spec_path_is_a_failure(flow):
     flow.pair({"spec.yaml": design()}, {"spec.yaml": design("head-fresh")})
     assert "typo.yaml is not in the head or the base" in flow.refused(spec_path="typo.yaml")
@@ -717,7 +775,7 @@ def test_an_action_installs_the_named_release_and_nothing_else(flow, action):
     (flow.workspace.parent / "bin/python").write_text('#!/bin/sh\necho "$@"\n')
     (flow.workspace.parent / "bin/python").chmod(0o755)
     named = flow.step(action, "Install Cloudwright")
-    assert named.stdout == "-I -m pip install --no-input cloudwright-ai[cli]==1.12.0\n"
+    assert named.stdout == "-I -m pip install --no-input cloudwright-ai[cli]==2.0.0\n"
     assert flow.step(action, "Install Cloudwright", {"cloudwright_version": "latest"}).returncode == 2
 
 

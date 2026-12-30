@@ -180,7 +180,16 @@ def calm_settings(folder, base, requirements):
         bool(pattern) == bool(digest) and (not digest or re.fullmatch(r"[a-f0-9]{64}", digest)),
         "Supply the approved CALM pattern path and independently pinned SHA-256 together.",
     )
-    if not (pattern or mapping or os.environ.get("CW_CALM") == "true" or "calm-pattern" in requirements):
+    store = any(os.environ.get(f"CLOUDWRIGHT_PATTERN_{key}") for key in ("DB", "PROJECT", "ACTOR", "NAME"))
+    if store:
+        require(not pattern, "Use either a project approval or a base-commit CALM pattern.")
+        database = Path(os.environ.get("CLOUDWRIGHT_PATTERN_DB", ""))
+        workspace = Path(os.environ.get("GITHUB_WORKSPACE") or ".").resolve()
+        require(
+            database.is_absolute() and not database.resolve().is_relative_to(workspace),
+            "Keep the project approval database outside the pull request workspace.",
+        )
+    if not (store or pattern or mapping or os.environ.get("CW_CALM") == "true" or "calm-pattern" in requirements):
         return None, False
     from cloudwright.calm_review import CalmReviewInputs
 
@@ -194,6 +203,9 @@ def calm_settings(folder, base, requirements):
             target = folder / f"calm-{name}.json"
             target.write_bytes(content)
         files.append(target)
+    if store:
+        require(hasattr(CalmReviewInputs, "from_local_options"), "Project approvals require Cloudwright 2.0 or later.")
+        return CalmReviewInputs.from_local_options(None, None, files[1]), False
     return CalmReviewInputs.from_files(files[0], digest, files[1]), False
 
 

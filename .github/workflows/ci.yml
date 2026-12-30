@@ -137,6 +137,10 @@ jobs:
           python -m pytest packages/core/tests/test_calm_import.py -x -q
           python -m pytest packages/web/tests/test_calm_import_api.py -x -q
           python -m pytest packages/mcp/tests/test_calm_import_tool.py -x -q
+          python -m pytest packages/core/tests/test_pattern_store.py -x -q
+          python -m pytest packages/cli/tests/test_project_pattern_cli.py -x -q
+          python -m pytest packages/web/tests/test_project_pattern_review.py -x -q
+          python -m pytest packages/mcp/tests/test_approved_pattern_tool.py -x -q
       - name: Inspect the real CALM policy result and relationship in Chromium
         env:
           CLOUDWRIGHT_BROWSER_CALM_POLICY: "1"
@@ -153,6 +157,11 @@ jobs:
           "$frontend/node_modules/.bin/playwright" install --with-deps chromium
           diff -qr "$frontend/dist" packages/web/cloudwright_web/static
           mkdir -p "$CLOUDWRIGHT_BROWSER_OUTPUT"
+          history="$RUNNER_TEMP/history-browser"
+          python3 packages/web/frontend/tests/seed_history.py "$history"
+          export CLOUDWRIGHT_HISTORY_DATABASE="$history/history.db"
+          export CLOUDWRIGHT_HISTORY_PROJECT=history-browser-fixture
+          export CLOUDWRIGHT_BROWSER_HISTORY_FIXTURE="$history/fixture.json"
           python -m uvicorn cloudwright_web.app:app --host 127.0.0.1 --port 18765 > "$CLOUDWRIGHT_BROWSER_OUTPUT/server.log" 2>&1 &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
@@ -221,6 +230,9 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     outputs:
       release-artifact: ${{ steps.distributions.outputs.artifact-name }}
       manifest-sha256: ${{ steps.distributions.outputs.manifest-sha256 }}
@@ -236,6 +248,8 @@ jobs:
           node-version: "22"
       - name: Test the release verifier
         run: python -m unittest discover -s scripts -p 'test_release_*.py'
+      - name: Check public upgrade and restore safeguards
+        run: python -m unittest discover -s scripts -p 'test_public_upgrade_wheels.py'
       - name: Build locked frontend assets
         run: |
           npm ci --prefix packages/web/frontend --no-audit --no-fund
@@ -272,6 +286,28 @@ jobs:
         env:
           VERSION: ${{ steps.distributions.outputs.version }}
         run: python scripts/smoke_release_wheels.py "$RUNNER_TEMP/ci-distributions/wheels" "$VERSION"
+      # The original distribution artifact has a 30-day retention period.
+      # Only the release branch needs the live 1.14 baseline before tagging.
+      - name: Check the public 1.14 baseline for the 2.0 release PR
+        id: legacy
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.repository == 'xmpuspus/cloudwright' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.head_ref == 'cloudwright/next-2.0' &&
+          steps.distributions.outputs.version == '2.0.0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python scripts/public_upgrade_wheels.py collect-legacy \
+            --staging "$RUNNER_TEMP/public-upgrade" --evidence "$RUNNER_TEMP/upgrade-evidence" >> "$GITHUB_STEP_SUMMARY"
+      - name: Rehearse upgrade and restore before merging the 2.0 release PR
+        if: steps.legacy.outcome == 'success'
+        timeout-minutes: 20
+        run: |
+          python scripts/public_upgrade_wheels.py check-candidate \
+            --staging "$RUNNER_TEMP/candidate-upgrade" --evidence "$RUNNER_TEMP/upgrade-evidence" \
+            --candidate "$RUNNER_TEMP/ci-distributions" --revision "$(git rev-parse HEAD)"
       - name: Save the verified distributions for the tag publisher
         if: github.ref_type == 'tag'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

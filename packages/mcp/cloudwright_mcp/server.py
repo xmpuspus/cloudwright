@@ -6,7 +6,20 @@ import logging
 
 from mcp.server.fastmcp import FastMCP
 
-from cloudwright_mcp.tools import analyze, compliance, cost, design, export, migration, plan, review, session, validate
+from cloudwright_mcp.tools import (
+    analyze,
+    compliance,
+    cost,
+    design,
+    export,
+    history,
+    migration,
+    patterns,
+    plan,
+    review,
+    session,
+    validate,
+)
 from cloudwright_mcp.ttl import sweep_expired_sessions
 
 log = logging.getLogger(__name__)
@@ -22,6 +35,8 @@ _GROUPS = {
     "compliance": compliance,
     "plan": plan,
     "migration": migration,
+    "history": history,
+    "patterns": patterns,
 }
 
 
@@ -31,7 +46,7 @@ def create_server(tools: set[str] | None = None) -> FastMCP:
     Args:
         tools: Set of group names to register. None = all groups.
                Valid groups: design, cost, validate, analyze, export, session,
-               review, compliance, plan, migration.
+               review, compliance, plan, migration, history, patterns.
     """
     mcp = FastMCP("cloudwright", instructions="Architecture and migration intelligence for cloud engineers")
 

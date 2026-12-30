@@ -1,5 +1,6 @@
 """Tests for the drift detection module."""
 
+from pathlib import Path
 from unittest.mock import patch
 
 from cloudwright.spec import ArchSpec, Component, Connection
@@ -17,6 +18,21 @@ def _make_spec(name: str, components: list[Component], connections: list[Connect
 
 def _comps(*ids_services: tuple[str, str]) -> list[Component]:
     return [Component(id=cid, service=svc, provider="aws", label=cid.capitalize()) for cid, svc in ids_services]
+
+
+def test_denied_dated_inventory_keeps_existing_resources_unobserved():
+    from cloudwright.importer.inventory import DatedInventory
+    from cloudwright.inventory_drift import compare_inventory
+
+    fixture = Path(__file__).parent / "fixtures" / "dated-inventory.json"
+    data = DatedInventory.model_validate_json(fixture.read_bytes()).model_dump(mode="json")
+    snapshot = data["snapshots"][0]
+    snapshot["coverage"] = "denied"
+    snapshot["resources"] = []
+    data["snapshots"] = [snapshot]
+    report = compare_inventory(DatedInventory.model_validate(data))
+    assert report.coverage == "denied" and not report.complete
+    assert {item.status for item in report.resources} == {"unknown"}
 
 
 @patch("cloudwright.drift.import_spec")

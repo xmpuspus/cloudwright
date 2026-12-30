@@ -10,6 +10,7 @@ import CompliancePanel from "./components/CompliancePanel";
 import PlanPanel from "./components/PlanPanel";
 import ReviewPanel from "./components/ReviewPanel";
 import MigrationPanel from "./components/MigrationPanel";
+import HistoryPanel, { historyLink } from "./components/HistoryPanel";
 import ExportPanel from "./components/ExportPanel";
 import SpecPanel from "./components/SpecPanel";
 import ConfirmDialog from "./components/ConfirmDialog";
@@ -94,7 +95,7 @@ interface Message {
 type LoadingStage = "idle" | "generating" | "modifying" | "costing" | "done";
 type TabKey =
   | "diagram" | "cost" | "validate" | "compliance"
-  | "plan" | "migration" | "review" | "export" | "spec" | "modify";
+  | "plan" | "migration" | "review" | "history" | "export" | "spec" | "modify";
 
 const API_BASE = "/api";
 
@@ -106,6 +107,7 @@ const TABS: { key: TabKey; icon: IconName }[] = [
   { key: "plan", icon: "refresh" },
   { key: "migration", icon: "route" },
   { key: "review", icon: "alert" },
+  { key: "history", icon: "layers" },
   { key: "export", icon: "download" },
   { key: "spec", icon: "panel" },
   { key: "modify", icon: "chat" },
@@ -301,9 +303,9 @@ function App() {
   const [input, setInput] = useState("");
   const [loadingStage, setLoadingStage] = useState<LoadingStage>("idle");
   const [currentSpec, setCurrentSpec] = useState<ArchSpec | null>(null);
-  const [activeTab, setActiveTab] = useState<TabKey>("diagram");
-  const [visited, setVisited] = useState<Set<TabKey>>(() => new Set<TabKey>(["diagram"]));
-  const [mobilePane, setMobilePane] = useState<"chat" | "workspace">("chat");
+  const [activeTab, setActiveTab] = useState<TabKey>(() => historyLink().digest ? "history" : "diagram");
+  const [visited, setVisited] = useState<Set<TabKey>>(() => new Set<TabKey>(["diagram", activeTab]));
+  const [mobilePane, setMobilePane] = useState<"chat" | "workspace">(() => activeTab === "history" ? "workspace" : "chat");
   const [confirmReset, setConfirmReset] = useState(false);
   const [pendingTurn, setPendingTurn] = useState<ArchitectureTurn | null>(null);
   const [keyDraft, setKeyDraft] = useState("");
@@ -1101,6 +1103,12 @@ function App() {
           {visited.has("migration") && (
             <section className="panel" id="panel-migration" role="tabpanel" aria-labelledby="tab-migration" hidden={activeTab !== "migration"}>
               <MigrationPanel apiBase={API_BASE} />
+            </section>
+          )}
+
+          {visited.has("history") && (
+            <section className="panel" id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden={activeTab !== "history"}>
+              <HistoryPanel apiBase={API_BASE} />
             </section>
           )}
 

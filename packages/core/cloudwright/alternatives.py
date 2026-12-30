@@ -274,15 +274,15 @@ def compare_corrections(
 ) -> CorrectionReport:
     """Price current and edited designs using explicit pricing when supplied.
 
-    Otherwise use the requested tier and profile, inheriting the design's
-    workload profile when the options leave it unspecified.
+    Paired reviews use the requested tier and profile for both designs.
+    A standalone comparison can inherit the design's workload profile.
     """
     from cloudwright.change_review import _structure
 
     options = options or CorrectionOptions()
     constraints = _policy_scope(spec, options)
     if pricing is None:
-        if "workload_profile" in options.model_fields_set:
+        if baseline is not None or "workload_profile" in options.model_fields_set:
             pricing = DesignOptions(pricing_tier=options.pricing_tier, workload_profile=options.workload_profile)
         else:
             pricing = design_options(spec, pricing_tier=options.pricing_tier)

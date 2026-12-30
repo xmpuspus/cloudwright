@@ -20,7 +20,7 @@ def register_tools():
         mcp = MagicMock()
         captured_fn: dict = {}
 
-        def tool_decorator():
+        def tool_decorator(**_metadata):
             def decorator(fn):
                 captured_fn[fn.__name__] = fn
                 return fn

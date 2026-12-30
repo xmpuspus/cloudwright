@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-30
+
+- Edit migration projects and evidence as YAML or JSON in the browser. Download the inputs and assessment, then recheck closure against the current revision.
+- Draft a migration project from dated inventory. Review dependency decisions and collection coverage before adopting the draft.
+- Import FINOS CALM architectures in the CLI, browser, terminal and MCP. Recover the original file and inspect the mapping report. Export the mapped resources separately.
+- Inspect two architecture revisions in an MCP App with a read-only diagram. The tool also returns a text summary and structured data.
+
 ## [1.12.0] - 2026-12-30
 
 - Review two designs in the terminal. Search for a finding, inspect it and return to the same row.

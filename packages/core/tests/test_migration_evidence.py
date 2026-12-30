@@ -166,6 +166,14 @@ def test_future_dated_observation_is_rejected():
         EvidenceEvaluator().evaluate(_assessment(_criterion("true", True)), evidence)
 
 
+def test_duplicate_observation_is_rejected_after_portable_json_round_trip():
+    evidence = _evidence(True)
+    evidence.observations.append(evidence.observations[0].model_copy(deep=True))
+    reopened = EvidenceInput.model_validate_json(evidence.model_dump_json())
+    with pytest.raises(ValueError, match="duplicate"):
+        EvidenceEvaluator().evaluate(_assessment(_criterion("true", True)), reopened)
+
+
 def test_incomplete_transition_cannot_close_even_when_gates_pass():
     result = EvidenceEvaluator().evaluate(
         _assessment(_criterion("true", True), complete=False),

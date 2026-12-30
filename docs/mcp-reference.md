@@ -1,6 +1,6 @@
 # MCP Reference
 
-Cloudwright exposes 25 tools across 10 groups through a Model Context Protocol (MCP) server. Supported clients include Claude Code, Cursor, Cline, Windsurf, GitHub Copilot, Zed, Codex CLI, Junie, Kiro, and Antigravity. Run `cloudwright integrate --harness <name>` to generate the wiring for your client. See [integrations.md](integrations.md).
+Cloudwright exposes 27 tools across 10 groups through a Model Context Protocol (MCP) server. Supported clients include Claude Code, Cursor, Cline, Windsurf, GitHub Copilot, Zed, Codex CLI, Junie, Kiro, and Antigravity. Run `cloudwright integrate --harness <name>` to generate the wiring for your client. See [integrations.md](integrations.md).
 
 Related: [Getting Started](getting-started.md) | [CLI Reference](cli-reference.md) | [Troubleshooting](troubleshooting.md) | [README](../README.md)
 
@@ -47,7 +47,7 @@ Restart Claude Desktop after editing the file.
 ## Start the server manually
 
 ```bash
-# All 25 tools, stdio transport (default)
+# All 27 tools, stdio transport (default)
 cloudwright mcp
 
 # Subset of tool groups
@@ -115,12 +115,13 @@ Structural analysis and quality scoring. All tools are offline, read-only.
 
 ---
 
-### export (3 tools)
+### export (4 tools)
 
 IaC generation and catalog lookup. All tools are offline.
 
 | Tool | Description |
 |---|---|
+| `import_calm_architecture` | Import selected FINOS CALM nodes and relationships from base64 input. Returns the ArchSpec, mapped projection, mapping report and original input in structured data and JSON text. |
 | `export_architecture` | Export an ArchSpec to Terraform HCL, CloudFormation YAML, Mermaid, D2, CALM 1.3, SBOM, AIBOM, or compliance markdown. CALM exports include a stable relationship map in `calm_mapping`. |
 | `list_services` | List all cloud services in the registry for a given provider (aws, gcp, azure, databricks). Returns slug, name, category, and supported tiers per service. |
 | `catalog_search` | Search the cloud instance catalog by provider, text query, vCPU count, memory size, or maximum hourly price. Returns matching instances with specs and pricing. |
@@ -147,7 +148,9 @@ Offline architecture critique. No LLM, no network, no API key.
 | Tool | Description |
 |---|---|
 | `review_architecture` | Run the deterministic critics (scorer, linter, validator) against an ArchSpec and return a severity-ranked report: `{score, grade, findings, blocking_count, summary}`. Accepts optional `compliance` frameworks and a `well_architected` flag. This is the same engine as the `cloudwright review` CLI command. |
-| `review_change` | Compare the proposed ArchSpec (`head`) to an optional `base` with one catalog and policy. The structured `review` includes prices, field changes, findings and a decision. Supply a CALM policy to check a pattern or `correction_options` to compare alternatives in `corrections`. Bad input or failed pricing returns an error. |
+| `review_change` | Compare the proposed ArchSpec (`head`) to an optional `base` with one catalog and policy. The structured `review` includes prices, field changes, findings and a decision. The `diagram` uses component and connection identifiers. Supply a CALM policy to check a pattern or `correction_options` to compare alternatives in `corrections`. Bad input or failed pricing returns an error. |
+
+The `review` group exposes `ui://cloudwright/review-change.html` when the installed MCP SDK supports app resources. The read-only diagram shows the reviewed head and details for each component or connection. Recheck runs the same review inputs again. To review an edit, call `review_change` with the new head. The tool also returns the assessment as text and structured data over stdio.
 
 ---
 
@@ -171,16 +174,25 @@ Read-only validation and preview. This tool never applies changes.
 
 ---
 
-### migration (2 tools)
+### migration (3 tools)
 
 Read-only migration planning and evidence checks. These tools do not need an LLM or cloud credential, and they do not write infrastructure.
 
 | Tool | Description |
 |---|---|
 | `plan_migration` | Build dependency-ordered migration waves, supplied-cost economics, and acceptance gates from a `MigrationProject`. Read-only. |
+| `import_migration_inventory` | Build a draft `MigrationProject` from dated inventory, preserving discovery limits and review decisions. See [Inventory migration](inventory-migration.md). |
 | `verify_migration` | Rebuild the assessment from a `MigrationProject`, check `EvidenceInput`, and return the closure decision with every failed or missing gate. |
 
 ---
+
+### Inspect a paired review in an MCP App host
+
+Choose `review_change` in a client that supports the MCP Apps extension. Supply a head and optional baseline,
+then inspect a node or connection in the read-only diagram. Use **Back to diagram** to return to that item.
+**Recheck** runs the same review arguments again and shows the current review result and head revision.
+
+![Architecture review in a narrow MCP Apps host](screenshots/cloudwright-mcp-review.png)
 
 ## Example: design and export from Claude
 

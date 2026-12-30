@@ -7,6 +7,16 @@ hybrid, data-center, platform, or application work in one model.
 The migration engine does not copy data, apply infrastructure, switch traffic, or run a cutover. It
 orders declared work, calculates supplied costs, defines acceptance gates, and checks recorded evidence.
 
+## Open project and evidence files in the browser
+
+In the Migration tab, open a YAML or JSON project, choose its domain pack, and plan the migration.
+Open the matching evidence file and choose **Verify evidence** to recompute the assessment and check
+its gates. Edit either document in the browser, then run the check again. The assessment and evidence
+downloads use JSON. Open a downloaded evidence file with the same project to verify it again.
+A revised project needs evidence tied to its new assessment.
+
+To make a project from a dated estate snapshot, use [inventory migration](inventory-migration.md).
+
 ## The same contract works across industries
 
 The core model has no telecommunications fields. Industry rules live in optional YAML packs.

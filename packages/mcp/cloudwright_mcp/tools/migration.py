@@ -8,6 +8,32 @@ from pydantic import Field
 
 def register(mcp: FastMCP) -> None:
     @mcp.tool()
+    def import_migration_inventory(
+        inventory_json: Annotated[
+            dict, Field(description="Dated inventory with collection coverage and dependencies.")
+        ],
+        project_json: Annotated[dict, Field(description="Migration project supplying targets and evidence scope.")],
+        observed_at: Annotated[str | None, Field(description="Exact snapshot timestamp with timezone.")] = None,
+        review_json: Annotated[
+            dict | None,
+            Field(description="Snapshot digest, inference decisions and reviewed target mappings."),
+        ] = None,
+    ) -> dict:
+        """Build a draft migration project from local inventory. Returns intake details and a project when assets exist."""
+        from cloudwright.importer.inventory import InventoryMigrationInput
+
+        try:
+            return (
+                InventoryMigrationInput(
+                    inventory=inventory_json, project=project_json, observed_at=observed_at, review=review_json
+                )
+                .build()
+                .as_dict()
+            )
+        except ValueError as exc:
+            return {"error": str(exc)}
+
+    @mcp.tool()
     def plan_migration(
         project_json: Annotated[
             dict,

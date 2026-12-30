@@ -1,0 +1,15 @@
+{
+  "https://calm.finos.org/calm/namespaces/workshop/patterns/1/versions/1.0.0": "signup.pattern.json",
+  "https://calm.finos.org/release/1.3/meta/calm-timeline.json": "calm-timeline.json",
+  "https://calm.finos.org/release/1.3/meta/calm.json": "calm.json",
+  "https://calm.finos.org/release/1.3/meta/control-requirement.json": "control-requirement.json",
+  "https://calm.finos.org/release/1.3/meta/control.json": "control.json",
+  "https://calm.finos.org/release/1.3/meta/core.json": "core.json",
+  "https://calm.finos.org/release/1.3/meta/decorators.json": "decorators.json",
+  "https://calm.finos.org/release/1.3/meta/evidence.json": "evidence.json",
+  "https://calm.finos.org/release/1.3/meta/flow.json": "flow.json",
+  "https://calm.finos.org/release/1.3/meta/interface.json": "interface.json",
+  "https://calm.finos.org/release/1.3/meta/timeline.json": "timeline.json",
+  "https://calm.finos.org/release/1.3/meta/units.json": "units.json",
+  "https://hub.calm.finos.org/api/calm/namespaces/workshop/patterns/2/versions/1.0.0": "signup.pattern.json"
+}

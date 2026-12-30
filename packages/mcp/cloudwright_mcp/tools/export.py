@@ -1,12 +1,44 @@
 from __future__ import annotations
 
+import json
 from typing import Annotated
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import CallToolResult, TextContent
 from pydantic import Field
 
 
 def register(mcp: FastMCP) -> None:
+    @mcp.tool()
+    def import_calm_architecture(
+        original_base64: Annotated[str, Field(description="Exact original CALM JSON bytes in base64.")],
+        filename: str = "architecture.json",
+        mapping: Annotated[dict | None, Field(description="Explicit deployment and SKU mapping.")] = None,
+        node_ids: list[str] | None = None,
+        relationship_ids: list[str] | None = None,
+    ) -> CallToolResult:
+        """Map selected CALM nodes and relationships locally and return original bytes and loss evidence."""
+        from cloudwright.importer.calm import import_calm_artifacts
+
+        try:
+            payload = import_calm_artifacts(
+                original_base64,
+                filename=filename,
+                mapping=mapping,
+                node_ids=node_ids,
+                relationship_ids=relationship_ids,
+            )
+        except OSError:
+            message = "The local CALM schema map could not be read."
+        except (ValueError, TypeError, RecursionError) as exc:
+            message = str(exc)
+        else:
+            return CallToolResult(
+                content=[TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))],
+                structuredContent=payload,
+            )
+        return CallToolResult(content=[TextContent(type="text", text=message)], isError=True)
+
     @mcp.tool()
     def export_architecture(
         spec_json: Annotated[

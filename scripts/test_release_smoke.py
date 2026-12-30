@@ -22,6 +22,7 @@ VERSION = "1.11.0"
 INDEX = b'<script src="/assets/app.js"></script><link href="/assets/app.css">'
 ASSETS = {"index.html": INDEX, "assets/app.js": b"script", "assets/app.css": b"style"}
 HEALTH = [503, {"status": "degraded", "version": VERSION}]
+APP_HTML = "<!doctype html>\n<title>Architecture review</title>\n<p>Review ∆</p>\n"
 
 WEB_STUB = """
 import http.server, json, os, pathlib, sys
@@ -47,13 +48,20 @@ MCP_STUB = """
 import json, os, pathlib, sys
 pathlib.Path("pid").write_text(str(os.getpid()))
 protocol, names = sys.argv[1], sys.argv[2:]
+record = pathlib.Path("mcp-app.json")
+app = json.loads(record.read_text()) if record.is_file() else {}
 for line in sys.stdin:
     message = json.loads(line)
-    if message.get("method") == "initialize":
+    method = message.get("method")
+    with pathlib.Path("mcp-requests.jsonl").open("a") as log:
+        log.write(line)
+    if method == "initialize":
         asked = message["params"]["protocolVersion"]
         result = {"serverInfo": {"name": "cloudwright"}, "protocolVersion": asked if protocol == "same" else protocol}
-    elif message.get("method") == "tools/list":
-        result = {"tools": [{"name": name} for name in names]}
+    elif method == "tools/list":
+        result = app.get(method, {"tools": [{"name": name} for name in names]})
+    elif method in app:
+        result = app[method]
     else:
         continue
     print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
@@ -102,8 +110,10 @@ class ReleaseSmokeTest(unittest.TestCase):
 
         smoke.check_web(command, web_wheel, VERSION, cwd=self.root, env=self.env, timeout=30)
 
-    def check_mcp(self, tools: int, *names: str, protocol: str = "same") -> None:
-        smoke.check_mcp(self.stub(MCP_STUB, protocol, *names), tools, cwd=self.root, env=self.env)
+    def check_mcp(self, tools: int, *names: str, protocol: str = "same", review_html: str | None = None) -> None:
+        smoke.check_mcp(
+            self.stub(MCP_STUB, protocol, *names), tools, cwd=self.root, env=self.env, review_html=review_html
+        )
 
     def installed(self, wrong: str = "", field: int = 0, shown: str = VERSION):
         def fake(command, **_):
@@ -305,6 +315,73 @@ class ReleaseSmokeTest(unittest.TestCase):
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 self.check_mcp(tools, *names, protocol=protocol)
             self.assert_stopped()
+
+    def app_responses(self) -> dict:
+        resource = {"uri": smoke.REVIEW_APP_URI, "mimeType": smoke.REVIEW_APP_MIME_TYPE}
+        return {
+            "tools/list": {
+                "tools": [{"name": "review_change", "_meta": {"ui": {"resourceUri": smoke.REVIEW_APP_URI}}}]
+            },
+            "resources/list": {"resources": [resource]},
+            "resources/read": {"contents": [resource | {"text": APP_HTML}]},
+            "tools/call": {"content": [{"type": "text", "text": "Baseline unavailable. Policy: advisory."}]},
+        }
+
+    def test_mcp_review_app_is_checked_over_stdio_with_a_text_only_client(self) -> None:
+        (self.root / "mcp-app.json").write_text(json.dumps(self.app_responses()))
+        self.check_mcp(1, review_html=APP_HTML)
+        requests = [json.loads(line) for line in (self.root / "mcp-requests.jsonl").read_text().splitlines()]
+        self.assertEqual(requests[0]["params"]["capabilities"], {})
+        self.assertEqual(
+            [request["method"] for request in requests],
+            ["initialize", "notifications/initialized", "tools/list", "resources/list", "resources/read", "tools/call"],
+        )
+        self.assertEqual(requests[4]["params"], {"uri": smoke.REVIEW_APP_URI})
+        self.assertEqual(requests[5]["params"]["name"], "review_change")
+        self.assert_stopped()
+
+    def test_mcp_review_app_must_match_the_installed_resource_and_return_text(self) -> None:
+        responses = self.app_responses()
+        listed = responses["resources/list"]["resources"][0]
+        read = responses["resources/read"]["contents"][0]
+        cases = [
+            ("tools/list", {"tools": [{"name": "review_change"}]}, "does not link to its app"),
+            ("resources/list", {"resources": []}, "does not list the review app"),
+            ("resources/list", {"resources": [listed | {"mimeType": "text/plain"}]}, "MIME type"),
+            ("resources/read", {"contents": [read | {"text": "stale"}]}, "differs from the installed review app"),
+            ("resources/read", {"contents": [read | {"uri": "ui://bad"}]}, "differs from the installed review app"),
+            (
+                "resources/read",
+                {"contents": [read | {"mimeType": "text/plain"}]},
+                "differs from the installed review app",
+            ),
+            ("tools/call", {"content": []}, "does not return a text summary"),
+            ("tools/call", responses["tools/call"] | {"isError": True}, "does not return a text summary"),
+        ]
+        for method, payload, message in cases:
+            with self.subTest(method=method, payload=payload), self.assertRaisesRegex(ValueError, message):
+                (self.root / "mcp-app.json").write_text(json.dumps(responses | {method: payload}))
+                self.check_mcp(1, review_html=APP_HTML)
+            self.assert_stopped()
+
+    def test_installed_mcp_review_app_is_required_from_version_1_13(self) -> None:
+        environment = self.root / "venv"
+        (environment / "bin").mkdir(parents=True)
+        (environment / "bin/python").symlink_to(sys.executable)
+        package = environment / "site-packages/cloudwright_mcp"
+        (package / "static").mkdir(parents=True)
+        (package / "__init__.py").touch()
+        (package / "static/review-change.html").write_text(APP_HTML, encoding="utf-8")
+        env = self.env | {"PYTHONPATH": str(package.parent)}
+        for version in ("1.11.0", "1.12.0"):
+            with self.subTest(version=version):
+                self.assertIsNone(smoke.installed_review_app(self.root / "absent", version, cwd=self.root, env=env))
+        for version in ("1.13.0", "1.13.0rc1", "2.0.0"):
+            with self.subTest(version=version):
+                self.assertEqual(smoke.installed_review_app(environment, version, cwd=self.root, env=env), APP_HTML)
+        (package / "static/review-change.html").write_text("")
+        with self.assertRaisesRegex(ValueError, "installed MCP review app is empty"):
+            smoke.installed_review_app(environment, "1.13.0", cwd=self.root, env=env)
 
     def test_a_server_that_never_stops_sending_messages_meets_the_deadline(self) -> None:
         end = time.monotonic() + 20

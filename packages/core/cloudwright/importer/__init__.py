@@ -60,7 +60,12 @@ def import_spec(path: str, fmt: str = "auto", design_spec: "ArchSpec | None" = N
     p = Path(path)
 
     if fmt == "auto":
-        fmt = _detect_format(p)
+        fmt = detect_import_format(p)
+
+    if fmt == "calm":
+        from cloudwright.importer.calm import import_calm
+
+        return import_calm(path).spec
 
     if fmt == "terraform":
         from cloudwright.importer.terraform_state import TerraformStateImporter
@@ -74,10 +79,10 @@ def import_spec(path: str, fmt: str = "auto", design_spec: "ArchSpec | None" = N
         spec = CloudFormationImporter().do_import(path, design_spec=design_spec)
         return _apply_import_defaults(spec)
 
-    raise ValueError(f"Unknown import format: {fmt!r}. Supported: terraform, cloudformation")
+    raise ValueError(f"Unknown import format: {fmt!r}. Supported: terraform, cloudformation, calm")
 
 
-def _detect_format(path: Path) -> str:
+def detect_import_format(path: Path) -> str:
     if path.suffix == ".tfstate" or (path.suffix == ".json" and "tfstate" in path.name):
         return "terraform"
 
@@ -91,6 +96,8 @@ def _detect_format(path: Path) -> str:
             data = json.loads(text) if path.suffix == ".json" else _yaml.safe_load(text)
             if isinstance(data, dict) and "Resources" in data and "AWSTemplateFormatVersion" in data:
                 return "cloudformation"
+            if isinstance(data, dict) and isinstance(data.get("$schema"), str) and "nodes" in data:
+                return "calm"
         except Exception:
             pass
 

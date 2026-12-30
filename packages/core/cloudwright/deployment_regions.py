@@ -38,10 +38,23 @@ def gcp_provider_region(spec: ArchSpec) -> object:
     return spec.metadata.get("gcp_region") or gcp_region_name(spec.region) or "us-central1"
 
 
-def gcp_resource_location(component: Component, spec: ArchSpec) -> object:
+def gcp_resource_location(component: Component, spec: ArchSpec, *, pulumi: bool = False) -> object:
     """Return the exported location, before assigning a zone to its region."""
+    use_design_region = spec.metadata.get("gcp_use_design_region") is True
     name, fallback = _GCP_RESOURCE_LOCATIONS.get(component.service, ("region", None))
     place = component.config.get(name)
+    if not use_design_region:
+        if component.service == "cloud_sql":
+            # Pulumi used the stack's default provider. Terraform used its provider block.
+            return None if pulumi else gcp_provider_region(spec)
+        if component.service == "cloud_storage" and not pulumi:
+            # A provider comparison can choose a location for a newly mapped bucket.
+            mapped_buckets = spec.metadata.get("gcp_mapped_buckets")
+            if not isinstance(mapped_buckets, list) or component.id not in mapped_buckets:
+                # Terraform used US even when the design set a bucket location.
+                return fallback
+        if fallback:
+            return place or fallback
     if fallback and place:
         return place
     region = gcp_region_name(component.config.get("region")) or gcp_provider_region(spec)

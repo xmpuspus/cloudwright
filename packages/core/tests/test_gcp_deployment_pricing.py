@@ -114,7 +114,7 @@ def test_gcp_pulumi_and_terraform_share_effective_locations(service, config, fie
         name="GCP location comparison",
         provider="gcp",
         region="europe-west1",
-        metadata={"gcp_region": "europe-west2"} if service == "cloud_sql" else {},
+        metadata={"gcp_use_design_region": True, **({"gcp_region": "europe-west2"} if service == "cloud_sql" else {})},
         components=[Component(id="workload", label="Workload", provider="gcp", service=service, config=config)],
     )
     assert f'{field}="{location}"' in render(spec).replace(" ", "")
@@ -128,6 +128,7 @@ def test_gcp_terraform_only_service_does_not_get_a_pulumi_location(service):
         name="Terraform-only location",
         provider="gcp",
         region="europe-west1",
+        metadata={"gcp_use_design_region": True},
         components=[Component(id="workload", label="Workload", provider="gcp", service=service)],
     )
     hcl = render(spec)
@@ -163,11 +164,65 @@ def test_a_gcp_resource_follows_the_region_of_the_design(region, zone, location,
             name="GCP places",
             provider="gcp",
             region=region,
+            metadata={"gcp_use_design_region": True},
             components=[Component(id="workload", label="Workload", provider="gcp", service=service)],
         )
         assert gcp_resource_location(spec.components[0], spec) == place, service
         # The provider block can hold the same text, so read the resource alone.
         assert f'"{place}"' in render(spec).partition('resource "')[2], service
+
+
+@pytest.mark.parametrize("metadata", [{}, {"gcp_use_design_region": False}, {"gcp_use_design_region": "true"}])
+def test_a_saved_gcp_design_keeps_its_earlier_locations_without_an_opt_in(metadata):
+    places = {
+        "compute_engine": ("zone", "us-central1-a"),
+        "gke": ("location", "us-central1"),
+        "cloud_run": ("location", "us-central1"),
+        "cloud_functions": ("location", "us-central1"),
+        "memorystore": ("region", "us-central1"),
+        "cloud_storage": ("location", "US"),
+        "bigquery": ("location", "US"),
+    }
+    for service, (field, place) in places.items():
+        spec = ArchSpec(
+            name="Existing resources",
+            provider="gcp",
+            region="europe-west1",
+            metadata={"gcp_region": "europe-west2", **metadata},
+            components=[Component(id="workload", label="Workload", provider="gcp", service=service)],
+        )
+        assert f'{field}="{place}"' in render(spec).partition('resource "')[2].replace(" ", ""), service
+        if service not in ("cloud_functions", "memorystore"):
+            assert f'{field}="{place}"' in render_pulumi_python(spec), service
+            assert f'{field}: "{place}"' in render_pulumi_ts(spec), service
+
+
+def test_old_exports_keep_their_bucket_and_cloud_sql_location_behavior():
+    spec = ArchSpec(
+        name="Existing stateful resources",
+        provider="gcp",
+        region="europe-west1",
+        components=[
+            Component(id="bucket", label="Bucket", provider="gcp", service="cloud_storage", config={"location": "EU"}),
+            Component(id="db", label="DB", provider="gcp", service="cloud_sql", config={"region": "europe-west2"}),
+        ],
+    )
+    terraform = render(spec).replace(" ", "")
+    assert 'location="US"' in terraform
+    assert 'region="europe-west1"' in terraform
+    assert 'region="europe-west2"' not in terraform
+
+    python, typescript = render_pulumi_python(spec), render_pulumi_ts(spec)
+    assert 'location="EU"' in python
+    assert 'location: "EU"' in typescript
+    assert "    region=" not in python
+    assert "  region:" not in typescript
+
+    spec.metadata["gcp_use_design_region"] = True
+    assert 'region="europe-west2"' in render(spec).replace(" ", "")
+    assert 'location="EU"' in render(spec).replace(" ", "")
+    assert 'region="europe-west2"' in render_pulumi_python(spec)
+    assert 'region: "europe-west2"' in render_pulumi_ts(spec)
 
 
 @pytest.mark.parametrize(
@@ -190,7 +245,13 @@ def test_a_component_keeps_its_own_place_in_each_export_and_in_the_price(service
     # The region "us-central1" keeps each service where 1.10.1 put it.
     value = place if key in ("zone", "location") else "us-central1"
     part = Component(id="part", label="Part", provider="gcp", service=service, config={key: value})
-    spec = ArchSpec(name="Own place", provider="gcp", region="europe-west4", components=[part])
+    spec = ArchSpec(
+        name="Own place",
+        provider="gcp",
+        region="europe-west4",
+        metadata={"gcp_use_design_region": True},
+        components=[part],
+    )
 
     assert f'"{place}"' in render(spec).partition('resource "')[2]
     if service not in ("cloud_functions", "memorystore"):
@@ -202,7 +263,9 @@ def test_a_component_keeps_its_own_place_in_each_export_and_in_the_price(service
 
 @pytest.mark.parametrize("empty", [None, ""])
 def test_an_empty_gcp_region_does_not_replace_the_region_of_the_design(empty):
-    spec = _cloud_sql_spec({}).model_copy(update={"region": "europe-west4", "metadata": {"gcp_region": empty}})
+    spec = _cloud_sql_spec({}).model_copy(
+        update={"region": "europe-west4", "metadata": {"gcp_region": empty, "gcp_use_design_region": True}}
+    )
     spec.components.append(Component(id="vm", label="VM", service="compute_engine", provider="gcp"))
     assert 'region="europe-west4"' in render(spec).replace(" ", "")
     assert 'zone="europe-west4-b"' in render(spec).replace(" ", "")
@@ -244,7 +307,7 @@ def test_regional_quote_follows_provider_override_and_explicit_compute_zone(regi
         name="Google region controls",
         provider="gcp",
         region="europe-west1",
-        metadata={"gcp_region": "europe-west2"},
+        metadata={"gcp_region": "europe-west2", "gcp_use_design_region": True},
         components=[
             Component(
                 id="web",
@@ -262,7 +325,7 @@ def test_regional_quote_follows_provider_override_and_explicit_compute_zone(regi
             ),
         ],
     )
-    moved = spec.model_copy(update={"metadata": {"gcp_region": "europe-west1"}})
+    moved = spec.model_copy(update={"metadata": {**spec.metadata, "gcp_region": "europe-west1"}})
     engine = CostEngine(catalog=regional_catalog)
     european_quote = engine.estimate(moved, require_known=True)
     override_quote = engine.estimate(spec, require_known=True)
@@ -468,14 +531,14 @@ def test_terraform_does_not_give_google_an_aws_region():
 def test_pulumi_python_does_not_give_google_an_aws_region():
     python = render_pulumi_python(_cloud_sql_spec_with_an_aws_region())
     assert 'gcp_region = "us-central1"' in python
-    assert 'region="us-central1",' in python
+    assert "    region=" not in python
     assert "us-east-1" not in python
 
 
 def test_pulumi_typescript_does_not_give_google_an_aws_region():
     typescript = render_pulumi_ts(_cloud_sql_spec_with_an_aws_region())
     assert 'const gcpRegion = "us-central1";' in typescript
-    assert 'region: "us-central1",' in typescript
+    assert "  region:" not in typescript
     assert "us-east-1" not in typescript
 
 
@@ -504,7 +567,13 @@ def test_exports_keep_a_gcp_region_that_has_no_catalog_prices(region):
 def test_quote_for_a_region_without_catalog_prices_is_not_exact(region, service, config):
     config = {key: value.replace("REGION", region) for key, value in config.items()}
     part = Component(id="part", label="Part", service=service, provider="gcp", config=config)
-    spec = ArchSpec(name="Unlisted region", provider="gcp", region=region, components=[part])
+    spec = ArchSpec(
+        name="Unlisted region",
+        provider="gcp",
+        region=region,
+        metadata={"gcp_use_design_region": True},
+        components=[part],
+    )
 
     quote = CostEngine().estimate(spec, require_known=True)
 
@@ -552,6 +621,7 @@ def test_design_and_residency_account_for_exported_location(service, config, fie
         name="GCP regional design",
         provider="gcp",
         region="europe-west1",
+        metadata={"gcp_use_design_region": True},
         constraints=Constraints(regions=["europe-west1"]),
         components=[component],
     )

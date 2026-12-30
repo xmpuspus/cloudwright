@@ -429,7 +429,10 @@ def test_gcp_comparison_places_mapped_storage_in_the_target_region():
     assert alternative.spec.region == "europe-west1"
     assert alternative.total_complete
     assert [component.config["location"] for component in alternative.spec.components] == ["europe-west1", "EU"]
-    assert 'location="europe-west1"' in render(alternative.spec).replace(" ", "")
+    terraform = render(alternative.spec).replace(" ", "")
+    assert 'location="europe-west1"' in terraform
+    assert 'location="US"' in terraform
+    assert 'location="EU"' not in terraform
     assert 'location="europe-west1"' in render_pulumi_python(alternative.spec)
     assert 'location: "europe-west1"' in render_pulumi_ts(alternative.spec)
     assert source.components[0].config["location"] == "eu-west-1"
@@ -979,7 +982,9 @@ def test_a_focus_row_has_the_region_of_its_component(bundled_engine):
         Component(id="files", service="cloud_storage", provider="gcp", label="Files", config={"location": "=1+1"}),
         Component(id="other", service="+cmd", provider="gcp", label="Other"),
     ]
-    spec = ArchSpec(name="Regions", provider="gcp", region="us-central1", components=parts)
+    spec = ArchSpec(
+        name="Regions", provider="gcp", region="us-central1", metadata={"gcp_use_design_region": True}, components=parts
+    )
     estimate = bundled_engine.estimate(spec)
     rows = list(csv.DictReader(StringIO(to_focus_csv(estimate))))
     transfer = to_focus_csv(estimate.model_copy(update={"region": "=2+2", "data_transfer_monthly": 5}))

@@ -55,24 +55,23 @@ A replaced database or bucket can lose its data.
 - **An Azure export can move its resource group.** Before, it always used East US. An Azure design now exports
   its own region, such as `northeurope`, `eastus2` or `westeurope`. A region name without the Azure form, such as
   `us-east-1` or `North Europe`, still gives East US.
-- **A Google Cloud export can move resources to the region of the design.** Before, Compute Engine, GKE, Cloud Run,
-  Cloud Functions and Memorystore always used `us-central1` if the component did not set a place. They now follow a
-  Google Cloud region in the design, such as `europe-west4`. Cloud Storage and BigQuery also follow it outside the
-  United States, and use `US` inside.
-- **To keep one of these seven resources in its old place, set `region: us-central1` in its config.** A bucket or a
-  dataset then stays in `US`. Do not add the key to a Cloud SQL instance, because it already used the region of the
-  design. Before, only Memorystore read `region`. If another service in your design has this key, its resource can
-  also move.
+- **Google Cloud exports keep their earlier location defaults.** To use the design region for resources without
+  a location, set `gcp_use_design_region: true` under `metadata` in the ArchSpec. This also enables the
+  `config.region` override on Cloud SQL and lets Terraform use a Cloud Storage bucket's `config.location`.
+  Review the plan for replacements before applying an export with this setting.
+- With the setting enabled, Compute Engine, GKE, Cloud Run, Cloud Functions and Memorystore follow the design
+  region when the component does not set a location. Cloud Storage and BigQuery inherit the design region outside the
+  United States and use `US` inside. Set the component's `zone`, `location` or `region` to keep it in a
+  specific place.
 - **An RDS export now reads `storage_gb`, so an existing disk can grow.** Before, it read only `allocated_storage` and
   used 20 GB without it. AWS cannot make the disk smaller again. To keep the old disk, set `allocated_storage: 20`.
 - **An ECS export now reads `count` if the design does not have `desired_count`.** Before, it started one task. To keep
   one task, set `desired_count: 1`.
 - With an AWS or Azure region name in the design, such as `us-east-1`, these resources stay in `us-central1`. The
   Terraform provider then uses `GOOGLE_REGION`, and a Pulumi export uses `us-central1`.
-- A Pulumi export now sets the region of each Cloud SQL instance. Before, the stack configuration set it.
-  If the two differ, Pulumi replaces the instance.
-- A Terraform export now puts a Cloud Storage bucket in its `location`. Before, it always used `US`. To keep such a
-  bucket in its old place, set `location: US`.
+- Pulumi still uses the stack's configured region for Cloud SQL by default. With the setting enabled, Pulumi
+  uses the component's region or the design's Google Cloud region. If the regions differ, Pulumi can replace
+  the instance.
 - A GKE export now reads `node_count` and `num_nodes`. A new node count can replace the cluster.
 - A CloudFormation export now creates one instance for each unit of an EC2 `count`. The first keeps its logical ID.
 - VM exports now read the size from older key names, and Cloud SQL exports read `instance_class` as the tier.

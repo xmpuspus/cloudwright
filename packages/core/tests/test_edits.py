@@ -76,6 +76,21 @@ def _configure(**config):
     return lambda design: design["components"][0].update(config=config)
 
 
+@pytest.mark.parametrize("opt_in", [False, True])
+def test_a_model_edit_cannot_change_the_gcp_region_opt_in(opt_in):
+    spec = _design(_part("compute_engine", "gcp"), region="europe-west1")
+    if opt_in:
+        spec.metadata["gcp_use_design_region"] = True
+
+    def change(design):
+        design["metadata"] = {"gcp_use_design_region": not opt_in}
+
+    edited = _edit(spec, change)
+    assert (edited.metadata.get("gcp_use_design_region") is True) == opt_in
+    expected_zone = "europe-west1-b" if opt_in else "us-central1-a"
+    assert f'zone="{expected_zone}"' in render(edited).replace(" ", "")
+
+
 def _part(service="ec2", provider="aws", part="part", **config):
     return Component(
         id=part, service=service, provider=provider, label="Part", tier=3, description="Old", config=config

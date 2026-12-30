@@ -518,6 +518,7 @@ def _bucket_check(framework, provider_region, location):
         name="Bucket",
         provider="gcp",
         region=provider_region,
+        metadata={"gcp_use_design_region": True},
         components=[
             Component(
                 id="files",

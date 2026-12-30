@@ -68,6 +68,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
 
     elif svc == "cloud_sql":
         db_version = cfg.get("database_version", "POSTGRES_15")
+        region = gcp_resource_location(c, spec, pulumi=True)
         settings = [f"    tier: {_ts_string(cloud_sql_tier(cfg))},"]
         storage_gb = cloud_sql_storage_gb(cfg)
         if storage_gb:
@@ -91,7 +92,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
             f"const {var} = new gcp.sql.DatabaseInstance({_ts_string(c.id)}, {{",
             f"  name: {_ts_string(name)},",
             f"  databaseVersion: {_ts_string(db_version)},",
-            f"  region: {_ts_string(gcp_resource_location(c, spec))},",
+            *([f"  region: {_ts_string(region)},"] if region else []),
             "  settings: {",
             *settings,
             "  },",
@@ -100,7 +101,7 @@ def render_resource(c: "Component", spec: "ArchSpec", replicas: ReplicaNames | N
         ]
 
     elif svc == "cloud_storage":
-        location = gcp_resource_location(c, spec)
+        location = gcp_resource_location(c, spec, pulumi=True)
         lines += [
             f"const {var} = new gcp.storage.Bucket({_ts_string(c.id)}, {{",
             f"  name: {_ts_string(name)},",

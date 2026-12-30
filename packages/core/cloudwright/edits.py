@@ -121,7 +121,7 @@ def match_links(old: list[Connection], new: list[Connection], *, adds: bool = Fa
     """Find the old link of each new one. Only links between the same two parts can match, and each link matches once.
 
     Two equally good matches are no match. The old links then stay, so an unclear answer does not lose one.
-    ``adds`` says that the user asked for one more link, so another label or port is not a change of an old link.
+    ``adds`` says that the user asked for one more link, so a different label, port or protocol marks a new link.
     """
     groups: dict[tuple[str, str], tuple[list[int], list[int]]] = defaultdict(lambda: ([], []))
     for side, links in enumerate((old, new)):
@@ -129,14 +129,23 @@ def match_links(old: list[Connection], new: list[Connection], *, adds: bool = Fa
             groups[link.source, link.target][side].append(number)
     found: dict[int, int] = {}
     for olds, news in groups.values():
+        if not olds or not news:
+            continue
+        if len(olds) == len(news) == 1:
+            b, a = olds[0], news[0]
+            if not adds or _likeness(old[b], new[a], adds=True) is not None:
+                found[a] = b
+            continue
         scores = {(b, a): _likeness(old[b], new[a], adds=adds) for b in olds for a in news}
         free, waiting = set(olds), set(news)
         for score in sorted({score for score in scores.values() if score is not None}, reverse=True):
             best = [(b, a) for (b, a), value in scores.items() if value == score and b in free and a in waiting]
+            old_signs, new_signs = defaultdict(set), defaultdict(set)
             for b, a in best:
-                rivals = {_sign(old[other]) for other, link in best if link == a}
-                rivals_of_old = {_sign(new[link]) for other, link in best if other == b}
-                if len(rivals) > 1 or len(rivals_of_old) > 1:
+                old_signs[a].add(_sign(old[b]))
+                new_signs[b].add(_sign(new[a]))
+            for b, a in best:
+                if len(old_signs[a]) > 1 or len(new_signs[b]) > 1:
                     waiting.discard(a)
                 elif b in free and a in waiting:
                     found[a] = b
@@ -154,7 +163,8 @@ def _likeness(old: Connection, new: Connection, *, adds: bool) -> int | None:
     (old_label, old_protocol, old_port), (label, protocol, port) = _sign(old), _sign(new)
     other_label = bool(label and old_label and label != old_label)
     other_port = port is not None and old_port is not None and port != old_port
-    if adds and (other_label or other_port):
+    other_protocol = bool(protocol and old_protocol and protocol != old_protocol)
+    if adds and (other_label or other_port or other_protocol):
         return None
     return (
         8 * (_sign(old) == _sign(new))
@@ -323,7 +333,7 @@ class Edit:
         return links + [link for link in missing if link.target not in routes[link.source]]
 
     def _keep_boundaries(self, groups: list[Boundary], present: set[str]) -> list[Boundary]:
-        """Put back each boundary that the answer left out, unless its parts are gone or moved to another one of its kind."""
+        """Restore omitted boundaries unless their components were removed or moved to a boundary of the same kind."""
         old = {group.id: group for group in self.before.boundaries}
         were = {(group.id, part) for group in old.values() for part in group.component_ids}
         # A component can be in many security groups and zones, so only the request can take it out of one.

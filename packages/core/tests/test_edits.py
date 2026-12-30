@@ -857,6 +857,12 @@ def _links(*rows):
             _links(("SQL", "TCP", 3306)),
             [("SQL", "TCP", 3306, None), ("SQL", "TCP", 5432, 50)],
         ),
+        (
+            "Add a TLS listener",
+            _links(("SQL", "TCP", 5432, 50)),
+            _links(("SQL", "TLS", 5432)),
+            [("SQL", "TCP", 5432, 50), ("SQL", "TLS", 5432, None)],
+        ),
         (  # The answer forgets one link and adds a third one.
             "Add a link on port 1433",
             _links(("SQL", "TCP", 5432), ("SQL", "TCP", 3306, 20)),
@@ -1013,6 +1019,13 @@ def test_many_connections_do_not_slow_an_edit_down():
     links = [Connection(source=f"a{n}", target=f"b{n}", port=n) for n in range(1, 4_000)]
     start = time.monotonic()
     assert len(match_links(links, links)) == len(links)
+    assert time.monotonic() - start < 1
+
+
+def test_many_parallel_connections_do_not_slow_an_edit_down():
+    links = _links(*[("SQL", "TCP", 5432)] * 128)
+    start = time.monotonic()
+    assert match_links(links, links) == dict(enumerate(range(len(links))))
     assert time.monotonic() - start < 1
 
 

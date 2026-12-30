@@ -16,6 +16,12 @@ Use `--region` to add a location restriction and `--compliance` to include a des
 
 To recheck an edited version, save a candidate's `spec` from the JSON response and pass it back with `--candidate path/to/edited.yaml` under the same options. The command prices the edited version again and displays reasons for any refused options. You can pass `--candidate` more than once. For provider comparisons, continue using `cloudwright compare SPEC --providers gcp,azure`.
 
+## Choose a workload for both designs
+
+When you supply `--baseline`, pass `--workload-profile large` to apply the large traffic defaults to both designs. Without that option, the comparison uses the values recorded in the files. A profile name in the proposed design alone cannot supply missing transfer estimates for the pair. The API and MCP accept the same choice through `workload_profile` on the review request.
+
+Without a baseline, `compare --corrections` can still use the design's saved workload profile.
+
 ## Use corrections in a paired review
 
 Open a current file and baseline in the browser review. Expand **Costed corrections**, enter the monthly budget and demand floors, then run the comparison. The result includes the current monthly estimate, the preferred and rejected options, and a download of each eligible spec. Downloading a correction leaves the current file available.

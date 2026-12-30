@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.0.0] - 2026-12-30
 
+- Match the API and MCP when comparing cost corrections against a baseline. Pass `--workload-profile` to apply traffic defaults to both designs. An unmeasured transfer can leave a correction unpriced. [Cost corrections](docs/cost-corrections.md)
 - Compare an approved design with dated AWS inventory or a snapshot from a local Terraform state file. Drift keeps resource identities, timestamps, explicit zero and false values, and collection gaps. [Inventory drift](docs/inventory-drift.md)
 - Record approval, review, inventory, CALM and migration evidence in a local project history. Read records in the terminal, canvas, API or MCP. Export a JSON backup and restore it in another project directory. [Project history](docs/project-history.md)
 - Approve and pin a CALM pattern version and digest for each project. Maintainers approve patterns and reviewers read them. A Hub refresh keeps the approved pattern if the Hub is unavailable or returns a different version or digest. [Pattern approvals](docs/project-patterns.md)

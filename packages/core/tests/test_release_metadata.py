@@ -331,6 +331,45 @@ def test_publisher_can_call_every_ci_job_with_its_requested_permissions():
             assert levels[grant.get(scope, "none")] >= levels[requested], (job, scope)
 
 
+@pytest.mark.parametrize(
+    ("failure", "expected_status", "attempts"),
+    [("lag", 0, 2), ("missing", 1, 7), ("mismatch", 1, 1)],
+)
+def test_public_install_waits_only_for_index_propagation(tmp_path, failure, expected_status, attempts):
+    workflow = yaml.safe_load((REPOSITORY / ".github/workflows/publish.yml").read_text())
+    command = next(
+        step["run"] for step in workflow["jobs"]["publish"]["steps"] if "pip download" in step.get("run", "")
+    )
+    stubs = r"""
+    sleep() { :; }
+    python() {
+      case "$*" in
+        *release_wheels.py\ pypi*) echo verify >> "$RUNNER_TEMP/calls" ;;
+        *pip\ download*)
+          echo download >> "$RUNNER_TEMP/calls"
+          if [[ "$FAILURE" == mismatch ]]; then echo "ERROR: HASH MISMATCH" >&2; return 1; fi
+          if [[ "$FAILURE" == lag && $(grep -c download "$RUNNER_TEMP/calls") -gt 1 ]]; then return 0; fi
+          echo "ERROR: No matching distribution found for cloudwright-ai==2.0.0" >&2
+          return 1 ;;
+        *smoke_release_wheels.py*) echo smoke >> "$RUNNER_TEMP/calls" ;;
+        *) return 90 ;;
+      esac
+    }
+    """
+    result = subprocess.run(
+        ["bash", "-e", "-c", stubs + command],
+        cwd=REPOSITORY,
+        env={**os.environ, "FAILURE": failure, "RUNNER_TEMP": str(tmp_path), "GITHUB_STEP_SUMMARY": os.devnull},
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+    assert result.returncode == expected_status, result.stderr
+    assert (tmp_path / "calls").read_text().splitlines() == ["verify"] + ["download"] * attempts + (
+        ["smoke"] if expected_status == 0 else []
+    )
+
+
 def test_ci_checks_the_workflow_tag_version(metadata_checkout):
     workflow = yaml.safe_load((REPOSITORY / ".github/workflows/ci.yml").read_text())
     command = next(

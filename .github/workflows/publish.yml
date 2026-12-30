@@ -3,16 +3,34 @@ name: Publish to PyPI
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Confirm the original v2.0.0 commit for recovery
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && 'v2.0.0' || github.ref_name }}
+  RELEASE_SHA: ${{ inputs.release_sha || github.sha }}
 
 permissions:
   contents: read
 
 concurrency:
-  group: cloudwright-release-${{ github.ref }}
+  group: cloudwright-release-${{ github.event_name == 'workflow_dispatch' && 'refs/tags/v2.0.0' || github.ref }}
 
 jobs:
   test:
+    if: >-
+      github.event_name == 'push' ||
+      (github.ref == 'refs/heads/main' && inputs.release_sha == 'f2e6c1f177c41c16516cbae83e63df2e735e34d1')
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/ci.yml
+    with:
+      release_sha: ${{ inputs.release_sha || '' }}
 
   publish:
     if: github.repository == 'xmpuspus/cloudwright'
@@ -25,6 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.RELEASE_SHA }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -40,10 +59,13 @@ jobs:
           MANIFEST_SHA256: ${{ needs.test.outputs.manifest-sha256 }}
         run: |
           echo "$MANIFEST_SHA256  $RUNNER_TEMP/ci-distributions/manifest.json" | sha256sum --check --strict
-          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           revision="$(git rev-parse HEAD)"
+          test "$revision" = "$RELEASE_SHA"
+          test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$revision"
+          echo "Verified release source $revision"
           git merge-base --is-ancestor "$revision" origin/main
-          version="${GITHUB_REF_NAME#v}"
+          version="${RELEASE_TAG#v}"
           python scripts/check_version_sync.py "$version"
           python scripts/release_wheels.py pypi --version "$version" --revision "$revision" \
             "$RUNNER_TEMP/ci-distributions" --stage .release-dist
@@ -51,14 +73,14 @@ jobs:
             echo 'upload=true' >> "$GITHUB_OUTPUT"
           fi
       - name: Verify the public 1.14.0 baseline against the original CI distributions
-        if: github.ref_name == 'v2.0.0'
+        if: env.RELEASE_TAG == 'v2.0.0'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           python scripts/public_upgrade_wheels.py collect-legacy \
             --staging "$RUNNER_TEMP/public-upgrade" --evidence "$RUNNER_TEMP/upgrade-evidence" >> "$GITHUB_STEP_SUMMARY"
       - name: Test upgrade and restore with the candidate before uploading 2.0
-        if: github.ref_name == 'v2.0.0'
+        if: env.RELEASE_TAG == 'v2.0.0'
         run: |
           python scripts/public_upgrade_wheels.py check-candidate \
             --staging "$RUNNER_TEMP/candidate-upgrade" --evidence "$RUNNER_TEMP/upgrade-evidence" \
@@ -71,19 +93,19 @@ jobs:
           password: ${{ secrets.PYPI_API_TOKEN }}
       - name: Match published wheels and source archives to the tested digests
         run: |
-          python scripts/release_wheels.py pypi --version "${GITHUB_REF_NAME#v}" --revision "$(git rev-parse HEAD)" \
+          python scripts/release_wheels.py pypi --version "${RELEASE_TAG#v}" --revision "$(git rev-parse HEAD)" \
             "$RUNNER_TEMP/ci-distributions" --requirements "$RUNNER_TEMP/public-wheels.txt" >> "$GITHUB_STEP_SUMMARY"
           python -m pip download --require-hashes --no-deps --only-binary=:all: \
             --dest "$RUNNER_TEMP/public-wheels" -r "$RUNNER_TEMP/public-wheels.txt"
-          python scripts/smoke_release_wheels.py "$RUNNER_TEMP/public-wheels" "${GITHUB_REF_NAME#v}"
+          python scripts/smoke_release_wheels.py "$RUNNER_TEMP/public-wheels" "${RELEASE_TAG#v}"
       - name: Upgrade a saved project and restore the 1.14 copy
-        if: github.ref_name == 'v2.0.0'
+        if: env.RELEASE_TAG == 'v2.0.0'
         run: |
           python scripts/public_upgrade_wheels.py rehearse \
             --staging "$RUNNER_TEMP/public-upgrade" --evidence "$RUNNER_TEMP/upgrade-evidence" \
             --current-wheels "$RUNNER_TEMP/public-wheels" --current-requirements "$RUNNER_TEMP/public-wheels.txt"
       - name: Save public upgrade and restore results
-        if: always() && github.ref_name == 'v2.0.0'
+        if: always() && env.RELEASE_TAG == 'v2.0.0'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: upgrade-1.14-to-2.0-${{ github.run_attempt }}
@@ -99,14 +121,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
       - name: Publish the changelog for this tag
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 scripts/release_notes.py "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
-          if ! gh release view "$GITHUB_REF_NAME" --json tagName; then
-            gh release create "$GITHUB_REF_NAME" --verify-tag --title "Cloudwright $GITHUB_REF_NAME" \
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          python3 scripts/release_notes.py "$RELEASE_TAG" > "$RUNNER_TEMP/notes.md"
+          if ! gh release view "$RELEASE_TAG" --json tagName; then
+            gh release create "$RELEASE_TAG" --verify-tag --title "Cloudwright $RELEASE_TAG" \
               --notes-file "$RUNNER_TEMP/notes.md"
           fi
-          gh release view "$GITHUB_REF_NAME" --json tagName,url,isDraft,isPrerelease
+          gh release view "$RELEASE_TAG" --json tagName,url,isDraft,isPrerelease

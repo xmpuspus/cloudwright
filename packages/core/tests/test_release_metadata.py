@@ -320,6 +320,17 @@ def test_bump_with_an_equivalent_hatch_path_and_escaped_pin(metadata_checkout):
     assert _check(metadata_checkout, target).returncode == 0
 
 
+def test_publisher_can_call_every_ci_job_with_its_requested_permissions():
+    workflows = REPOSITORY / ".github/workflows"
+    caller = yaml.safe_load((workflows / "publish.yml").read_text())
+    ci = yaml.safe_load((workflows / "ci.yml").read_text())
+    grant = caller["jobs"]["test"].get("permissions", caller["permissions"])
+    levels = {"none": 0, "read": 1, "write": 2}
+    for job, settings in ci["jobs"].items():
+        for scope, requested in settings.get("permissions", {}).items():
+            assert levels[grant.get(scope, "none")] >= levels[requested], (job, scope)
+
+
 def test_ci_checks_the_workflow_tag_version(metadata_checkout):
     workflow = yaml.safe_load((REPOSITORY / ".github/workflows/ci.yml").read_text())
     command = next(

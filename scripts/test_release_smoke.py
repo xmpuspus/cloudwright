@@ -355,13 +355,16 @@ class ReleaseSmokeTest(unittest.TestCase):
 
     def test_ci_tests_the_wheels_after_the_verifier_and_before_the_upload(self) -> None:
         workflow = (smoke.REPOSITORY / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        upload = "- name: Save the verified distributions for the tag publisher"
         steps = (
             "release_wheels.py inspect",
             'smoke_release_wheels.py "$RUNNER_TEMP/ci-distributions/wheels"',
-            "actions/upload-artifact@",
+            upload,
         )
         positions = [workflow.index(text) for text in steps]
         self.assertEqual(positions, sorted(positions))
+        release_step = workflow[positions[-1] :].split("\n      - ", 1)[0]
+        self.assertIn("uses: actions/upload-artifact@", release_step)
 
     def test_the_checks_run_without_model_keys_or_import_paths(self) -> None:
         secrets = {"ANTHROPIC_API_KEY": "a", "OPENAI_API_KEY": "b", "PYTHONPATH": "packages/core"}

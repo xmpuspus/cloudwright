@@ -98,6 +98,14 @@ class InventoryReview(YamlModel):
     dependencies: dict[str, Literal["confirmed", "rejected"]] = Field(default_factory=dict, max_length=2000)
     mappings: list[TargetMapping] = Field(default_factory=list, max_length=2000)
 
+    def as_dict(self) -> dict:
+        """Keep defaulted mapping costs absent when a review is exported for import."""
+        data = super().as_dict()
+        for mapping, row in zip(self.mappings, data["mappings"], strict=True):
+            for field in mapping.omitted_cost_inputs():
+                del row[field]
+        return data
+
 
 class DependencyReviewRow(YamlModel):
     id: str
@@ -135,6 +143,9 @@ class InventoryIntake(YamlModel):
 class InventoryDraft(YamlModel):
     intake: InventoryIntake
     project: MigrationProject | None = None
+
+    def as_dict(self) -> dict:
+        return {"intake": self.intake.as_dict(), "project": self.project.as_dict() if self.project else None}
 
 
 class InventoryMigrationInput(YamlModel):
@@ -263,8 +274,8 @@ def make_migration_draft(
     value = template.model_dump()
     value["estate"] = EstateSpec(
         name=template.estate.name, assets=source_assets, dependencies=dependency_edges
-    ).model_dump()
-    value["target"] = {**value["target"], "mappings": [mapping.model_dump() for mapping in mappings]}
+    ).model_dump(exclude_unset=True)
+    value["target"] = {**value["target"], "mappings": [m.model_dump(exclude_unset=True) for m in mappings]}
     value["metadata"] = {**value["metadata"], _INTAKE_KEY: intake.as_dict()}
     value["evidence_not_before"] = observed_at_utc
     return InventoryDraft(intake=intake, project=MigrationProject.model_validate(value))

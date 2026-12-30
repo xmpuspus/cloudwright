@@ -25,8 +25,11 @@ from cloudwright.migration.packs import criteria_for, load_pack
 class MigrationPlanner:
     """Build transition waves, economics, and acceptance gates."""
 
+    COST_WARNING_PREFIX = "Conditional estimates: missing inputs treated as zero for "
+
     def plan(self, project: MigrationProject, pack_name: str | None = None) -> MigrationAssessment:
         """Build a complete deterministic assessment for one project."""
+        original = project
         project = MigrationProject.model_validate(project.model_dump())
         assets = {asset.id: asset for asset in project.estate.assets}
         mappings = {mapping.source_asset_id: mapping for mapping in project.target.mappings}
@@ -91,6 +94,10 @@ class MigrationPlanner:
             ensure_ascii=False,
         )
         assessment_id = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        # Only the normalized amounts affect evidence identity. Report input provenance
+        # separately, using the original fields before revalidation filled defaults.
+        for asset_id, fields in sorted(original.omitted_cost_inputs().items()):
+            assessment.transition.warnings.append(f"{self.COST_WARNING_PREFIX}{asset_id}: {', '.join(fields)}")
         return assessment.model_copy(update={"assessment_id": assessment_id})
 
     @staticmethod

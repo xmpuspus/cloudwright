@@ -194,8 +194,14 @@ The economics section reports:
 - Net migration cost.
 - Payback months when monthly savings are positive.
 
-Cloudwright does not invent missing prices. Existing architecture pricing, a CMDB, a contract record,
-or another importer can supply the values.
+Check `transition.warnings` before relying on savings or payback. Estimates are conditional when
+applicable `current_monthly_cost`, `target_monthly_cost`, `one_time_cost`, or `dual_run_months`
+inputs are omitted. The planner reports which inputs it treated as zero for each source asset.
+Explicit zeros and optional decommission credits produce no warning. These advisories leave
+the amounts, assessment ID, and evidence decision unchanged.
+
+Use `as_dict()` or `to_yaml()` for project and inventory review round trips. A full Pydantic `model_dump()`
+fills defaults and loses the distinction between omitted values and explicit zeros.
 
 ### Assurance
 

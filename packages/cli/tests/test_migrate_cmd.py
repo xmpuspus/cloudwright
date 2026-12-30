@@ -19,6 +19,32 @@ ROOT = Path(__file__).parents[3]
 EXAMPLES = ROOT / "examples" / "migrations"
 
 
+def test_missing_target_prices_qualify_the_economics_table(tmp_path: Path):
+    data = yaml.safe_load((EXAMPLES / "ph-telco-project.yaml").read_text())
+    path = tmp_path / "project.yaml"
+    rows = [row for row in data["target"]["mappings"] if row["disposition"] != "retire"]
+    args = ["migrate", "plan", str(path)]
+
+    def table():
+        path.write_text(yaml.safe_dump(data))
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0
+        return result.output.split("Migration economics", 1)[1]
+
+    assert "Conditional" not in table()
+    for row in rows:
+        del row["target_monthly_cost"]
+    output = table()
+    assert output.index("Missing inputs treated as zero") < output.index("Measure")
+    assert "6.51 months" in output
+    machine = runner.invoke(app, ["--json", *args])
+    assert machine.exit_code == 0
+    assert len(json.loads(machine.output)["data"]["assessment"]["transition"]["warnings"]) == 8
+    for row in rows:
+        row["target_monthly_cost"] = 0
+    assert "Conditional" not in table()
+
+
 def test_migrate_help_lists_offline_commands():
     result = runner.invoke(app, ["migrate", "--help"])
 

@@ -48,6 +48,21 @@ def test_migration_plan_uses_portable_project_body(client: TestClient):
     assert len(assessment["assurance"]["criteria"]) == 22
 
 
+def test_document_plan_preserves_omitted_costs(client):
+    project, _ = load_demo()
+    data = project.as_dict()
+    row = data["target"]["mappings"][0]
+    del row["dual_run_months"]
+    result = client.post("/api/migration/plan/document", json={"project": _json_document(data)}).json()
+    assert "dual_run_months" not in result["project"]["target"]["mappings"][0]
+    omitted = result["assessment"]
+    assert "dual_run_months" in omitted["transition"]["warnings"][0]
+    row["dual_run_months"] = 0
+    explicit = client.post("/api/migration/plan", json={"project": data}).json()["assessment"]
+    assert explicit["transition"]["warnings"] == []
+    assert explicit["assessment_id"] == omitted["assessment_id"]
+
+
 def test_migration_verify_closes_with_complete_evidence(client: TestClient):
     project, evidence = load_demo()
 

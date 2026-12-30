@@ -77,7 +77,9 @@ NO_PROVIDER = """
 import sys
 from fastapi.testclient import TestClient
 from cloudwright_web.app import app
-response = TestClient(app, raise_server_exceptions=False).post(sys.argv[1], content=sys.argv[2])
+response = TestClient(app, raise_server_exceptions=False).post(
+    sys.argv[1], content=sys.argv[2], headers={"Content-Type": "application/json"}
+)
 assert response.status_code == 200, response.status_code
 sys.stdout.write(response.text)
 """

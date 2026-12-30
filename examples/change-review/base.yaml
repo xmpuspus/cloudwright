@@ -1,3 +1,4 @@
+# Baseline for cloudwright check. Compare two web servers here with four in head-saved.yaml.
 name: 3-Tier Web Application
 version: 1
 schema_version: '1.0'

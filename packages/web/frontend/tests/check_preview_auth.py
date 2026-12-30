@@ -355,11 +355,7 @@ class Canvas:
         self.page.wait_for_timeout(600)
 
     def relabel(self, label):
-        self.page.locator('.react-flow__node[data-id="web"]').click()
-        drawer = self.page.get_by_role("complementary", name="Edit ")
-        drawer.get_by_label("Label", exact=True).fill(label)
-        drawer.get_by_role("button", name="Apply", exact=True).click()
-        self.node(label).wait_for()
+        relabel(self, "web", label)
 
     def bar(self):
         return self.page.locator(".summary").inner_text()
@@ -1138,7 +1134,18 @@ def choose(canvas, label, name, text="name: Fixture"):
 def relabel(canvas, node, label):
     canvas.page.locator(f'.react-flow__node[data-id="{node}"]').click()
     drawer = canvas.page.get_by_role("complementary", name="Edit ")
-    drawer.get_by_label("Label", exact=True).fill(label)
+    # The inspector copies the selected component into its inputs after it renders.
+    # Wait for that copy before editing, including when reopening a different node.
+    field = drawer.get_by_label("Label", exact=True)
+    field.wait_for()
+    canvas.page.wait_for_function(
+        """() => {
+          const field = document.getElementById("resource-label");
+          return field && field.closest("[aria-label^='Edit ']")?.getAttribute("aria-label") === "Edit " + field.value;
+        }"""
+    )
+    field.fill(label)
+    assert field.input_value() == label, "the inspector lost the edit before Apply"
     drawer.get_by_role("button", name="Apply", exact=True).click()
     canvas.node(label).wait_for()
 

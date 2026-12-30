@@ -70,11 +70,12 @@ class TerminalRun:
         self.raw.extend(result)
         return bool(result)
 
-    def expect(self, text: str, *, after: int = 0) -> None:
+    def expect(self, text: str, *, after: int = 0, allow_wrap: bool = False) -> None:
         deadline = time.monotonic() + 18
         while time.monotonic() < deadline:
             plain = CONTROL_SEQUENCE.sub(b"", self.raw[after:]).decode(errors="replace")
-            if text in plain:
+            visible = " ".join(plain.split()) if allow_wrap else plain
+            if text in visible:
                 self.events.append({"screen_text": text})
                 return
             if not self._read(0.15) and self.process.poll() is not None:
@@ -120,7 +121,7 @@ def test_required_calm_without_validator_preserves_offline_review_and_exits_unsa
     monkeypatch.setenv("CLOUDWRIGHT_CALM_BIN", str(tmp_path / "missing-calm"))
     terminal = TerminalRun([str(EXAMPLES / "base.yaml"), "--require", "calm-pattern", "--no-color"], 80)
     try:
-        terminal.expect("Policy missing-evidence")
+        terminal.expect("Policy result: missing-evidence.", allow_wrap=True)
         cost = terminal.send(b"3")
         terminal.expect("Monthly total: Unknown", after=cost)
         terminal.expect("Priced subtotal: $575.59", after=cost)
@@ -159,7 +160,7 @@ def test_calm_relationship_round_trip_from_keyboard(tmp_path):
         120,
     )
     try:
-        terminal.expect("Policy violated")
+        terminal.expect("Policy result: violated.", allow_wrap=True)
         terminal.send(b"7")
         terminal.expect("Relationship database-access")
         search = terminal.send(b"/")

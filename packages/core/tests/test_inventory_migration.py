@@ -35,6 +35,21 @@ def mapping_set():
     ]
 
 
+def test_review_exports_preserve_omitted_costs_and_explicit_zeros():
+    review = InventoryReview(inventory_digest="a" * 64, mappings=mapping_set())
+    row = review.mappings[0]
+    row.one_time_cost = 0
+    row.dual_run_months = 0
+    for exported in (review.as_dict(), InventoryReview.from_yaml(review.to_yaml()).as_dict()):
+        first, retained, last = exported["mappings"]
+        assert first["one_time_cost"] == first["dual_run_months"] == 0
+        assert "target_monthly_cost" not in first
+        assert retained == review.mappings[1].model_dump(mode="json")
+        assert {"one_time_cost", "dual_run_months", "target_monthly_cost"}.isdisjoint(last)
+    row.target_monthly_cost = 0
+    assert review.as_dict()["mappings"][0] == row.model_dump(mode="json")
+
+
 def test_unreviewed_inference_stays_visible_and_confirmed_order_is_stable():
     inventory, template = inputs()
     observed_at = inventory.snapshots[0].at
@@ -52,6 +67,9 @@ def test_unreviewed_inference_stays_visible_and_confirmed_order_is_stable():
     confirmed = make_migration_draft(inventory, template, observed_at=observed_at, review=review, now=NOW)
     assessment = MigrationPlanner().plan(confirmed.project)
     assert assessment.transition.complete
+    exported = MigrationProject.model_validate(confirmed.as_dict()["project"])
+    assert MigrationPlanner().plan(exported) == assessment
+    assert exported.omitted_cost_inputs()["frontend-02"] == ["current_monthly_cost"]
     ordered = [action.source_asset_id for wave in assessment.transition.waves for action in wave.actions]
     assert ordered.index("db-01") < ordered.index("frontend-01")
     assert confirmed.project.estate.assets[0].provenance[0].observed_at == "2026-11-01T00:00:00+00:00"

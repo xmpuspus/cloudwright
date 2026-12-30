@@ -168,6 +168,15 @@ class TargetMapping(YamlModel):
     decommission_credit: float = Field(default=0, ge=0, le=MAX_MIGRATION_COST_VALUE)
     attributes: dict[str, Any] = Field(default_factory=dict)
 
+    def omitted_cost_inputs(self) -> list[str]:
+        """Return applicable cost fields whose zero values came from defaults."""
+        if self.disposition == "retain":
+            return []
+        fields = ["one_time_cost"]
+        if self.disposition != "retire":
+            fields.extend(("target_monthly_cost", "dual_run_months"))
+        return [field for field in fields if field not in self.model_fields_set]
+
     @field_validator("rollback")
     @classmethod
     def normalize_rollback(cls, value: str) -> str:
@@ -234,6 +243,30 @@ class MigrationProject(YamlModel):
     estate: EstateSpec
     target: TargetSpec
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    def omitted_cost_inputs(self) -> dict[str, list[str]]:
+        """Group applicable zero assumptions by source asset."""
+        omitted = {
+            asset.id: ["current_monthly_cost"]
+            for asset in self.estate.assets
+            if "current_monthly_cost" not in asset.model_fields_set
+        }
+        for mapping in self.target.mappings:
+            if fields := mapping.omitted_cost_inputs():
+                omitted.setdefault(mapping.source_asset_id, []).extend(fields)
+        return omitted
+
+    def as_dict(self) -> dict[str, Any]:
+        """Keep omitted prices and durations absent in portable project documents."""
+        data = super().as_dict()
+        omitted = self.omitted_cost_inputs()
+        for asset in data["estate"]["assets"]:
+            if "current_monthly_cost" in omitted.get(asset["id"], ()):
+                del asset["current_monthly_cost"]
+        for mapping in data["target"]["mappings"]:
+            for field in omitted.get(mapping["source_asset_id"], ()):
+                mapping.pop(field, None)
+        return data
 
     @model_validator(mode="after")
     def validate_source_references(self) -> Self:

@@ -211,7 +211,10 @@ def _render_assessment(assessment: MigrationAssessment) -> None:
 
     economics = transition.economics
     savings = max(0.0, -economics.monthly_delta)
-    costs = Table(title="Migration economics")
+    title = "Migration economics"
+    if any(warning.startswith(MigrationPlanner.COST_WARNING_PREFIX) for warning in transition.warnings):
+        title += "\nConditional estimates\nMissing inputs treated as zero"
+    costs = Table(title=title)
     costs.add_column("Measure")
     costs.add_column("Amount", justify="right")
     for label, value in (

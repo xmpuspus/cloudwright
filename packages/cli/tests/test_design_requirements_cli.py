@@ -213,8 +213,16 @@ def test_named_gcp_design_uses_the_bundled_template_without_repeating_the_provid
     assert next(item for item in data["requirements"] if item["name"] == "region")["status"] == "met"
 
 
-@pytest.mark.parametrize(("region", "status"), [(None, "met"), ("europe-west1", "met"), ("us-central1", "violated")])
-def test_generated_cli_design_only_constrains_a_supplied_region(monkeypatch, region, status):
+@pytest.mark.parametrize(
+    ("region", "location", "status"),
+    [
+        (None, None, "met"),
+        ("europe-west1", None, "violated"),
+        ("europe-west1", "europe-west1", "met"),
+        ("us-central1", "europe-west1", "violated"),
+    ],
+)
+def test_generated_cli_design_only_constrains_a_supplied_region(monkeypatch, region, location, status):
     from cloudwright_cli.main import app
     from typer.testing import CliRunner
 
@@ -229,7 +237,10 @@ def test_generated_cli_design_only_constrains_a_supplied_region(monkeypatch, reg
             return "Use the Europe region for the job.", {}
 
         def generate_fast(self, messages, system, max_tokens):
-            return _gcp_design("Batch job", "europe-west1"), {}
+            design = json.loads(_gcp_design("Batch job", "europe-west1"))
+            if location:
+                design["components"][0]["config"] = {"location": location}
+            return json.dumps(design), {}
 
     monkeypatch.setattr("cloudwright.designer.get_llm", ModelDouble)
     runner = CliRunner()

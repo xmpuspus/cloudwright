@@ -38,7 +38,15 @@ from cloudwright.providers.gcp import (
 )
 from cloudwright.quantities import PRICING_QUANTITIES
 from cloudwright.registry import ServiceRegistry, get_registry
-from cloudwright.spec import Alternative, ArchSpec, Component, ComponentCost, Connection, CostEstimate
+from cloudwright.spec import (
+    CALM_UNMAPPED_SERVICE,
+    Alternative,
+    ArchSpec,
+    Component,
+    ComponentCost,
+    Connection,
+    CostEstimate,
+)
 
 log = logging.getLogger(__name__)
 
@@ -649,6 +657,7 @@ class CostEngine:
             default_region = azure_resource_group_region(spec)
         region = default_region if isinstance(default_region, str) and default_region else spec_region
         rmult = _region_multiplier(region)
+        require_known = require_known or "calm_import" in spec.metadata
         unsupported_services = {
             comp.id
             for comp in spec.components
@@ -659,7 +668,7 @@ class CostEngine:
         regions_without_prices: set[str] = set()
 
         for comp in spec.components:
-            if comp.id in unmapped:
+            if comp.service == CALM_UNMAPPED_SERVICE or comp.id in unmapped:
                 unpriced_components.append(comp.id)
                 continue
             effective = _apply_profile(comp, workload_profile) if workload_profile else comp
@@ -1131,6 +1140,11 @@ class CostEngine:
         omitted = []
         defaulted = []
         for index, conn in enumerate(spec.connections):
+            source = component_map.get(conn.source)
+            target = component_map.get(conn.target)
+            if any(comp and comp.service == CALM_UNMAPPED_SERVICE for comp in (source, target)):
+                omitted.append(index)
+                continue
             gb = conn.estimated_monthly_gb
             if gb != 0 and (conn.source in _unmapped or conn.target in _unmapped):
                 omitted.append(index)
@@ -1143,12 +1157,10 @@ class CostEngine:
                 defaulted.append(index)
             if gb == 0:
                 continue
-            source = component_map.get(conn.source)
             if not source:
                 continue
             if index in saved_defaults:
                 defaulted.append(index)
-            target = component_map.get(conn.target)
 
             src_provider = (source.provider or spec.provider).lower()
             tgt_provider = (target.provider or spec.provider).lower() if target else src_provider

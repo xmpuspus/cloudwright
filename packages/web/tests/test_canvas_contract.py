@@ -57,7 +57,9 @@ def test_migration_view_names_its_action_and_outcome_for_assistive_technology():
     source = MIGRATION.read_text()
     authentication = (SRC / "lib" / "sessionApiKey.ts").read_text()
 
-    assert "`${apiBase}/migration/demo${query}`" in source
+    assert "`demo?scenario=${demoScenario}`" in source
+    assert "Missing subscriber reconciliation" in source
+    assert "`${apiBase}/migration/${path}`" in source
     assert "fetch(endpoint," in source
     assert "apiKeyRequest(endpoint, key)" in source
     assert '"X-API-Key"' in authentication

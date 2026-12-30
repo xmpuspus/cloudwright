@@ -37,6 +37,7 @@ def test_missing_ph_telco_blocking_observation_stops_closure():
     result = EvidenceEvaluator().evaluate(MigrationPlanner().plan(project), evidence)
 
     assert result.closed is False
+    assert result.passed == 21
     assert result.missing == 1
     assert result.blocking_failures == 1
 
@@ -106,4 +107,5 @@ def test_manufacturing_project_uses_same_kernel_without_telco_pack():
         "wave-3-rollback-ready",
     ]
     assert result.closed is True
+    assert result.passed == 3
     assert all("subscriber" not in criterion.id for criterion in assessment.assurance.criteria)

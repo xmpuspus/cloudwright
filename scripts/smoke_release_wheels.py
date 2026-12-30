@@ -31,6 +31,13 @@ CORE, CLI, WEB, MCP = PACKAGES
 # The check installs these by path, so pip does not notice a wheel that forgets to declare one of them.
 NEEDS = {CLI: {CORE}, WEB: {CORE}, MCP: {CORE, CLI}}
 PROTOCOL = "2025-06-18"
+REVIEW_APP_URI = "ui://cloudwright/review-change.html"
+REVIEW_APP_MIME_TYPE = "text/html;profile=mcp-app"
+_REVIEW_APP_HTML = """
+import json
+from importlib.resources import files
+print(json.dumps(files("cloudwright_mcp").joinpath("static", "review-change.html").read_text(encoding="utf-8")))
+"""
 _VERSIONS = """
 import importlib, json, sys
 from importlib.metadata import version
@@ -206,7 +213,18 @@ def check_web(
                 raise ValueError(f"/{name} answered {status} and differs from the file in the wheel")
 
 
-def check_mcp(command: list, tools: int, *, cwd: Path, env: dict, timeout: float = 60) -> None:
+def installed_review_app(environment: Path, version: str, *, cwd: Path, env: dict) -> str | None:
+    if tuple(map(int, version.split(".")[:2])) < (1, 13):
+        return None
+    html = json.loads(run([environment / "bin/python", "-c", _REVIEW_APP_HTML], cwd=cwd, env=env))
+    if not isinstance(html, str) or not html.strip():
+        raise ValueError("the installed MCP review app is empty")
+    return html
+
+
+def check_mcp(
+    command: list, tools: int, *, cwd: Path, env: dict, timeout: float = 60, review_html: str | None = None
+) -> None:
     pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE}
     with server(command, cwd=cwd, env=env, log=cwd / "mcp.log", **pipes) as process:
         lines: queue.Queue[str] = queue.Queue()
@@ -251,9 +269,35 @@ def check_mcp(command: list, tools: int, *, cwd: Path, env: dict, timeout: float
         if started["protocolVersion"] != PROTOCOL:
             raise ValueError(f"the MCP server answers protocol {started['protocolVersion']}, not {PROTOCOL}")
         send({"method": "notifications/initialized"})
-        names = {tool["name"] for tool in request(2, "tools/list", {})["tools"]}
+        listed = request(2, "tools/list", {})["tools"]
+        names = {tool["name"] for tool in listed}
         if len(names) != tools:
             raise ValueError(f"the MCP server lists {len(names)} tools, the docs state {tools}")
+
+        if review_html is not None:
+            review = next((tool for tool in listed if tool["name"] == "review_change"), {})
+            if ((review.get("_meta") or {}).get("ui") or {}).get("resourceUri") != REVIEW_APP_URI:
+                raise ValueError("the MCP review tool does not link to its app")
+            resources = request(3, "resources/list", {})["resources"]
+            apps = [resource for resource in resources if resource.get("uri") == REVIEW_APP_URI]
+            if len(apps) != 1 or apps[0].get("mimeType") != REVIEW_APP_MIME_TYPE:
+                raise ValueError("the MCP server does not list the review app with the expected MIME type")
+            contents = request(4, "resources/read", {"uri": REVIEW_APP_URI})["contents"]
+            if (
+                len(contents) != 1
+                or contents[0].get("uri") != REVIEW_APP_URI
+                or contents[0].get("mimeType") != REVIEW_APP_MIME_TYPE
+                or contents[0].get("text") != review_html
+            ):
+                raise ValueError("the MCP server response differs from the installed review app")
+
+            # The client offered no UI capability. The review still needs a text result.
+            design = {"name": "Release smoke", "provider": "aws", "region": "us-east-1", "components": []}
+            result = request(5, "tools/call", {"name": "review_change", "arguments": {"head": design}})
+            if result.get("isError") or not any(
+                item.get("type") == "text" and "Policy:" in item.get("text", "") for item in result.get("content", [])
+            ):
+                raise ValueError("the MCP review tool does not return a text summary")
 
 
 def install(environment: Path, wheels: list[Path], label: str, *, cwd: Path, env: dict) -> None:
@@ -301,10 +345,14 @@ def smoke(folder: Path, version: str) -> None:
             )
 
         install(mcp_env, [wheels[CORE], wheels[CLI], wheels[MCP]], "core, CLI and MCP", cwd=work, env=pip_env)
+        with step("installed MCP review app"):
+            review_html = installed_review_app(mcp_env, version, cwd=work, env=env)
         # The MCP Registry starts the package by its name. The docs also tell users to run `cloudwright mcp`.
         for label, command in (("cloudwright-ai-mcp", [MCP]), ("cloudwright mcp", ["cloudwright", "mcp"])):
             with step(label):
-                check_mcp([mcp_env / "bin" / command[0], *command[1:]], tools, cwd=work, env=env)
+                check_mcp(
+                    [mcp_env / "bin" / command[0], *command[1:]], tools, cwd=work, env=env, review_html=review_html
+                )
         install(mcp_env, [wheels[WEB]], "web beside MCP", cwd=work, env=pip_env)
         with step("versions of all four"):
             check_versions(mcp_env, list(PACKAGES), version, cwd=work, env=env)

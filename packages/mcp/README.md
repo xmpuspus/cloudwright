@@ -37,16 +37,18 @@ Or add to your MCP client configuration:
 
 ## Available Tools
 
-- **design**: Generate cloud architecture from natural language
-- **cost**: Estimate monthly infrastructure costs
-- **validate**: Check compliance against HIPAA, PCI-DSS, SOC 2, FedRAMP, GDPR
-- **export**: Export to Terraform, CloudFormation, Mermaid, D2, C4, SBOM
-- **compare**: Compare architectures across cloud providers
+- `design_architecture` generates a cloud architecture from a natural-language request.
+- `estimate_cost` estimates monthly infrastructure costs.
+- `validate_compliance` checks an architecture against HIPAA, PCI DSS, SOC 2, FedRAMP, or GDPR.
+- `export_architecture` exports Terraform, CloudFormation, Mermaid, D2, C4, or an SBOM.
+- `import_calm_architecture` imports a FINOS CALM architecture with a mapping report and recoverable input.
+- `compare_provider_costs` compares estimated costs across cloud providers.
 - **review_architecture**: free, offline scorer + linter + validator critique (no LLM)
-- **review_change**: compare a proposed design with its baseline on cost, changed fields, findings and policy (no LLM)
+- `review_change` compares baseline and proposed ArchSpecs using current prices and lists field changes and findings. Hosts that support MCP Apps can open the read-only diagram, focus a component or connection, and recheck the same inputs. The tool also returns text and structured results over stdio.
 - **scan_compliance_controls**: Map findings to framework control IDs with optional OSCAL 1.1.2 output
-- **plan_infrastructure**: validates the Terraform export by default. Set `run_plan=True` to request a Terraform plan or a Pulumi preview. Both can require cloud credentials. Without it, a Pulumi target does not run. Check `plan_ran` for completion. The tool never applies changes.
+- `plan_infrastructure` validates the Terraform export by default. Set `run_plan=True` to request a Terraform plan or a Pulumi preview. Both can need cloud credentials. Pulumi targets run only when you set `run_plan=True`. Check `plan_ran` for completion. The tool never applies changes.
 - **plan_migration**: builds dependency-ordered waves, supplied-cost economics, and acceptance gates
+- **import_migration_inventory**: builds a draft project and exposes dependencies, mapping gaps, and collection coverage
 - **verify_migration**: rebuilds migration gates and checks evidence for a visible closure decision
 - **chat_create_session**: Create a persistent multi-turn design session
 - **chat_send**: Send a message to an existing session

@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Cloudwright architecture review</title>
+  <style>
+    :root { color-scheme: light dark; font: 15px/1.45 system-ui, sans-serif; color: CanvasText; background: Canvas; }
+    body { margin: 0; }
+    main { padding: 1rem; }
+    header, nav { display: flex; align-items: center; flex-wrap: wrap; gap: .7rem; }
+    header { justify-content: space-between; }
+    h1 { font-size: 1.25rem; margin: 0; }
+    h2 { font-size: 1rem; margin: .7rem 0; }
+    p { margin: .45rem 0; }
+    button { font: inherit; color: inherit; border: 1px solid ButtonBorder; background: ButtonFace; border-radius: .4rem; padding: .3rem .6rem; }
+    button:enabled { cursor: pointer; }
+    code { overflow-wrap: anywhere; }
+    #viewport { border: 1px solid ButtonBorder; border-radius: .6rem; overflow: auto; max-block-size: 24rem; }
+    svg { display: block; inline-size: 100%; min-inline-size: 28rem; background: color-mix(in srgb, CanvasText 4%, Canvas); }
+    .connection { stroke: currentColor; opacity: .6; fill: none; }
+    .edge-hit { stroke: transparent; fill: none; stroke-width: 16; cursor: pointer; }
+    .edge-hit:focus { stroke: Highlight; }
+    .node { cursor: pointer; }
+    .node rect { fill: Canvas; stroke: currentColor; }
+    .node:focus rect { stroke: Highlight; stroke-width: 3; }
+    .node text { fill: currentColor; pointer-events: none; font-size: 12px; }
+    #connections { margin-top: .7rem; }
+    #details { overflow-wrap: anywhere; }
+    dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .3rem 1rem; }
+    dt { font-weight: 600; }
+    dd { margin: 0; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Architecture review</h1>
+      <button id="recheck" type="button" disabled>Recheck</button>
+    </header>
+    <p id="summary" role="status">Waiting for the Cloudwright review.</p>
+    <p id="revision" hidden>Head revision <code></code></p>
+    <section id="overview" aria-label="Architecture graph" hidden>
+      <div id="viewport" tabindex="0" aria-label="Architecture topology">
+        <svg id="graph" role="group" aria-label="Interactive architecture diagram"></svg>
+      </div>
+      <nav id="connections" aria-label="Connections"></nav>
+    </section>
+    <section id="details" aria-labelledby="detail-title" hidden>
+      <button id="back" type="button">Back to diagram</button>
+      <h2 id="detail-title" tabindex="-1"></h2>
+      <dl id="detail-fields"></dl>
+    </section>
+    <p id="status" role="status"></p>
+  </main>
+  <script>
+    const get = (id) => document.getElementById(id);
+    const overview = get("overview");
+    const details = get("details");
+    const summary = get("summary");
+    const status = get("status");
+    const recheck = get("recheck");
+    const graph = get("graph");
+    let hostOrigin = "*";
+    let initialized = false;
+    let input;
+    let lastFocused;
+    let activeRequest;
+    let nextRequest = 2;
+
+    function send(message) {
+      window.parent.postMessage({ jsonrpc: "2.0", ...message }, hostOrigin);
+    }
+
+    function svg(name, attributes) {
+      const node = document.createElementNS("http://www.w3.org/2000/svg", name);
+      for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+      return node;
+    }
+
+    function focusDetail(title, fields, source) {
+      lastFocused = source;
+      overview.hidden = true;
+      details.hidden = false;
+      get("detail-title").textContent = title;
+      const list = get("detail-fields");
+      list.replaceChildren();
+      for (const [key, value] of Object.entries(fields)) {
+        const term = document.createElement("dt");
+        const description = document.createElement("dd");
+        term.textContent = key;
+        description.textContent = value ?? "Unavailable";
+        list.append(term, description);
+      }
+      get("detail-title").focus();
+    }
+
+    function setActivation(element, activate) {
+      element.addEventListener("click", () => activate(element));
+      element.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          activate(element);
+        }
+      });
+    }
+
+    function draw(diagram) {
+      const nodes = [...diagram.nodes].sort((a, b) => a.tier - b.tier);
+      const connections = get("connections");
+      connections.replaceChildren();
+      graph.replaceChildren();
+      const rows = Math.ceil(nodes.length / 3);
+      graph.setAttribute("viewBox", `0 0 600 ${Math.max(96, rows * 100 + 14)}`);
+      const positions = new Map(nodes.map((node, index) => [
+        node.id, { x: 100 + (index % 3) * 200, y: 57 + Math.floor(index / 3) * 100 },
+      ]));
+      const defs = svg("defs", {});
+      const marker = svg("marker", { id: "arrow", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto" });
+      marker.append(svg("path", { d: "M 0 0 L 10 5 L 0 10 z", fill: "currentColor" }));
+      defs.append(marker);
+      graph.append(defs);
+      for (const edge of diagram.edges) {
+        const connection = `${edge.source} → ${edge.target}`;
+        const activate = (element) => focusDetail(connection, {
+          ID: edge.id, Source: edge.source, Target: edge.target, Label: edge.label || null,
+          Protocol: edge.protocol, Port: edge.port, Kind: edge.kind, "Estimated GB/month": edge.estimated_monthly_gb,
+        }, element);
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = edge.label ? `${connection} · ${edge.label}` : connection;
+        button.addEventListener("click", () => activate(button));
+        connections.append(button);
+        const start = positions.get(edge.source);
+        const end = positions.get(edge.target);
+        if (!start || !end) continue;
+        const direction = Math.sign(end.x - start.x);
+        const d = start === end
+          ? `M ${start.x} ${start.y - 21} c 60 -56 -60 -56 0 0`
+          : direction && start.y === end.y
+            ? `M ${start.x + direction * 71} ${start.y} H ${end.x - direction * 71}`
+            : `M ${start.x} ${start.y + Math.sign(end.y - start.y) * 22} L ${end.x} ${end.y - Math.sign(end.y - start.y) * 22}`;
+        const line = svg("path", { class: "connection", d, "marker-end": "url(#arrow)" });
+        const hit = svg("path", { class: "edge-hit", d, role: "button", tabindex: 0, "aria-label": connection });
+        setActivation(hit, activate);
+        graph.append(line, hit);
+      }
+      for (const node of nodes) {
+        const { x, y } = positions.get(node.id);
+        const name = node.label || node.id;
+        const group = svg("g", { class: "node", role: "button", tabindex: 0, "aria-label": `${name} (${node.id})` });
+        const label = svg("text", { x, y: y + 4, "text-anchor": "middle" });
+        label.textContent = name.length > 20 ? `${name.slice(0, 19)}…` : name;
+        group.append(svg("rect", { x: x - 70, y: y - 21, width: 140, height: 42, rx: 8 }), label);
+        setActivation(group, (element) => focusDetail(name, {
+          ID: node.id, Service: node.service, Provider: node.provider, Tier: node.tier,
+        }, element));
+        graph.append(group);
+      }
+    }
+
+    function show(result) {
+      const data = result?.structuredContent;
+      const diagram = data?.diagram;
+      summary.textContent = data?.summary ?? result?.content?.find((item) => item.type === "text")?.text ?? "Review unavailable.";
+      if (!diagram || !Array.isArray(diagram.nodes) || !Array.isArray(diagram.edges)) {
+        overview.hidden = true;
+        details.hidden = true;
+        get("revision").hidden = true;
+        return;
+      }
+      get("revision").querySelector("code").textContent = diagram.git_sha || diagram.revision;
+      get("revision").hidden = false;
+      details.hidden = true;
+      overview.hidden = false;
+      draw(diagram);
+    }
+
+    get("back").addEventListener("click", () => {
+      details.hidden = true;
+      overview.hidden = false;
+      lastFocused?.focus();
+    });
+
+    recheck.addEventListener("click", () => {
+      if (!input || activeRequest) return;
+      const id = nextRequest++;
+      activeRequest = { id, timeout: setTimeout(() => {
+        activeRequest = undefined;
+        recheck.disabled = false;
+        status.textContent = "Recheck timed out. The previous review is still displayed.";
+      }, 15000) };
+      recheck.disabled = true;
+      status.textContent = "Rechecking the architecture…";
+      send({ id, method: "tools/call", params: { name: "review_change", arguments: input } });
+    });
+
+    window.addEventListener("message", (event) => {
+      const message = event.data;
+      if (event.source !== window.parent || message?.jsonrpc !== "2.0") return;
+      if (!initialized) {
+        if (message.id !== 1 || message.result?.protocolVersion !== "2026-01-26") return;
+        hostOrigin = event.origin === "null" ? "*" : event.origin;
+        initialized = true;
+        send({ method: "ui/notifications/initialized" });
+        new ResizeObserver(() => send({ method: "ui/notifications/size-changed", params: {
+          width: document.documentElement.clientWidth, height: Math.ceil(document.body.getBoundingClientRect().height),
+        } })).observe(document.body);
+        return;
+      }
+      if (hostOrigin !== "*" && event.origin !== hostOrigin) return;
+      if (message.method === "ui/notifications/tool-input" && !input) {
+        input = message.params?.arguments;
+        recheck.disabled = !input;
+      } else if (message.method === "ui/notifications/tool-result") {
+        show(message.params);
+      } else if (activeRequest && message.id === activeRequest.id) {
+        clearTimeout(activeRequest.timeout);
+        activeRequest = undefined;
+        recheck.disabled = false;
+        if (message.error || !message.result?.structuredContent) {
+          status.textContent = "Recheck unavailable. The previous review is still displayed.";
+        } else {
+          show(message.result);
+          status.textContent = "Review refreshed.";
+        }
+      } else if (message.method === "ping" || message.method === "ui/resource-teardown") {
+        send({ id: message.id, result: {} });
+      }
+    });
+
+    if (window.parent !== window) send({ id: 1, method: "ui/initialize", params: {
+      protocolVersion: "2026-01-26", appInfo: { name: "Cloudwright review", version: "1.0.0" }, appCapabilities: {},
+    } });
+  </script>
+</body>
+</html>

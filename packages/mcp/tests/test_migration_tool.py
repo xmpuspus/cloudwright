@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+from cloudwright.migration import EvidenceInput, MigrationProject
 from cloudwright.migration.demo import load_demo
 
 
@@ -46,7 +49,21 @@ class TestMigrationTools:
         )
 
         assert result["closed"] is False
+        assert result["passed"] == 21
         assert result["blocking_failures"] == 1
+
+    def test_manufacturing_pair_matches_plan_and_evidence(self, register_tools):
+        import cloudwright_mcp.tools.migration as mod
+
+        examples = Path(__file__).resolve().parents[3] / "examples" / "migrations"
+        project = MigrationProject.from_file(examples / "manufacturing-erp-project.yaml")
+        evidence = EvidenceInput.from_file(examples / "manufacturing-erp-evidence.yaml")
+        tools = register_tools(mod)
+        plan = tools["plan_migration"](project_json=project.as_dict())
+        verified = tools["verify_migration"](project_json=project.as_dict(), evidence_json=evidence.as_dict())
+        assert [wave["order"] for wave in plan["transition"]["waves"]] == [1, 2, 3]
+        assert verified["assessment_id"] == plan["assessment_id"] == evidence.assessment_id
+        assert verified["closed"] and verified["passed"] == 3
 
     def test_invalid_project_returns_error_instead_of_raising(self, register_tools):
         import cloudwright_mcp.tools.migration as mod

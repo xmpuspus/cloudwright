@@ -11,8 +11,9 @@ from typing import Literal
 
 import yaml
 from cloudwright import ArchSpec
+from cloudwright.importer.calm import import_calm_artifacts
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from cloudwright_web.middleware import check_api_key, check_component_limit, check_rate_limit
 
@@ -31,6 +32,14 @@ _FIELD_NAME = re.compile(r"[\w\-\[\]]{1,64}", re.ASCII)
 class OpenSpecRequest(BaseModel):
     document: str
     format: Literal["json", "yaml"]
+
+
+class OpenCalmRequest(BaseModel):
+    original_base64: str = Field(max_length=4 * ((MAX_SPEC_FILE_BYTES + 2) // 3))
+    filename: str = "architecture.json"
+    mapping: dict | None = None
+    node_ids: list[str] | None = None
+    relationship_ids: list[str] | None = None
 
 
 def _too_complex() -> HTTPException:
@@ -155,3 +164,24 @@ async def open_spec(request: Request):
     if len({component.id for component in spec.components}) != len(spec.components):
         raise HTTPException(status_code=422, detail="Component IDs must be unique")
     return {"spec": spec.model_dump(mode="json")}
+
+
+@router.post("/spec/import-calm")
+async def open_calm(request: Request):
+    """Return a selected import and its recoverable CALM artifacts."""
+    check_api_key(request)
+    if error := check_rate_limit(request):
+        return error
+    try:
+        req = OpenCalmRequest.model_validate_json(await request.body())
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid request fields: {_invalid_fields(exc)}") from exc
+    try:
+        result = await asyncio.to_thread(import_calm_artifacts, **req.model_dump())
+        if error := check_component_limit(ArchSpec.model_validate(result["spec"])):
+            return error
+        return result
+    except OSError as exc:
+        raise HTTPException(status_code=422, detail="The local CALM schema map could not be read.") from exc
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

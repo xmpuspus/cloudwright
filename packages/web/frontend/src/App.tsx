@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ArchitectureDiagram from "./components/ArchitectureDiagram";
+import CalmImportPanel from "./components/CalmImportPanel";
 import CostTable from "./components/CostTable";
 import SummaryBar from "./components/SummaryBar";
 import ValidationPanel from "./components/ValidationPanel";
@@ -1123,6 +1124,15 @@ function App() {
 
           {visited.has("spec") && (
             <section className="panel" id="panel-spec" role="tabpanel" aria-labelledby="tab-spec" hidden={activeTab !== "spec"}>
+              <CalmImportPanel apiBase={API_BASE} onOpen={(spec, filename) => {
+                openRef.current?.abort();
+                setFocusNode(null);
+                setEdgeFocus(null);
+                handleSpecChange(spec as unknown as ArchSpec);
+                selectTab("diagram");
+                setAnnouncement(`Opened ${filename}.`);
+                requestAnimationFrame(() => tabRefs.current.diagram?.focus());
+              }} />
               {currentSpec
                 ? <SpecPanel spec={currentSpec as ArchSpec & { boundaries?: { id: string; kind: string; label?: string; component_ids: string[] }[] }} yaml={lastYaml} apiBase={API_BASE} />
                 : panelPlaceholder("the spec view")}

@@ -116,6 +116,24 @@ def export_spec(
     With ``strict``, an SVG export raises ``D2Error`` instead of returning an error comment.
     """
     fmt = fmt.lower().strip()
+    if fmt in {
+        "terraform",
+        "opentofu",
+        "tofu",
+        "pulumi-ts",
+        "pulumi-typescript",
+        "pulumi-python",
+        "pulumi-py",
+        "cloudformation",
+        "cfn",
+    }:
+        from cloudwright.spec import CALM_UNMAPPED_SERVICE
+
+        unmapped = [comp.id for comp in spec.components if comp.service == CALM_UNMAPPED_SERVICE]
+        if unmapped:
+            raise ValueError(f"CALM nodes without deployment mappings cannot export to IaC: {', '.join(unmapped)}")
+        if "calm_import" in spec.metadata and not spec.components:
+            raise ValueError("CALM architecture has no mapped deployment components to export to IaC")
 
     if fmt == "calm":
         from cloudwright.exporter.calm import project

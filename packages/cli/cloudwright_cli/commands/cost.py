@@ -40,7 +40,7 @@ def cost(
     ] = False,
     focus: Annotated[
         bool,
-        typer.Option("--focus", help="Export modeled monthly costs as FOCUS 1.0 CSV."),
+        typer.Option("--focus", help="Output forecast rows with legacy FOCUS CSV columns."),
     ] = False,
     output: Annotated[
         Path | None,
@@ -80,7 +80,7 @@ def cost(
         csv_text = to_focus_csv(spec.cost_estimate, pricing_tier=tier)
         if output:
             output.write_text(csv_text, encoding="utf-8")
-            console.print(f"FOCUS CSV written to {output}")
+            console.print(f"Forecast CSV written to {output}")
         else:
             sys.stdout.write(csv_text)
         err_console.print("FOCUS CSV amounts are modeled estimates, not invoiced charges.")

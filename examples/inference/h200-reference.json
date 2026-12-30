@@ -1,0 +1,31 @@
+{
+  "workload": {
+    "successes": 65700000,
+    "period_hours": 730,
+    "input_tokens_per_attempt": 512,
+    "output_tokens_per_attempt": 128,
+    "attempts_per_success": 1,
+    "cached_input_fraction": 0,
+    "peak_multiplier": 1,
+    "latency_limits": {
+      "ttft_p99_ms": 2000,
+      "tpot_p99_ms": 100
+    }
+  },
+  "hosted": {
+    "source": "DeepInfra Meta-Llama-3.1-8B-Instruct-Turbo",
+    "as_of": "2026-12-14",
+    "currency": "USD",
+    "input_per_million": "0.02",
+    "output_per_million": "0.04"
+  },
+  "gpu": {
+    "source": "Runpod H200",
+    "as_of": "2026-12-14",
+    "currency": "USD",
+    "hourly_rate_per_replica": "5.29",
+    "billed_hours": 730,
+    "replicas": 1,
+    "busy_fraction": "0.9"
+  }
+}

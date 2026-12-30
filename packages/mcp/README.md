@@ -38,7 +38,9 @@ Or add to your MCP client configuration:
 ## Available Tools
 
 - `design_architecture` generates a cloud architecture from a natural-language request.
-- `estimate_cost` estimates monthly infrastructure costs.
+- `estimate_cost` forecasts monthly infrastructure charges.
+- **reconcile_aws_focus**: Match explicitly supplied AWS FOCUS charges to a scoped forecast and return a redacted report
+- **compare_inference_costs**: Compare hosted and GPU rates and assess the supplied capacity and latency limits
 - `validate_compliance` checks an architecture against HIPAA, PCI DSS, SOC 2, FedRAMP, or GDPR.
 - `export_architecture` exports Terraform, CloudFormation, Mermaid, D2, C4, or an SBOM.
 - `import_calm_architecture` imports a FINOS CALM architecture with a mapping report and recoverable input.

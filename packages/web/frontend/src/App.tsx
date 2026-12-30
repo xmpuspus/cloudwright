@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ArchitectureDiagram from "./components/ArchitectureDiagram";
 import CalmImportPanel from "./components/CalmImportPanel";
+import { BillingReconciliation } from "./components/BillingReconciliation";
 import CostTable from "./components/CostTable";
+import { InferencePanel } from "./components/InferencePanel";
 import SummaryBar from "./components/SummaryBar";
 import ValidationPanel from "./components/ValidationPanel";
 import CompliancePanel from "./components/CompliancePanel";
@@ -1073,6 +1075,8 @@ function App() {
               {!currentSpec ? panelPlaceholder("the cost breakdown") : currentSpec.cost_estimate
                 ? <CostTable estimate={currentSpec.cost_estimate} />
                 : <EmptyState icon="layers" title={analyzing || busy ? "Estimating the price..." : "No price for this design."} hint={priceError} />}
+              <BillingReconciliation apiBase={API_BASE} />
+              <InferencePanel apiBase={API_BASE} />
             </section>
           )}
 

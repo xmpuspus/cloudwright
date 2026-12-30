@@ -16,6 +16,7 @@ from cloudwright_cli.commands.drift_cmd import drift
 from cloudwright_cli.commands.export import export
 from cloudwright_cli.commands.import_cmd import import_infra
 from cloudwright_cli.commands.import_live_cmd import import_live
+from cloudwright_cli.commands.inference_cmd import inference_cost
 from cloudwright_cli.commands.init_cmd import init
 from cloudwright_cli.commands.integrate_cmd import integrate
 from cloudwright_cli.commands.lint_cmd import lint
@@ -24,6 +25,7 @@ from cloudwright_cli.commands.migrate_cmd import migrate_app
 from cloudwright_cli.commands.modify_cmd import modify
 from cloudwright_cli.commands.plan_cmd import plan
 from cloudwright_cli.commands.policy import policy
+from cloudwright_cli.commands.reconcile_cost import reconcile_cost
 from cloudwright_cli.commands.refresh_cmd import refresh
 from cloudwright_cli.commands.review_cmd import review
 from cloudwright_cli.commands.schema_cmd import schema
@@ -70,6 +72,8 @@ def main(
 
 app.command()(cloudwright_command()(design))
 app.command()(cloudwright_command()(cost))
+app.command()(cloudwright_command()(reconcile_cost))
+app.command()(cloudwright_command()(inference_cost))
 app.command()(cloudwright_command()(compare))
 app.command()(cloudwright_command()(validate))
 app.command()(cloudwright_command()(export))

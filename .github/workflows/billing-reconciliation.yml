@@ -1,0 +1,81 @@
+name: Billing reconciliation
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/billing-reconciliation.yml
+      - examples/finops-reconciliation/**
+      - packages/core/**
+      - packages/cli/**
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/billing-reconciliation.yml
+      - examples/finops-reconciliation/**
+      - packages/core/**
+      - packages/cli/**
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  public-focus-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install candidate CLI
+        run: python -m pip install ./packages/core ./packages/cli
+      - name: Verify reconciled public billing excerpts
+        run: |
+          mkdir -p "$RUNNER_TEMP/billing-reports"
+          fixture=examples/finops-reconciliation
+          for sample in aws-four aws-sample; do
+            cloudwright --json reconcile-cost "$fixture/aws-mapping.json" \
+              --actual "$fixture/$sample.csv" > "$RUNNER_TEMP/billing-reports/$sample.json"
+          done
+          python - <<'PY'
+          import json
+          import os
+          from decimal import Decimal
+          from pathlib import Path
+
+          reports = Path(os.environ["RUNNER_TEMP"]) / "billing-reports"
+          source = Path("examples/finops-reconciliation")
+          mapping = json.loads((source / "aws-mapping.json").read_text())
+          identifiers = [item["resource_id"] for item in mapping["mappings"]]
+          identifiers.extend(mapping["scope"][key] for key in ("billing_account_id", "sub_account_id"))
+          tests = [
+              ("aws-four", 4, "2.6343", "3"),
+              ("aws-sample", 225, "13.61648254970", "13"),
+          ]
+          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
+              summary.write("### AWS FOCUS public excerpts\n\n")
+              summary.write("| Excerpt | Rows | Billed USD | Effective USD | Coverage |\n")
+              summary.write("| --- | ---: | ---: | ---: | --- |\n")
+              for name, rows, billed, effective in tests:
+                  document = (reports / f"{name}.json").read_text()
+                  report = json.loads(document)["data"]
+                  assert all(identifier not in document for identifier in identifiers), "Report exposed identifiers"
+                  assert report["coverage"] == "partial"
+                  assert report["total"]["actual_rows"] == rows
+                  assert Decimal(report["total"]["billed"]) == Decimal(billed)
+                  assert Decimal(report["total"]["effective"]) == Decimal(effective)
+                  if name == "aws-four":
+                      assert Decimal(report["matched"]["billed"]) == Decimal("3.624")
+                      assert Decimal(report["unmatched"]["billed"]) == Decimal("-0.9897")
+                  summary.write(f"| {name} | {rows} | {billed} | {effective} | partial |\n")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: billing-reconciliation-public-fixtures
+          path: ${{ runner.temp }}/billing-reports/*.json
+          if-no-files-found: error
+          retention-days: 7

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-30
+
+- Reconcile local AWS FOCUS extracts with scoped forecasts in the CLI, terminal, canvas, API or MCP. Reports show billed and effective charges separately, keep signed credits, and show matched and unmatched amounts.
+- Report forecast error from comparable actual charges. The benchmark includes signed variance, absolute error, sample size, coverage and per-component error alongside the budget result.
+- Compare dated hosted and GPU rates for the same inference workload. Check throughput, concurrency, latency and whether the supplied capacity can support the modeled price crossing.
+- Mark the FOCUS-style CSV from `cost --focus` as a forecast. The AWS actuals reader rejects current and older Cloudwright projections.
+
 ## [1.13.0] - 2026-12-30
 
 - Edit migration projects and evidence as YAML or JSON in the browser. Download the inputs and assessment, then recheck closure against the current revision.

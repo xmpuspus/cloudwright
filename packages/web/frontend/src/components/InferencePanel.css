@@ -1,0 +1,9 @@
+.inference { border-top: 1px solid var(--border); }
+.inference__form, .inference__report { display: grid; gap: var(--space-4); margin-top: var(--space-4); }
+.inference__form input { display: block; max-width: 100%; margin-top: var(--space-1); }
+.inference__form button, .inference__report button { justify-self: start; }
+.inference__cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: var(--space-3); }
+.inference__report section, .inference__report details { border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--space-3); background: var(--surface); }
+.inference__report dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); margin: var(--space-2) 0; }
+.inference__report dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.inference__report p + h3 { margin-top: var(--space-3); }

@@ -14,6 +14,7 @@ from cloudwright.cost import MAX_COMPARISON_PROVIDERS, VALID_WORKLOAD_PROFILES, 
 from cloudwright.design_constraints import PRICING_TIERS, assess_design, saved_design_options
 from cloudwright.errors import SpecValueError
 from cloudwright.providers import PROVIDERS
+from cloudwright.reconciliation import ReconciliationInputError, read_reconciliation_submission, reconcile_aws_focus
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
@@ -172,3 +173,17 @@ async def cost(req: CostRequest, request: Request):
     except Exception as e:
         log.exception("Cost endpoint failed")
         raise HTTPException(status_code=500, detail="Internal server error") from e
+
+
+@router.post("/cost/reconcile")
+async def reconcile_cost(request: Request):
+    check_api_key(request)
+    if err := check_rate_limit(request):
+        return err
+    raw = await request.body()
+    try:
+        submission = read_reconciliation_submission(raw)
+        report = await asyncio.to_thread(reconcile_aws_focus, submission.csv_sources, submission.mapping)
+    except ReconciliationInputError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return report.model_dump(mode="json")

@@ -160,7 +160,40 @@ cloudwright cost spec.yaml --compare gcp,azure
 cloudwright cost spec.yaml --pricing-tier reserved_1yr
 ```
 
----
+### `reconcile-cost`
+
+Read one or more local AWS FOCUS extracts and a JSON manifest containing the billing scope,
+resource mappings and forecasts. The manifest declares one AWS billing account and sub-account,
+region, period and currency. Repeat `--actual` for disjoint extracts. Unknown or unmatched inputs
+stay visible in the report. Duplicate rows and invalid scope produce a nonzero exit.
+
+```bash
+cloudwright --json reconcile-cost examples/finops-reconciliation/aws-mapping.json \
+  --actual examples/finops-reconciliation/aws-four.csv
+```
+
+The report identifies billed and effective amounts, reconciliation coverage and variance. Omit
+`--json` for terminal tables. [Billing reconciliation](finops-reconciliation.md)
+
+### `inference-cost`
+
+Compare the forecast cost of a workload at dated hosted and GPU rates. Supply `--mlperf-result`
+with `--measurement-source` to use an independent local GPU result. Use `--max-in-flight` for an
+explicit per-GPU concurrency assumption when the workload comparison needs it.
+
+```bash
+cloudwright --json inference-cost examples/inference/synthetic.json
+```
+
+The report preserves its pricing inputs, assumption coverage, and separate theoretical and
+feasible crossings. [Inference costs](inference-costs.md)
+
+### Billing and inference in `tui`
+
+In Cost, inspect the architecture forecast alongside a supplied billing or inference comparison.
+Use `--billing-map` with `--billing-actual`, and use `--inference-workload` for an inference
+comparison. Add `--inference-mlperf`, `--inference-source`, and optionally
+`--inference-max-in-flight` for the GPU measurement. [Billing reconciliation](finops-reconciliation.md) · [Inference costs](inference-costs.md)
 
 ## Validate and compliance
 
@@ -815,7 +848,7 @@ Full per-harness matrix in [integrations.md](integrations.md).
 | `compliance` | `--oscal` / `-O` | Also emit an OSCAL 1.1.2 component-definition JSON (to `<output>.oscal.json` when `--output` is set, else stdout). |
 | `compliance` | `--traceability` | Print the chain component -> Terraform resource -> framework control ID -> status. |
 | `cost` | `--carbon` | Include a design-time carbon (kg CO2e/month) estimate. |
-| `cost` | `--focus` | Export modeled monthly costs as CSV (`-o file.csv` or stdout). The FOCUS `BilledCost` and `EffectiveCost` columns contain estimates. Stderr reports unpriced components and omitted transfers. |
+| `cost` | `--focus` | Export monthly estimates as CSV (`-o file.csv` or stdout). `BilledCost` and `EffectiveCost` contain estimates and `CostBasis` marks each row as a forecast. Stderr reports unpriced components and omitted transfers. |
 | `export` | `--format opentofu` | Alias for the Terraform HCL target (OpenTofu-compatible). `tofu`/`terraform` for `plan` is auto-detected; override with `CLOUDWRIGHT_TF_BINARY`. |
 | `drift` | `--remediate` | Turn detected drift into a read-only remediation preview: diff -> cost delta -> quality delta -> terraform/tofu plan. |
 

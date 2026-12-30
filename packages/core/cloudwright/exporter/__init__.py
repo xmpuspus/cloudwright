@@ -25,6 +25,7 @@ FORMATS = (
     "svg",
     "png",
     "c4",
+    "calm",
     "sbom",
     "aibom",
     "compliance",
@@ -116,7 +117,24 @@ def export_spec(
     """
     fmt = fmt.lower().strip()
 
-    # Validate all component configs before exporting (prevents injection in any format)
+    if fmt == "calm":
+        from cloudwright.exporter.calm import project
+
+        projection = project(spec)
+        content = projection.to_json()
+        if output_dir:
+            _write_dir(
+                output_dir,
+                {
+                    "architecture.calm.json": content,
+                    "relationships.calm-map.json": projection.relationships.model_dump_json(indent=2) + "\n",
+                },
+            )
+        elif output:
+            Path(output).write_text(content, encoding="utf-8")
+        return content
+
+    # Preserve shared configuration validation for the existing exporters.
     for comp in spec.components:
         validate_export_config(comp.config, path=f"component[{comp.id}].config")
     if fmt in _INFRASTRUCTURE_FORMATS:

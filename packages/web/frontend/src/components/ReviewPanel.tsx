@@ -1,7 +1,9 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { parseApiError } from "../lib/apiError";
 import { openSpec } from "../lib/openSpec";
+import { pricingOptions } from "../lib/pricingOptions";
 import { fetchWithApiKey } from "../lib/sessionApiKey";
+import CorrectionPanel from "./CorrectionPanel";
 import EmptyState from "./EmptyState";
 import FileButton from "./FileButton";
 import FindingCard from "./FindingCard";
@@ -31,12 +33,22 @@ interface Price {
   unpriced_components: string[];
 }
 
+interface CalmDiagnostic {
+  subject: string;
+  expected: [string, string];
+  actual: [string, string];
+  connection_index: number | null;
+}
+
+type CalmPolicy = "off" | "advisory" | "required";
+
 interface ChangeReview {
   changes: { path: string[]; subject: string; operation: string; before: unknown; after: unknown }[];
   findings: { id: string; disposition: string; before: CritiqueFinding | null; after: CritiqueFinding | null }[];
   cost: { base: Price | null; head: Price; delta_monthly: number | null; delta_basis?: string | null };
   checks: { name: string; status: string; reason: string }[];
   decision: string;
+  calm?: { pattern: { diagnostics: CalmDiagnostic[] } } | null;
 }
 
 interface Row {
@@ -47,7 +59,7 @@ interface Row {
 
 interface Baseline {
   name: string;
-  spec: unknown;
+  spec: Record<string, unknown>;
 }
 
 interface Result {
@@ -56,6 +68,7 @@ interface Result {
   designKey: string;
   baseline: Baseline | null;
   wellArchitected: boolean;
+  calmPolicy: CalmPolicy;
   single?: CritiqueReport;
   change?: ChangeReview;
 }
@@ -74,9 +87,11 @@ interface ReviewPanelProps {
   /** The design as JSON, without its price and node positions. */
   designKey: string;
   focus: string | null;
+  focusEdge: string | null;
   /** The tab is open. A hidden tab does not ask the server again. */
   active: boolean;
   onFocus: (component: string | null) => void;
+  onFocusEdge: (edge: string) => void;
 }
 
 const STATES: Record<string, string> = {
@@ -122,7 +137,11 @@ function priceText(price: Price | null) {
   return "price unknown";
 }
 
-function ChangeSummary({ change }: { change: ChangeReview }) {
+function ChangeSummary({ change, inspectEdge, edgeRef }: {
+  change: ChangeReview;
+  inspectEdge: (diagnostic: CalmDiagnostic) => void;
+  edgeRef: (subject: string, button: HTMLButtonElement | null) => void;
+}) {
   const { base, head, delta_monthly, delta_basis } = change.cost;
   const basis = delta_basis === "priced-subtotal" ? " in priced subtotals" : "";
   const preview = change.checks.find(({ name }) => name === "preview");
@@ -135,6 +154,21 @@ function ChangeSummary({ change }: { change: ChangeReview }) {
         <div><dt>Policy result</dt><dd>{change.decision === "advisory" ? "advisory, no policy set" : change.decision}</dd></div>
         <div><dt>Preview</dt><dd>{!preview || preview.status === "skipped" ? "not run" : preview.status}</dd></div>
       </dl>
+      {change.calm?.pattern.diagnostics.map((diagnostic) => (
+        <div className="callout" key={diagnostic.subject}>
+          <p><code>{diagnostic.subject}</code> expects {diagnostic.expected.join(" → ")}. Observed {diagnostic.actual.join(" → ")}.</p>
+          {diagnostic.connection_index !== null && (
+            <button
+              className="btn btn--sm"
+              ref={(button) => edgeRef(diagnostic.subject, button)}
+              onClick={() => inspectEdge(diagnostic)}
+              aria-label={`Inspect edge ${diagnostic.subject}`}
+            >
+              Inspect edge
+            </button>
+          )}
+        </div>
+      ))}
       {([["Baseline", base], ["Current", head]] as const).map(([label, price]) => (
         price && price.unpriced_components.length > 0 && (
           <p key={label}>{label}, price unknown: {price.unpriced_components.join(", ")}</p>
@@ -154,8 +188,9 @@ function ChangeSummary({ change }: { change: ChangeReview }) {
   );
 }
 
-export default function ReviewPanel({ apiBase, designKey, focus, active, onFocus }: ReviewPanelProps) {
+export default function ReviewPanel({ apiBase, designKey, focus, focusEdge, active, onFocus, onFocusEdge }: ReviewPanelProps) {
   const [wellArchitected, setWellArchitected] = useState(false);
+  const [calmPolicy, setCalmPolicy] = useState<CalmPolicy>("off");
   const [asked, setAsked] = useState(0);
   const [baseline, setBaseline] = useState<Baseline | null>(null);
   const [result, setResult] = useState<Result | null>(null);
@@ -168,11 +203,15 @@ export default function ReviewPanel({ apiBase, designKey, focus, active, onFocus
   const runButton = useRef<HTMLButtonElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
   const rowButtons = useRef(new Map<string, HTMLButtonElement>());
+  const inspectedEdge = useRef<{ subject: string; scrollTop: number } | null>(null);
+  const edgeButtons = useRef(new Map<string, HTMLButtonElement>());
   const opening = useRef<File | null>(null);
+  const design = useMemo(() => JSON.parse(designKey) as Record<string, unknown>, [designKey]);
+  const compare = baseline !== null || calmPolicy !== "off";
 
   // A result for an older design, baseline or option never shows.
   const current = result && result.designKey === designKey && result.baseline === baseline &&
-    result.wellArchitected === wellArchitected ? result : null;
+    result.wellArchitected === wellArchitected && result.calmPolicy === calmPolicy ? result : null;
   const rows = current ? rowsOf(current) : [];
   const gap = current && gapOf(current);
   const shown = rows.filter(({ finding, state }) => {
@@ -192,23 +231,29 @@ export default function ReviewPanel({ apiBase, designKey, focus, active, onFocus
     setError(null);
     const timer = window.setTimeout(async () => {
       try {
-        const design = JSON.parse(designKey);
-        const response = await fetchWithApiKey(`${apiBase}/review${baseline ? "/change" : ""}`, {
+        const response = await fetchWithApiKey(`${apiBase}/review${compare ? "/change" : ""}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(baseline
-            ? { base: baseline.spec, head: design, well_architected: wellArchitected }
+          body: JSON.stringify(compare
+            ? {
+              base: baseline?.spec ?? null,
+              head: design,
+              well_architected: wellArchitected,
+              calm: calmPolicy !== "off",
+              requirements: calmPolicy === "required" ? ["calm-pattern"] : [],
+              ...pricingOptions(design.metadata),
+            }
             : { spec: design, well_architected: wellArchitected }),
           signal: controller.signal,
         });
         // A pricing failure still returns the changes and findings.
-        const partial = baseline && response.status === 503 ? await response.clone().json().catch(() => null) : null;
+        const partial = compare && response.status === 503 ? await response.clone().json().catch(() => null) : null;
         if (!response.ok && !partial?.review) throw new Error(await parseApiError(response));
         const data = partial ?? await response.json();
         if (controller.signal.aborted) return;
         setResult({
-          asked, designKey, baseline, wellArchitected,
-          ...(baseline ? { change: data.review as ChangeReview } : { single: data as CritiqueReport }),
+          asked, designKey, baseline, wellArchitected, calmPolicy,
+          ...(compare ? { change: data.review as ChangeReview } : { single: data as CritiqueReport }),
         });
       } catch (e) {
         if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Review failed");
@@ -220,7 +265,17 @@ export default function ReviewPanel({ apiBase, designKey, focus, active, onFocus
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [active, apiBase, asked, baseline, designKey, wellArchitected]);
+  }, [active, apiBase, asked, baseline, calmPolicy, compare, design, designKey, wellArchitected]);
+
+  useEffect(() => {
+    if (!active || focusEdge || !inspectedEdge.current || (!current && !error)) return;
+    const { subject, scrollTop } = inspectedEdge.current;
+    const button = edgeButtons.current.get(subject);
+    (button ?? runButton.current)?.focus({ preventScroll: true });
+    const scroller = panel.current?.parentElement;
+    if (button && scroller) scroller.scrollTop = scrollTop;
+    inspectedEdge.current = null;
+  }, [active, current, error, focusEdge]);
 
   // Back on the list: return to the row, or to the next one if a fix removed it.
   useEffect(() => {
@@ -258,6 +313,7 @@ export default function ReviewPanel({ apiBase, designKey, focus, active, onFocus
   }, [reportLevel]);
 
   const clearSelection = () => {
+    inspectedEdge.current = null;
     setSelected(null);
     setNotice("");
     onFocus(null);
@@ -279,11 +335,26 @@ export default function ReviewPanel({ apiBase, designKey, focus, active, onFocus
     onFocus(onDiagram);
   };
 
+  const inspectEdge = (diagnostic: CalmDiagnostic) => {
+    const index = diagnostic.connection_index;
+    if (index === null) return;
+    const connections = design.connections as { source: string; target: string }[] | undefined;
+    const edge = connections?.[index];
+    if (!edge || edge.source !== diagnostic.actual[0] || edge.target !== diagnostic.actual[1]) {
+      setNotice("The reported relationship is unavailable in this revision.");
+      return;
+    }
+    setSelected(null);
+    setNotice("");
+    inspectedEdge.current = { subject: diagnostic.subject, scrollTop: panel.current?.parentElement?.scrollTop ?? 0 };
+    onFocusEdge(`edge:${edge.source}:${edge.target}:${index}`);
+  };
+
   const openBaseline = async (file: File) => {
     opening.current = file;
     setError(null);
     try {
-      const spec = await openSpec<unknown>(apiBase, file);
+      const spec = await openSpec<Record<string, unknown>>(apiBase, file);
       // A second file or a removal is newer than this answer.
       if (opening.current !== file) return;
       clearSelection();
@@ -295,7 +366,7 @@ export default function ReviewPanel({ apiBase, designKey, focus, active, onFocus
 
   return (
     <div className="panel__body" ref={panel}>
-      <h2 className="panel__title">{baseline ? "Change Review" : "Architecture Review"}</h2>
+      <h2 className="panel__title">{compare ? "Change Review" : "Architecture Review"}</h2>
       <p className="panel__lede">
         The scorer, the linter and the validator merged into one severity-ranked report. Runs
         offline, with no LLM call. Open a baseline file to compare the design with it.
@@ -326,6 +397,22 @@ export default function ReviewPanel({ apiBase, designKey, focus, active, onFocus
         />
         Include Well-Architected checks
       </label>
+      <label className="review-options">
+        CALM pattern
+        <select
+          value={calmPolicy}
+          className="field"
+          onChange={(event) => {
+            clearSelection();
+            setCalmPolicy(event.target.value as CalmPolicy);
+          }}
+        >
+          <option value="off">Off</option>
+          <option value="advisory">Advisory</option>
+          <option value="required">Required</option>
+        </select>
+      </label>
+      {active && <CorrectionPanel spec={design} baseline={baseline?.spec ?? null} apiBase={apiBase} revision={designKey} />}
 
       <div>
         <button
@@ -361,7 +448,16 @@ export default function ReviewPanel({ apiBase, designKey, focus, active, onFocus
 
       {gap && <p className="callout" role="status">{gap}</p>}
 
-      {current?.change && <ChangeSummary change={current.change} />}
+      {current?.change && (
+        <ChangeSummary
+          change={current.change}
+          inspectEdge={inspectEdge}
+          edgeRef={(subject, button) => {
+            if (button) edgeButtons.current.set(subject, button);
+            else edgeButtons.current.delete(subject);
+          }}
+        />
+      )}
       {current?.single && (
         <div className="stat-grid" style={{ margin: "var(--space-6) 0 var(--space-5)" }}>
           <div className="stat">

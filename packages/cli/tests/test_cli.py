@@ -182,6 +182,26 @@ class TestDiffCommand:
         assert result.exit_code == 0
         assert "No changes" in result.output or "no change" in result.output.lower()
 
+    def test_diff_shows_connection_only_change_and_preserves_json(self, spec_file: Path, tmp_path: Path):
+        edited = tmp_path / "connection.yaml"
+        edited.write_text(_SPEC_YAML.replace("port: 5432", "port: 5433"), encoding="utf-8")
+        human = runner.invoke(app, ["diff", str(spec_file), str(edited)])
+        assert human.exit_code == 0
+        assert "web → db [port] 5432 → 5433" in human.output
+        assert "No changes detected" not in human.output
+        machine = runner.invoke(app, ["--json", "diff", str(spec_file), str(edited)])
+        assert machine.exit_code == 0
+        assert json.loads(machine.stdout)["data"]["diff"]["connection_changes"] == [
+            {
+                "change_type": "changed",
+                "source": "web",
+                "target": "db",
+                "field": "port",
+                "old_value": "5432",
+                "new_value": "5433",
+            }
+        ]
+
 
 class TestCatalogSubcommands:
     def test_catalog_help(self):

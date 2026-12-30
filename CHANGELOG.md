@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-30
+
+- Review two designs in the terminal. Search for a finding, inspect it and return to the same row.
+- Export a FINOS CALM 1.3 architecture with stable relationship IDs. Check the schema and the approved pattern separately.
+- Compare the cost of corrections against the budget, minimum capacity and transfer assumptions.
+- Review a saved Terraform JSON plan for the proposed revision. The report counts replacements once and identifies gaps in coverage.
+
 ## [1.11.0] - 2026-12-30
 
 ### Compare a change with its baseline

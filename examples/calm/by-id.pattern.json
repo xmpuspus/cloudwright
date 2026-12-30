@@ -1,0 +1,277 @@
+{
+  "$schema": "https://calm.finos.org/release/1.3/meta/calm.json",
+  "$id": "https://example.org/cloudwright/by-id.pattern.json",
+  "title": "Three-tier application with dedicated database access",
+  "description": "Require four named nodes, their types and the three specific connections by ID. Array order and server count may vary.",
+  "type": "object",
+  "required": [
+    "nodes",
+    "relationships"
+  ],
+  "properties": {
+    "nodes": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "https://calm.finos.org/release/1.3/meta/core.json#/defs/node",
+            "type": "object",
+            "properties": {
+              "unique-id": {
+                "const": "cdn"
+              },
+              "node-type": {
+                "const": "network"
+              }
+            },
+            "required": [
+              "unique-id",
+              "node-type"
+            ]
+          },
+          {
+            "$ref": "https://calm.finos.org/release/1.3/meta/core.json#/defs/node",
+            "type": "object",
+            "properties": {
+              "unique-id": {
+                "const": "alb"
+              },
+              "node-type": {
+                "const": "network"
+              }
+            },
+            "required": [
+              "unique-id",
+              "node-type"
+            ]
+          },
+          {
+            "$ref": "https://calm.finos.org/release/1.3/meta/core.json#/defs/node",
+            "type": "object",
+            "properties": {
+              "unique-id": {
+                "const": "web"
+              },
+              "node-type": {
+                "const": "service"
+              }
+            },
+            "required": [
+              "unique-id",
+              "node-type"
+            ]
+          },
+          {
+            "$ref": "https://calm.finos.org/release/1.3/meta/core.json#/defs/node",
+            "type": "object",
+            "properties": {
+              "unique-id": {
+                "const": "db"
+              },
+              "node-type": {
+                "const": "database"
+              }
+            },
+            "required": [
+              "unique-id",
+              "node-type"
+            ]
+          }
+        ]
+      },
+      "allOf": [
+        {
+          "contains": {
+            "type": "object",
+            "properties": {
+              "unique-id": {
+                "const": "cdn"
+              }
+            },
+            "required": [
+              "unique-id"
+            ]
+          }
+        },
+        {
+          "contains": {
+            "type": "object",
+            "properties": {
+              "unique-id": {
+                "const": "alb"
+              }
+            },
+            "required": [
+              "unique-id"
+            ]
+          }
+        },
+        {
+          "contains": {
+            "type": "object",
+            "properties": {
+              "unique-id": {
+                "const": "web"
+              }
+            },
+            "required": [
+              "unique-id"
+            ]
+          }
+        },
+        {
+          "contains": {
+            "type": "object",
+            "properties": {
+              "unique-id": {
+                "const": "db"
+              }
+            },
+            "required": [
+              "unique-id"
+            ]
+          }
+        }
+      ]
+    },
+    "relationships": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "https://calm.finos.org/release/1.3/meta/core.json#/defs/relationship",
+            "type": "object",
+            "properties": {
+              "unique-id": {
+                "const": "public-ingress"
+              },
+              "relationship-type": {
+                "const": {
+                  "connects": {
+                    "source": {
+                      "node": "cdn"
+                    },
+                    "destination": {
+                      "node": "alb"
+                    }
+                  }
+                }
+              },
+              "protocol": {
+                "const": "HTTPS"
+              }
+            },
+            "required": [
+              "unique-id",
+              "relationship-type",
+              "protocol"
+            ]
+          },
+          {
+            "$ref": "https://calm.finos.org/release/1.3/meta/core.json#/defs/relationship",
+            "type": "object",
+            "properties": {
+              "unique-id": {
+                "const": "web-request"
+              },
+              "relationship-type": {
+                "const": {
+                  "connects": {
+                    "source": {
+                      "node": "alb"
+                    },
+                    "destination": {
+                      "node": "web"
+                    }
+                  }
+                }
+              },
+              "protocol": {
+                "const": "HTTP"
+              }
+            },
+            "required": [
+              "unique-id",
+              "relationship-type",
+              "protocol"
+            ]
+          },
+          {
+            "$ref": "https://calm.finos.org/release/1.3/meta/core.json#/defs/relationship",
+            "type": "object",
+            "properties": {
+              "unique-id": {
+                "const": "database-access"
+              },
+              "relationship-type": {
+                "const": {
+                  "connects": {
+                    "source": {
+                      "node": "web"
+                    },
+                    "destination": {
+                      "node": "db"
+                    }
+                  }
+                }
+              },
+              "protocol": {
+                "const": "TCP"
+              }
+            },
+            "required": [
+              "unique-id",
+              "relationship-type",
+              "protocol"
+            ]
+          }
+        ]
+      },
+      "allOf": [
+        {
+          "contains": {
+            "type": "object",
+            "properties": {
+              "unique-id": {
+                "const": "public-ingress"
+              }
+            },
+            "required": [
+              "unique-id"
+            ]
+          }
+        },
+        {
+          "contains": {
+            "type": "object",
+            "properties": {
+              "unique-id": {
+                "const": "web-request"
+              }
+            },
+            "required": [
+              "unique-id"
+            ]
+          }
+        },
+        {
+          "contains": {
+            "type": "object",
+            "properties": {
+              "unique-id": {
+                "const": "database-access"
+              }
+            },
+            "required": [
+              "unique-id"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -44,7 +45,7 @@ def require(condition, message):
 
 
 def log(message, level=""):
-    """Print one line. Text from a design cannot add a command: GitHub reads ``::`` at the start and ``##[`` anywhere."""
+    """Keep design text out of workflow commands. GitHub reads ``::`` at the start and ``##[`` anywhere."""
     text = plain_text(message).replace("##[", "## [")
     print(f"::{level}::{text}" if level else text)
 
@@ -107,6 +108,111 @@ def workspace_file(path):
         return None
     require(target.is_file() and target.stat().st_size <= LIMIT, f"{path} is not a file of 2 MB or less.")
     return target.read_bytes()
+
+
+def plan_input(variable, limit):
+    value = os.environ.get(variable)
+    if not value:
+        return None
+    workspace = Path(os.environ.get("GITHUB_WORKSPACE") or ".").resolve()
+    roots = [workspace]
+    if runner := os.environ.get("RUNNER_TEMP"):
+        roots.append(Path(runner).resolve())
+    path = workspace / value
+    require(
+        any(path.resolve().is_relative_to(root) for root in roots),
+        "Saved plan inputs must stay inside the workspace or runner temporary directory.",
+    )
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as stream:
+            require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "A saved plan input must be a regular file.")
+            content = stream.read(limit + 1)
+    except OSError:
+        raise ReviewError("A saved plan input could not be opened safely.") from None
+    require(len(content) <= limit, "A saved plan input exceeds its size limit.")
+    return content
+
+
+def assess_plan(report, requirements):
+    if not (
+        report["terraform_changes"]
+        or "preview" in requirements
+        or os.environ.get("CW_TERRAFORM_PLAN")
+        or os.environ.get("CW_TERRAFORM_PLAN_METADATA")
+    ):
+        return 0
+    from cloudwright.change_review import review_plan_only
+    from cloudwright.terraform_plan import MAX_METADATA_BYTES, MAX_PLAN_BYTES, review_saved_plan
+
+    head = report["head_sha"]
+    plan = review_saved_plan(
+        plan_input("CW_TERRAFORM_PLAN", MAX_PLAN_BYTES),
+        plan_input("CW_TERRAFORM_PLAN_METADATA", MAX_METADATA_BYTES),
+        expected_revision=head,
+    )
+    options = ChangeReviewOptions(requirements=[name for name in requirements if name == "preview"])
+    review = review_plan_only(plan, options, head_git_sha=head)
+    report["terraform_plan"] = plan.model_dump(
+        include={
+            "status",
+            "producer",
+            "producer_version",
+            "source_revision",
+            "digest",
+            "revision_status",
+            "examined_resources",
+            "unsupported_actions",
+            "counts",
+        }
+    )
+    report["terraform_plan"]["preview_status"] = review.checks[0].status
+    if plan.status in ("invalid", "unsupported"):
+        return 2
+    return int(review.decision == "missing-evidence")
+
+
+def calm_settings(folder, base, requirements):
+    pattern, digest, mapping = (
+        os.environ.get(key) or None for key in ("CW_CALM_PATTERN_PATH", "CW_CALM_SHA256", "CW_CALM_MAP_PATH")
+    )
+    require(
+        bool(pattern) == bool(digest) and (not digest or re.fullmatch(r"[a-f0-9]{64}", digest)),
+        "Supply the approved CALM pattern path and independently pinned SHA-256 together.",
+    )
+    if not (pattern or mapping or os.environ.get("CW_CALM") == "true" or "calm-pattern" in requirements):
+        return None, False
+    from cloudwright.calm_review import CalmReviewInputs
+
+    files = []
+    for name, path in (("pattern", pattern), ("map", mapping)):
+        target = None
+        if path:
+            content = blob(base, relative(path))
+            if content is None:
+                return None, True
+            target = folder / f"calm-{name}.json"
+            target.write_bytes(content)
+        files.append(target)
+    return CalmReviewInputs.from_files(files[0], digest, files[1]), False
+
+
+def calm_evidence(validation):
+    rows = []
+    for item in validation.pattern.diagnostics:
+        names = (item.subject, *item.expected, *item.actual)
+        if item.code == "relationship_endpoints_changed" and all(
+            publisher.IDENTIFIER.fullmatch(name) for name in names
+        ):
+            rows.append({"relationship": item.subject, "expected": list(item.expected), "actual": list(item.actual)})
+    return {
+        "schema": validation.schema.state,
+        "pattern": validation.pattern.state,
+        "schema_digest": validation.schema_digest,
+        "pattern_digest": validation.pattern_digest,
+        "validator_version": validation.validator_version,
+        "diagnostics": rows[:8],
+    }
 
 
 def branch_start(base, head):
@@ -187,14 +293,17 @@ def load(folder, label, path, content):
     return ArchSpec.from_file(target)
 
 
-def compare(base, head, base_sha, head_sha):
+def compare(base, head, base_sha, head_sha, requirements, calm_inputs):
     options = ChangeReviewOptions(
         compliance=words("CW_COMPLIANCE") or None,
-        requirements=words("CW_REQUIRE"),
+        requirements=requirements,
         workload_profile=os.environ.get("CW_WORKLOAD") or None,
     )
     validate_review_pricing(base, head, saved=False)
-    return review_change(base, head, options, base_git_sha=base_sha if base else None, head_git_sha=head_sha)
+    evidence = {"calm_inputs": calm_inputs} if calm_inputs is not None else {}
+    return review_change(
+        base, head, options, base_git_sha=base_sha if base else None, head_git_sha=head_sha, **evidence
+    )
 
 
 def price_fields(price):
@@ -264,7 +373,11 @@ def report_review(review):
         "findings": findings[:20],
         "hidden_findings": len(findings[20:]),
         "decision": review.decision,
-        "checks": [{"name": check.name, "status": check.status} for check in review.checks],
+        "checks": [
+            {"name": check.name, "status": check.status}
+            for check in review.checks
+            if check.name not in ("preview", "pattern")
+        ],
     }
 
 
@@ -338,7 +451,7 @@ def head_checks(folder, design, price, base, head):
     if not selected:
         return [], 0
     frameworks = words("CW_COMPLIANCE") or (design.constraints.compliance if design.constraints else [])
-    # A budget rule reads the price settings in the file. Use the price of this review, not a price that the file claims.
+    # Give budget rules the calculated price and pricing settings for this review.
     quote = None
     if price.priced_subtotal is not None:
         quote = CostEstimate(
@@ -370,6 +483,9 @@ def head_checks(folder, design, price, base, head):
 def assess(folder):
     require(set(words("CW_CHECKS")) <= CHECKS, f"Use these checks: {', '.join(sorted(CHECKS))}.")
     require(os.environ.get("CW_FAIL_ON", "") in ("", "error", "warning", "none"), "Use error, warning or none.")
+    requirements = words("CW_REQUIRE")
+    supported = {"no-introduced-blockers", "preview", "calm-pattern"}
+    require(set(requirements) <= supported, "Use a supported requirement.")
     pull_request = os.environ.get("CW_EVENT") in ("pull_request", "pull_request_target")
     old_spec = "" if pull_request else os.environ.get("CW_OLD_SPEC", "")
     if pull_request:
@@ -402,30 +518,54 @@ def assess(folder):
     }
     if start != base:
         report["start_sha"] = start
-    outcome = 0
+    outcome = assess_plan(report, requirements)
+    architecture_requirements = [name for name in requirements if name != "preview"]
+    calm_inputs, missing_calm = calm_settings(folder, base, architecture_requirements)
+    if missing_calm or (proposed is None and (calm_inputs is not None or "calm-pattern" in requirements)):
+        report["calm"] = {"schema": "skipped", "pattern": "unavailable", "diagnostics": []}
+        if "calm-pattern" in architecture_requirements:
+            outcome = max(outcome, 1)
+            architecture_requirements.remove("calm-pattern")
+    terraform_only = (
+        report["terraform_changes"]
+        and previous == proposed
+        and path not in paths
+        and not architecture_requirements
+        and calm_inputs is None
+    )
     if proposed is None:
         if previous is not None:
             report["design_removed"] = True
             log(f"The head commit does not contain {path}.")
         else:
             source = "A pull request run reads the committed file." if pull_request else "Set the path to your design."
-            require(report["terraform_changes"], f"{path} is not in the head or the base. {source}")
-        if words("CW_REQUIRE"):
+            has_plan = "terraform_plan" in report and report["terraform_plan"]["status"] != "missing"
+            require(report["terraform_changes"] or has_plan, f"{path} is not in the head or the base. {source}")
+        if architecture_requirements:
             log("The required checks have no design to read.", "error")
-            outcome = 1
-    else:
+            outcome = max(outcome, 1)
+    elif not terraform_only:
         design = load(folder, "head", path, proposed)
         head_sha = head if pull_request else None
         review = None
         if previous is not None:
             try:
-                review = compare(load(folder, "base", path, previous), design, None if old_spec else start, head_sha)
+                review = compare(
+                    load(folder, "base", path, previous),
+                    design,
+                    None if old_spec else start,
+                    head_sha,
+                    architecture_requirements,
+                    calm_inputs,
+                )
             except Exception as exc:
                 log(f"The two designs could not be compared. {type(exc).__name__}: {exc}", "error")
                 report["base_unreadable"] = True
                 outcome = 2
         if review is None:
-            review = compare(None, design, None, head_sha)
+            review = compare(None, design, None, head_sha, architecture_requirements, calm_inputs)
+        if validation := getattr(review, "calm", None):
+            report["calm"] = calm_evidence(validation)
         if review.cost.pricing_failed:
             for price in (review.cost.base, review.cost.head):
                 if price and price.status == "failed":
@@ -436,6 +576,8 @@ def assess(folder):
             outcome = max(outcome, 1)
         rows, checked = head_checks(folder, design, review.cost.head, base, head)
         report["review"] = report_review(review)
+        if missing_calm and "calm-pattern" in requirements and review.decision != "violated":
+            report["review"]["decision"] = "missing-evidence"
         report["review"]["checks"] += rows
         outcome = max(outcome, checked)
     report["exit"] = outcome

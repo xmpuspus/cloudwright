@@ -1758,11 +1758,17 @@ dialog.modal::backdrop {
   min-width: 0;
   border-right: 1px solid var(--border);
 }
-.panel-host--beside .react-flow {
+.panel-host--beside:not(.panel-host--edge) .react-flow {
   width: calc(100% - 280px) !important;
 }
 .panel-host--beside .drawer--right {
   width: 280px;
+}
+.review-edge-back {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+  z-index: 3;
 }
 @media (max-width: 1200px) {
   .panel-host--beside {

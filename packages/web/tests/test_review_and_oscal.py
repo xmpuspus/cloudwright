@@ -8,6 +8,11 @@ were CLI-only. These tests cover the new ``POST /api/review`` route and the
 
 from __future__ import annotations
 
+import json
+import os
+import shutil
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -195,6 +200,134 @@ def test_paired_pricing_failure_keeps_review_evidence_and_refuses_policy(client,
     assert report["cost"]["delta_monthly"] is None
     assert report["changes"][0]["path"] == ["web", "config", "count"]
     assert report["changes"][0]["after"] == 4
+
+
+def test_calm_export_and_sidecar_download(client):
+    response = client.post("/api/export", json={"spec": _sample_spec(), "format": "calm"})
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert json.loads(payload["content"])["$schema"].endswith("/release/1.3/meta/calm.json")
+    assert payload["calm_mapping"] == {"version": "1.0", "relationships": []}
+    downloaded = client.post("/api/download", json={"spec": _sample_spec(), "format": "calm-map"})
+    assert downloaded.status_code == 200, downloaded.text
+    assert downloaded.headers["content-type"] == "application/json"
+    assert downloaded.headers["content-disposition"].endswith("sample.calm-map.json")
+    assert downloaded.json() == payload["calm_mapping"]
+
+
+def test_calm_review_keeps_unavailable_validator_visible(client, monkeypatch, tmp_path):
+    monkeypatch.setenv("CLOUDWRIGHT_CALM_BIN", str(tmp_path / "missing-calm"))
+    response = client.post("/api/review/change", json={"head": _sample_spec(), "requirements": ["calm-pattern"]})
+    assert response.status_code == 200, response.text
+    report = response.json()["review"]
+    assert report["decision"] == "missing-evidence"
+    assert report["calm"]["schema"]["state"] == "unavailable"
+    assert report["base"] is None
+
+
+def test_calm_review_uses_host_policy_and_links_the_redirected_edge(client, monkeypatch):
+    if not shutil.which(os.environ.get("CLOUDWRIGHT_CALM_BIN", "calm")):
+        pytest.skip("The pinned validator is required for this integration case")
+    from cloudwright import ArchSpec
+
+    root = Path(__file__).resolve().parents[3]
+    base = ArchSpec.from_file(root / "examples/change-review/base.yaml")
+    proposal = base.model_copy(deep=True)
+    proposal.connections[-1].source = "alb"
+    approved = root / "examples" / "calm"
+    monkeypatch.setenv("CLOUDWRIGHT_CALM_PATTERN_FILE", str(approved / "by-id.pattern.json"))
+    monkeypatch.setenv("CLOUDWRIGHT_CALM_RELATIONSHIPS_FILE", str(approved / "by-id.relationships.json"))
+    digest = "3cc53ea59b01efa48d93471c3e6d19dcc416259fb0b390bd911daffe3c2c5113"
+    monkeypatch.setenv("CLOUDWRIGHT_CALM_PATTERN_SHA256", digest)
+    response = client.post(
+        "/api/review/change",
+        json={"base": base.model_dump(), "head": proposal.model_dump(), "requirements": ["calm-pattern"]},
+    )
+    assert response.status_code == 200, response.text
+    report = response.json()["review"]
+    assert report["decision"] == "violated"
+    assert report["calm"]["pattern_digest"] == digest
+    assert report["calm"]["schema"]["state"] == "passed"
+    assert report["calm"]["pattern"]["diagnostics"] == [
+        {
+            "actual": ["alb", "db"],
+            "code": "relationship_endpoints_changed",
+            "connection_index": 2,
+            "expected": ["web", "db"],
+            "subject": "database-access",
+        }
+    ]
+
+
+@pytest.mark.parametrize(("minimum", "preferred"), [(2, "resize:web:count:2"), (4, None)])
+def test_paired_review_can_rank_cost_corrections(client, minimum, preferred):
+    from cloudwright import ArchSpec
+    from cloudwright.alternatives import CorrectionOptions, DemandFloor, compare_corrections
+
+    fixtures = Path(__file__).resolve().parents[3] / "examples/change-review"
+    base = ArchSpec.from_file(fixtures / "base.yaml")
+    head = ArchSpec.from_file(fixtures / "head-saved.yaml")
+    request = {
+        "budget_monthly": 600,
+        "demand_floors": [{"component_id": "web", "minimum": minimum}],
+        "assume_zero_transfer": True,
+    }
+    response = client.post(
+        "/api/review/change",
+        json={
+            "base": base.model_dump(),
+            "head": head.model_dump(),
+            "compliance": ["soc2"],
+            "correction_options": request,
+        },
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    expected = compare_corrections(
+        head,
+        CorrectionOptions(
+            budget_monthly=600,
+            demand_floors=[DemandFloor(component_id="web", minimum=minimum)],
+            workload_profile=None,
+            compliance=["soc2"],
+            assume_zero_transfer=True,
+        ),
+        baseline=base,
+    )
+    assert payload["corrections"] == expected.model_dump(mode="json")
+    assert payload["corrections"]["preferred_id"] == preferred
+    assert payload["review"]["cost"]["delta_monthly"] == 140.16
+
+
+def test_paired_review_rechecks_an_edited_copy_with_the_selected_workload(client):
+    from cloudwright import ArchSpec
+    from cloudwright.cost import CostEngine
+
+    fixtures = Path(__file__).resolve().parents[3] / "examples/change-review"
+    base = ArchSpec.from_file(fixtures / "base.yaml")
+    head = ArchSpec.from_file(fixtures / "head-saved.yaml")
+    edited = base.model_copy(deep=True)
+    next(component for component in edited.components if component.id == "web").config["count"] = 3
+    response = client.post(
+        "/api/review/change",
+        json={
+            "base": base.model_dump(),
+            "head": head.model_dump(),
+            "pricing_tier": "reserved_1yr",
+            "workload_profile": "large",
+            "correction_options": {
+                "budget_monthly": 3000,
+                "demand_floors": [{"component_id": "web", "minimum": 2}],
+                "candidates": {"edited": edited.model_dump()},
+            },
+        },
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    choice = next(row for row in payload["corrections"]["candidates"] if row["id"] == "edited:edited")
+    expected = CostEngine().estimate(edited, pricing_tier="reserved_1yr", workload_profile="large", require_known=True)
+    assert choice["monthly_total"] == expected.monthly_total
+    assert payload["corrections"]["current"]["monthly_total"] == payload["review"]["cost"]["head"]["monthly_total"]
 
 
 @pytest.mark.parametrize(("index", "field", "value"), [(0, "instance_type", ["m5.large"]), (1, "storage_gb", -1)])

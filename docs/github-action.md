@@ -32,7 +32,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: xmpuspus/cloudwright/.github/actions/cloudwright-pr-comment@v1.11.0
+      - uses: xmpuspus/cloudwright/.github/actions/cloudwright-pr-comment@v1.12.0
         with:
           spec-path: cloudwright.yaml
           compliance: soc2
@@ -41,7 +41,7 @@ jobs:
 To run the checks too, use the other action:
 
 ```yaml
-      - uses: xmpuspus/cloudwright/.github/actions/cloudwright@v1.11.0
+      - uses: xmpuspus/cloudwright/.github/actions/cloudwright@v1.12.0
         with:
           spec-file: cloudwright.yaml
           compliance: soc2
@@ -82,7 +82,7 @@ outside a pull request.
 | A new design | The price of the new design. The base price and change are unknown |
 | A renamed design | The comparison with the old path |
 | A deleted design | A report that says that the design is gone |
-| Only Terraform files change | The number of changed files. The action does not run a plan |
+| Only Terraform files change | Terraform file count and saved plan coverage, including missing evidence |
 | The design path is in neither revision | The job fails |
 | The action cannot read the new design | The job fails and the job log gives the reason |
 | The action cannot read the base design | A report on the new design, and the job fails |
@@ -91,16 +91,37 @@ outside a pull request.
 The report holds names, counts, prices and rule codes. Only counts, ports, tiers and on/off settings are eligible
 for before-and-after values. The report includes those values only when both are integers or booleans.
 
+## Supply Terraform and CALM evidence
+
+Set `require: preview` to make saved Terraform plan evidence mandatory. Give the action the JSON from an
+earlier step and the metadata from your trusted plan producer. The metadata has `producer: terraform`,
+`producer_version`, `source_revision` and `digest`. The source revision must match the reviewed Git commit
+and the digest must match the raw plan bytes.
+
+The report includes coverage, counts and provenance without raw plan values. Cloudwright does not run
+Terraform or apply infrastructure.
+
+Set `require: calm-pattern` to make an approved CALM pattern mandatory. Supply the approved pattern path
+and its independently pinned digest. The action reads the pattern and optional relationship map from the base commit.
+Install FINOS CALM validator 1.75.0 in an earlier step. The report includes schema and pattern results
+and lists mismatched relationship endpoints when available.
+
 ## Inputs of both actions
 
 | Input | Default | Notes |
 |-------|---------|-------|
 | `discover-spec` | `false` | Prefer a design that the pull request changes over the given path |
 | `compliance` | `''` | `hipaa`, `pci-dss`, `soc2`, `fedramp`, `gdpr`, with commas. The design can also list them |
-| `require` | `''` | `no-introduced-blockers` or `preview`. The action does not run a preview, so `preview` always fails |
+| `require` | `''` | Comma-separated `no-introduced-blockers`, `preview` and `calm-pattern` |
+| `terraform-plan` | `''` | Saved plan JSON inside the workspace or runner temporary directory |
+| `terraform-plan-metadata` | `''` | Plan metadata JSON inside the workspace or runner temporary directory |
+| `calm` | `false` | Run CALM checks as advice unless a rule requires a pass |
+| `calm-pattern-path` | `''` | Repository-relative approved pattern path in the base commit |
+| `calm-pattern-sha256` | `''` | SHA-256 of the approved CALM pattern |
+| `calm-map-path` | `''` | Repository-relative CALM relationship map path in the base commit |
 | `workload-profile` | `''` | `small`, `medium`, `large` or `enterprise` |
 | `comment` | `true` | Post or update the comment from this job |
-| `cloudwright-version` | `1.11.0` | Release to install. The actions require 1.11.0 or later. Empty uses the packages that your job installed |
+| `cloudwright-version` | `1.12.0` | Release to install. Terraform and CALM evidence need 1.12.0 or later. Empty uses the packages that your job installed |
 | `artifact-name` | see below | Name of the report artifact |
 | `python-version` | `3.12` | Python version of the action |
 

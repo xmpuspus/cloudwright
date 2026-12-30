@@ -52,6 +52,20 @@ cloudwright migrate demo                               # packaged migration proo
 
 Add `--json` before any subcommand for machine-readable output, or `--stream` to watch tokens arrive. Set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` for the four commands that need a model.
 
+## Compare two designs in the terminal
+
+Run these commands from the repository root.
+
+```bash
+python3 -m pip install 'cloudwright-ai-cli[tui]'
+cloudwright tui examples/change-review/head-saved.yaml --base examples/change-review/base.yaml
+```
+
+Inspect a finding, return to the same row and save your draft separately. Compare the
+[cost of possible corrections](docs/cost-corrections.md) against your budget and minimum capacity.
+See the [keyboard controls](docs/terminal-review.md), [CALM checks](docs/calm.md)
+and [saved Terraform plan format](docs/terraform-plan-review.md).
+
 ## Migration verification checks each wave
 
 <p align="center"><img src="examples/cloudwright-migration-web-demo.gif" alt="The Migration tab runs the PH telecommunications proof project. It reports five ordered waves, migration economics, 22 passing evidence gates, and a Ready to close result. The view then scrolls through the dependency route and evidence groups." width="820"></p>

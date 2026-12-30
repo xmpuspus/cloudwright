@@ -20,10 +20,13 @@ classifiers = [
     "Topic :: System :: Systems Administration",
 ]
 dependencies = [
-    "cloudwright-ai>=1.11.0,<2",
+    "cloudwright-ai>=1.12.0,<2",
     "typer>=0.21,<1",
     "rich>=13.9,<15",
 ]
+
+[project.optional-dependencies]
+tui = ["textual==8.2.8"]
 
 [project.scripts]
 cloudwright = "cloudwright_cli.main:app"

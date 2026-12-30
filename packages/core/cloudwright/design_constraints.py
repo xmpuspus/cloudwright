@@ -120,9 +120,9 @@ def carry_workload_defaults(original: ArchSpec, updated: ArchSpec) -> ArchSpec:
     return updated.model_copy(update={"metadata": metadata})
 
 
-def assess_design(spec: ArchSpec, options: DesignOptions) -> ArchSpec:
+def assess_design(spec: ArchSpec, options: DesignOptions, *, engine: CostEngine | None = None) -> ArchSpec:
     """Replace saved pricing and assess the proposed architecture."""
-    priced, refused = _price_design(spec, options)
+    priced, refused = _price_design(spec, options, engine)
     constraints = priced.constraints or Constraints()
     results = (
         _budget(priced, constraints, refused),
@@ -144,11 +144,11 @@ def assess_design(spec: ArchSpec, options: DesignOptions) -> ArchSpec:
     return priced.model_copy(update={"metadata": metadata})
 
 
-def _price_design(spec: ArchSpec, options: DesignOptions) -> tuple[ArchSpec, str]:
+def _price_design(spec: ArchSpec, options: DesignOptions, engine: CostEngine | None) -> tuple[ArchSpec, str]:
     """Return the priced design. If pricing fails, return the design without a price and the reason."""
     refused = "Current pricing is unavailable."
     try:
-        priced = CostEngine().price(
+        priced = (engine or CostEngine()).price(
             spec, pricing_tier=options.pricing_tier, workload_profile=options.workload_profile, require_known=True
         )
         return priced, ""

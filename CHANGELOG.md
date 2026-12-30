@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-30
+
+- Compare an approved design with dated AWS inventory or a snapshot from a local Terraform state file. Drift keeps resource identities, timestamps, explicit zero and false values, and collection gaps. [Inventory drift](docs/inventory-drift.md)
+- Record approval, review, inventory, CALM and migration evidence in a local project history. Read records in the terminal, canvas, API or MCP. Export a JSON backup and restore it in another project directory. [Project history](docs/project-history.md)
+- Approve and pin a CALM pattern version and digest for each project. Maintainers approve patterns and reviewers read them. A Hub refresh keeps the approved pattern if the Hub is unavailable or returns a different version or digest. [Pattern approvals](docs/project-patterns.md)
+- Upgrade all four Cloudwright distributions to 2.x together. Cloudwright 2.0 reads 1.x ArchSpec files and saved revisions. [Upgrade and rollback](docs/major-version-upgrade.md)
+
 ## [1.14.0] - 2026-12-30
 
 - Reconcile local AWS FOCUS extracts with scoped forecasts in the CLI, terminal, canvas, API or MCP. Reports show billed and effective charges separately, keep signed credits, and show matched and unmatched amounts.

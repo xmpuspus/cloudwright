@@ -33,6 +33,7 @@ from cloudwright_web.routers import (
     diagram_router,
     export_router,
     health_router,
+    history_router,
     inference_router,
     migration_router,
     modules_router,
@@ -132,6 +133,7 @@ def create_app() -> FastAPI:
     application.add_middleware(RequestIdMiddleware)
 
     application.include_router(health_router, prefix="/api")
+    application.include_router(history_router, prefix="/api")
     application.include_router(design_router, prefix="/api")
     application.include_router(cost_router, prefix="/api")
     application.include_router(inference_router, prefix="/api")

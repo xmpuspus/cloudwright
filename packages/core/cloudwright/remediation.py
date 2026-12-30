@@ -9,7 +9,19 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from cloudwright.inventory_drift import InventoryDrift
     from cloudwright.spec import ArchSpec
+
+
+def preview_inventory_remediation(report: InventoryDrift) -> dict[str, Any]:
+    """Summarize observed discrepancies without running a plan."""
+    return {
+        "mode": "preview",
+        "status": "ready" if report.complete else "incomplete-evidence",
+        "resources_with_verified_drift": [
+            row.identity for row in report.resources if row.status in {"changed", "missing", "extra"}
+        ],
+    }
 
 
 def remediate(

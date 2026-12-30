@@ -6,11 +6,14 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from cloudwright.calm import ApprovedPattern, CalmCheck, CalmValidation, validate
 from cloudwright.exporter.calm import CalmRelationshipKey, CalmRelationshipMap, project
+from cloudwright.pattern_hub import PatternNotFound
+from cloudwright.pattern_store import PatternStore, PinnedPattern, ProjectPatternConfig
 from cloudwright.spec import ArchSpec
 
 
@@ -18,6 +21,7 @@ from cloudwright.spec import ArchSpec
 class CalmReviewInputs:
     pattern: ApprovedPattern | None = None
     mapping: CalmRelationshipMap | None = None
+    pin: PinnedPattern | None = None
 
     @classmethod
     def from_files(
@@ -34,12 +38,35 @@ class CalmReviewInputs:
     def from_environment(cls) -> CalmReviewInputs:
         """Read project/operator-owned inputs without taking file paths from a review request."""
         pattern = os.environ.get("CLOUDWRIGHT_CALM_PATTERN_FILE")
+        digest = os.environ.get("CLOUDWRIGHT_CALM_PATTERN_SHA256")
         mapping = os.environ.get("CLOUDWRIGHT_CALM_RELATIONSHIPS_FILE")
+        config = ProjectPatternConfig.from_environment()
+        if config is not None:
+            if pattern or digest:
+                raise ValueError("Use one complete trusted CALM pattern configuration")
+            try:
+                pin = PatternStore(config.path, read_only=True).resolve(config.project, config.actor, config.name)
+            except PatternNotFound as exc:
+                raise ValueError("The configured project has no approved CALM pattern") from exc
+            except sqlite3.Error as exc:
+                raise ValueError("The configured CALM pattern database could not be read") from exc
+            relationship_map = CalmRelationshipMap.from_file(Path(mapping)) if mapping else None
+            return cls(pin.approved_pattern, relationship_map, pin)
         return cls.from_files(
             Path(pattern) if pattern else None,
-            os.environ.get("CLOUDWRIGHT_CALM_PATTERN_SHA256"),
+            digest,
             Path(mapping) if mapping else None,
         )
+
+    @classmethod
+    def from_local_options(cls, pattern: Path | None, digest: str | None, mapping: Path | None) -> CalmReviewInputs:
+        """Allow local relationship mapping while preserving any host-configured project pin."""
+        if ProjectPatternConfig.from_environment() is None:
+            return cls.from_files(pattern, digest, mapping)
+        if pattern is not None or digest is not None:
+            raise ValueError("Change the project approval before selecting a different CALM pattern")
+        current = cls.from_environment()
+        return replace(current, mapping=CalmRelationshipMap.from_file(mapping)) if mapping else current
 
     def fingerprint_inputs(self) -> dict:
         mapping_digest = None
@@ -47,11 +74,14 @@ class CalmReviewInputs:
             rows = tuple(sorted(self.mapping.relationships, key=lambda row: row.id))
             canonical = self.mapping.model_copy(update={"relationships": rows}).model_dump(mode="json")
             mapping_digest = hashlib.sha256(json.dumps(canonical, sort_keys=True).encode()).hexdigest()
-        return {
+        identity = {
             "approved_pattern": self.pattern.digest if self.pattern else None,
             "pattern_bytes": hashlib.sha256(self.pattern.content).hexdigest() if self.pattern else None,
             "relationship_mapping": mapping_digest,
         }
+        if self.pin is not None:
+            identity["approval"] = self.pin.receipt()
+        return identity
 
 
 def assess(head: ArchSpec, inputs: CalmReviewInputs | None) -> tuple[CalmValidation, dict]:

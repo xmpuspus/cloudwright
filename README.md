@@ -66,6 +66,22 @@ Inspect a finding, return to the same row and save your draft separately. Compar
 See the [keyboard controls](docs/terminal-review.md), [CALM checks](docs/calm.md)
 and [saved Terraform plan format](docs/terraform-plan-review.md).
 
+## Review an approved design against observed infrastructure
+
+Compare a saved design with dated inventory or local Terraform state. The drift result shows
+confirmed changes and collection gaps separately. [Inventory drift](docs/inventory-drift.md)
+
+```bash
+cloudwright --json drift approved.yaml inventory.json --format inventory --remediate
+```
+
+Project history keeps approvals, inputs and review digests after the design changes. Use
+`cloudwright history --project payments timeline` with the CLI's `tui` extra to browse the records,
+or open History in a configured canvas. [Project history](docs/project-history.md)
+
+Pin a CALM pattern to an exact version and digest. The local copy stays available during a FINOS Hub outage.
+[Pattern approvals](docs/project-patterns.md)
+
 ## Migration verification checks each wave
 
 <p align="center"><img src="examples/cloudwright-migration-web-demo.gif" alt="The Migration tab runs the PH telecommunications proof project. It reports five ordered waves, migration economics, 22 passing evidence gates, and a Ready to close result. The view then scrolls through the dependency route and evidence groups." width="820"></p>
@@ -145,8 +161,8 @@ Copilot, Zed, Codex CLI, Junie, Kiro and Antigravity. Aider uses a CLI pipe beca
 MCP. Zed expects `context_servers`, Copilot expects `servers`, and Codex
 wants a TOML table.
 
-The server exposes 29 tools in 10 groups: design, cost, validate, analyze, export, session, review, compliance,
-plan and migration. Full matrix in [docs/integrations.md](docs/integrations.md).
+The server exposes 31 tools in 12 groups: design, cost, validate, analyze, export, session, review, compliance,
+plan, migration, history, and patterns. Full matrix in [docs/integrations.md](docs/integrations.md).
 
 
 ## Compare forecasts with bills and inference rates
@@ -223,6 +239,8 @@ canvas interaction fixes (v1.9.0). Full history in [CHANGELOG.md](CHANGELOG.md).
 - Models: Anthropic (Claude Sonnet, Haiku) and OpenAI (GPT-5+ family), auto-detected from env.
 - Clouds: AWS, GCP, Azure, Databricks. 114 service keys total.
 - Install variants: `cloudwright-ai[cli]`, `cloudwright-ai[web]`, `cloudwright-ai-mcp`.
+
+For 2.0 dependency requirements, portable history backups and restoring an existing 1.x project, see the [upgrade and rollback guide](docs/major-version-upgrade.md).
 
 ## Contributing, license, changelog
 

@@ -32,7 +32,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: xmpuspus/cloudwright/.github/actions/cloudwright-pr-comment@v1.12.0
+      - uses: xmpuspus/cloudwright/.github/actions/cloudwright-pr-comment@v2.0.0
         with:
           spec-path: cloudwright.yaml
           compliance: soc2
@@ -41,7 +41,7 @@ jobs:
 To run the checks too, use the other action:
 
 ```yaml
-      - uses: xmpuspus/cloudwright/.github/actions/cloudwright@v1.12.0
+      - uses: xmpuspus/cloudwright/.github/actions/cloudwright@v2.0.0
         with:
           spec-file: cloudwright.yaml
           compliance: soc2
@@ -101,8 +101,15 @@ and the digest must match the raw plan bytes.
 The report includes coverage, counts and provenance without raw plan values. Cloudwright does not run
 Terraform or apply infrastructure.
 
-Set `require: calm-pattern` to make an approved CALM pattern mandatory. Supply the approved pattern path
-and its independently pinned digest. The action reads the pattern and optional relationship map from the base commit.
+Set `require: calm-pattern` to make an approved CALM pattern mandatory. Choose one source for the approval.
+
+- For a file in the base commit, supply the approved pattern path and its independently pinned digest.
+- For a [project approval](project-patterns.md), configure the runner with `CLOUDWRIGHT_PATTERN_DB`,
+  `CLOUDWRIGHT_PATTERN_PROJECT`, `CLOUDWRIGHT_PATTERN_ACTOR` and `CLOUDWRIGHT_PATTERN_NAME`.
+  Use a reviewer identity and an absolute database path outside the checkout. Both actions read the
+  stored version and digest. A pull request cannot replace the approval with its own file.
+
+The optional `calm-map-path` selects a relationship map from the base commit with either source.
 Install FINOS CALM validator 1.75.0 in an earlier step. The report includes schema and pattern results
 and lists mismatched relationship endpoints when available.
 
@@ -121,7 +128,7 @@ and lists mismatched relationship endpoints when available.
 | `calm-map-path` | `''` | Repository-relative CALM relationship map path in the base commit |
 | `workload-profile` | `''` | `small`, `medium`, `large` or `enterprise` |
 | `comment` | `true` | Post or update the comment from this job |
-| `cloudwright-version` | `1.12.0` | Release to install. Terraform and CALM evidence need 1.12.0 or later. Empty uses the packages that your job installed |
+| `cloudwright-version` | `2.0.0` | Release to install. Project approvals need 2.0.0 or later. Empty uses the packages that your job installed |
 | `artifact-name` | see below | Name of the report artifact |
 | `python-version` | `3.12` | Python version of the action |
 

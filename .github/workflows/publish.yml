@@ -18,7 +18,10 @@ jobs:
     if: github.repository == 'xmpuspus/cloudwright'
     needs: [test]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,6 +50,19 @@ jobs:
           if compgen -G '.release-dist/*' >/dev/null; then
             echo 'upload=true' >> "$GITHUB_OUTPUT"
           fi
+      - name: Verify the public 1.14.0 baseline against the original CI distributions
+        if: github.ref_name == 'v2.0.0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python scripts/public_upgrade_wheels.py collect-legacy \
+            --staging "$RUNNER_TEMP/public-upgrade" --evidence "$RUNNER_TEMP/upgrade-evidence" >> "$GITHUB_STEP_SUMMARY"
+      - name: Test upgrade and restore with the candidate before uploading 2.0
+        if: github.ref_name == 'v2.0.0'
+        run: |
+          python scripts/public_upgrade_wheels.py check-candidate \
+            --staging "$RUNNER_TEMP/candidate-upgrade" --evidence "$RUNNER_TEMP/upgrade-evidence" \
+            --candidate "$RUNNER_TEMP/ci-distributions" --revision "$(git rev-parse HEAD)"
       - name: Publish the verified distributions to PyPI
         if: steps.pending.outputs.upload == 'true'
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
@@ -60,6 +76,20 @@ jobs:
           python -m pip download --require-hashes --no-deps --only-binary=:all: \
             --dest "$RUNNER_TEMP/public-wheels" -r "$RUNNER_TEMP/public-wheels.txt"
           python scripts/smoke_release_wheels.py "$RUNNER_TEMP/public-wheels" "${GITHUB_REF_NAME#v}"
+      - name: Upgrade a saved project and restore the 1.14 copy
+        if: github.ref_name == 'v2.0.0'
+        run: |
+          python scripts/public_upgrade_wheels.py rehearse \
+            --staging "$RUNNER_TEMP/public-upgrade" --evidence "$RUNNER_TEMP/upgrade-evidence" \
+            --current-wheels "$RUNNER_TEMP/public-wheels" --current-requirements "$RUNNER_TEMP/public-wheels.txt"
+      - name: Save public upgrade and restore results
+        if: always() && github.ref_name == 'v2.0.0'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: upgrade-1.14-to-2.0-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/upgrade-evidence
+          retention-days: 30
+          if-no-files-found: error
 
   release:
     needs: publish

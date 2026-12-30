@@ -1,0 +1,140 @@
+{
+  "origin": "synthetic acceptance fixture",
+  "provider": "aws",
+  "region": "us-east-1",
+  "approved": [
+    {
+      "id": "frontend-01",
+      "service": "ec2",
+      "count": 2
+    },
+    {
+      "id": "frontend-02",
+      "service": "ec2",
+      "count": 1
+    },
+    {
+      "id": "db-01",
+      "service": "rds",
+      "encryption": true
+    }
+  ],
+  "dependencies": [
+    {
+      "source": "frontend-01",
+      "target": "db-01",
+      "origin": "inferred",
+      "reviewed": false
+    }
+  ],
+  "snapshots": [
+    {
+      "at": "2026-11-01T00:00:00Z",
+      "resources": [
+        {
+          "id": "frontend-01",
+          "service": "ec2",
+          "count": 2
+        },
+        {
+          "id": "frontend-02",
+          "service": "ec2",
+          "count": 1
+        },
+        {
+          "id": "db-01",
+          "service": "rds",
+          "encryption": true
+        }
+      ],
+      "coverage": "complete",
+      "unobserved": []
+    },
+    {
+      "at": "2026-11-02T00:00:00Z",
+      "resources": [
+        {
+          "id": "frontend-01",
+          "service": "ec2",
+          "count": 0
+        },
+        {
+          "id": "frontend-02",
+          "service": "ec2",
+          "count": 1
+        },
+        {
+          "id": "db-01",
+          "service": "rds",
+          "encryption": false
+        },
+        {
+          "id": "extra-01",
+          "service": "s3"
+        },
+        {
+          "id": "unmapped-01",
+          "service": "unknown"
+        }
+      ],
+      "coverage": "partial",
+      "unobserved": [
+        "queue"
+      ]
+    },
+    {
+      "at": "2026-11-03T00:00:00Z",
+      "resources": [
+        {
+          "id": "unmapped-01",
+          "service": "unknown"
+        },
+        {
+          "id": "extra-01",
+          "service": "s3"
+        },
+        {
+          "id": "db-01",
+          "service": "rds",
+          "encryption": false
+        },
+        {
+          "id": "frontend-02",
+          "service": "ec2",
+          "count": 1
+        },
+        {
+          "id": "frontend-01",
+          "service": "ec2",
+          "count": 0
+        }
+      ],
+      "coverage": "partial",
+      "unobserved": [
+        "queue"
+      ]
+    },
+    {
+      "at": "2026-11-04T00:00:00Z",
+      "resources": [
+        {
+          "id": "frontend-01",
+          "service": "ec2",
+          "count": 2
+        },
+        {
+          "id": "frontend-02",
+          "service": "ec2",
+          "count": 1
+        },
+        {
+          "id": "db-01",
+          "service": "rds",
+          "encryption": true
+        }
+      ],
+      "coverage": "complete",
+      "unobserved": []
+    }
+  ]
+}

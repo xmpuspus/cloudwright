@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,15 @@ class TestTerraformStateImporter:
 
     def test_format_name(self):
         assert TerraformStateImporter().format_name == "terraform"
+
+    def test_observing_existing_state_retains_explicit_collection_context(self):
+        timestamp = datetime(2026, 11, 2, 12, tzinfo=UTC)
+        observed = TerraformStateImporter().read_observation(
+            str(FIXTURES / "aws.tfstate"), observed_at=timestamp, provider="aws", region="us-east-1"
+        )
+        assert observed.provider == "aws" and observed.region == "us-east-1"
+        assert observed.snapshots[0].at == timestamp
+        assert observed.snapshots[0].coverage == "partial"
 
 
 class TestAwsImport:

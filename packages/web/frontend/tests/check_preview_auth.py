@@ -629,6 +629,21 @@ def check_late_401_after_edit(browser):
     assert canvas.page.get_by_label("Describe your architecture").is_enabled()
 
 
+def check_edit_keeps_the_node_visible(browser):
+    canvas = Canvas(browser).design()
+    canvas.node("Web").wait_for()
+    canvas.page.locator('.react-flow__node[data-id="web"]').evaluate("""node => {
+        window.fixtureHidden = false;
+        new MutationObserver(() => {
+            if (getComputedStyle(node).visibility === "hidden") window.fixtureHidden = true;
+        }).observe(node, { attributes: true, attributeFilter: ["style"] });
+    }""")
+    canvas.relabel("Renamed service")
+    canvas.settle()
+    assert canvas.node("Renamed service").is_visible()
+    assert not canvas.page.evaluate("window.fixtureHidden"), "the canvas hid a measured node during an edit"
+
+
 def check_late_result_after_edit(browser):
     canvas = Canvas(browser).design()
     canvas.hold.add("/api/modify/stream")
@@ -1831,6 +1846,7 @@ def cases(browser, key):
     yield "protected fallback", partial(check_protected_design, browser, key, fallback=True)
     for check in (
         check_late_401_after_edit,
+        check_edit_keeps_the_node_visible,
         check_late_result_after_edit,
         check_late_result_after_new,
         check_dragged_node_keeps_the_request,

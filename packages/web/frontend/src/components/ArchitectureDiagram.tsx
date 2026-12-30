@@ -735,7 +735,19 @@ function ArchitectureDiagram({
   );
 
   useEffect(() => {
-    setNodes(buildNodes(spec, showBoundaries, costMap));
+    const next = buildNodes(spec, showBoundaries, costMap);
+    setNodes((current) => {
+      // React Flow hides unmeasured nodes. Keep the last size through edits
+      // and repricing. Its resize observer still reports actual size changes.
+      const prior = new Map(current.map((node) => [node.id, node]));
+      return next.map((node) => {
+        const old = prior.get(node.id);
+        if (old && old.type === node.type && old.measured?.width && old.measured.height) {
+          return { ...node, measured: old.measured };
+        }
+        return node;
+      });
+    });
     setEdges(buildEdges(spec).map((edge) => edge.id === focusEdge ? {
       ...edge,
       selected: true,

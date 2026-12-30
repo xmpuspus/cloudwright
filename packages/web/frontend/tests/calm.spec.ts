@@ -47,7 +47,13 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 375, height: 812 
         const canvas = await diagram.locator(".react-flow").boundingBox();
         return !!region && !!canvas && canvas.width >= region.width - 2;
       }).toBe(true);
-      await expect(page.locator('.react-flow__edge.selected[data-id="edge:alb:db:2"]')).toBeVisible();
+      const highlighted = page.locator('.react-flow__edge.selected[data-id="edge:alb:db:2"]');
+      await expect(highlighted).toBeVisible();
+      for (const key of ["Delete", "Backspace"]) {
+        await page.keyboard.press(key);
+        await expect(highlighted).toBeVisible();
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+      }
       await page.screenshot({ path: testInfo.outputPath("calm-edge.png"), animations: "disabled" });
       await page.keyboard.press("Escape");
       await expect(row).toBeFocused();

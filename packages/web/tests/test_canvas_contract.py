@@ -37,10 +37,10 @@ def test_zoom_floor_is_low_enough_for_a_phone():
 
 
 def test_delete_key_removes_a_connection():
-    """ReactFlow listens for Backspace alone, so Delete did nothing to a selected edge."""
+    """Both keys remove selected edges while editing. A review highlights a read-only edge."""
     source = DIAGRAM.read_text()
     assert 'const DELETE_KEYS = ["Backspace", "Delete"]' in source
-    assert "deleteKeyCode={DELETE_KEYS}" in source
+    assert "deleteKeyCode={focusEdge ? null : DELETE_KEYS}" in source
 
 
 def test_workspace_has_a_standalone_migration_view():

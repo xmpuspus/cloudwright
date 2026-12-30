@@ -10,9 +10,12 @@ import MigrationPanel from "./components/MigrationPanel";
 import ExportPanel from "./components/ExportPanel";
 import SpecPanel from "./components/SpecPanel";
 import ConfirmDialog from "./components/ConfirmDialog";
+import FileButton from "./components/FileButton";
 import EmptyState from "./components/EmptyState";
 import Icon, { type IconName } from "./components/Icon";
 import { parseApiError } from "./lib/apiError";
+import { openSpec, OpenNeedsKey } from "./lib/openSpec";
+import { isSubtotal } from "./lib/price";
 import { fetchWithApiKey, savedApiKey, saveApiKey, UNSENDABLE_KEY_MESSAGE } from "./lib/sessionApiKey";
 import { useTheme } from "./lib/theme";
 import { useToast } from "./lib/toast";
@@ -63,6 +66,8 @@ interface CostEstimate {
   monthly_total: number;
   breakdown: { component_id: string; service: string; monthly: number; notes: string }[];
   currency: string;
+  unpriced_components?: string[];
+  omitted_transfer_connections?: number[];
 }
 
 interface UsageInfo {
@@ -110,6 +115,8 @@ const STAGE_TEXT: Record<Exclude<LoadingStage, "idle">, string> = {
 };
 
 const EXAMPLE_PROMPT = "3-tier web app on AWS with CloudFront, ALB, EC2, and RDS";
+const needsModelKey = (name: string) =>
+  `Design from a description needs a model key. Set ${name} on the server, then restart it.`;
 
 const ALL_SUGGESTIONS = [
   "Add caching layer",
@@ -178,10 +185,15 @@ async function enrichSpec(
   rawSpec: ArchSpec,
   setValidationSummary: (v: { passed: number; total: number } | null) => void,
   signal?: AbortSignal,
+  setPriceError?: (message: string) => void,
 ): Promise<ArchSpec> {
   let spec = rawSpec;
   const [costResult, valResult] = await Promise.all([
-    postArchitecture("cost", { spec }, signal).then(r => r.ok ? r.json() : null).catch(() => null),
+    postArchitecture("cost", { spec, require_known: true }, signal).then(async (r) => {
+      if (r.ok) return r.json();
+      setPriceError?.(await parseApiError(r));
+      return null;
+    }).catch(() => null),
     postArchitecture("validate", { spec, compliance: [], well_architected: true }, signal)
       .then(r => r.ok ? r.json() : null).catch(() => null),
   ]);
@@ -296,6 +308,16 @@ function App() {
   const [modifyInput, setModifyInput] = useState("");
   const [validationSummary, setValidationSummary] = useState<{ passed: number; total: number } | null>(null);
   const [lastUsage, setLastUsage] = useState<UsageInfo | null>(null);
+  const [generationReady, setGenerationReady] = useState(true);
+  const [missingKey, setMissingKey] = useState("ANTHROPIC_API_KEY or OPENAI_API_KEY");
+  const [priceError, setPriceError] = useState("");
+  const [announcement, setAnnouncement] = useState("");
+  const [analyzing, setAnalyzing] = useState(false);
+  const [openError, setOpenError] = useState<string | null>(null);
+  const [lockedOpen, setLockedOpen] = useState<{ file?: File } | null>(null);
+  const [openKey, setOpenKey] = useState("");
+  const [focusNode, setFocusNode] = useState<string | null>(null);
+  const [focusCount, setFocusCount] = useState(0);
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const keyInputRef = useRef<HTMLInputElement>(null);
@@ -306,6 +328,9 @@ function App() {
   const canvasRevision = useRef(0);
   // True once the design of the running turn is on the canvas.
   const newDesignShown = useRef(false);
+  const analysisRef = useRef<AbortController | null>(null);
+  const openRef = useRef<AbortController | null>(null);
+  const undoStack = useRef<ArchSpec[]>([]);
 
   const { theme, toggleTheme } = useTheme();
   const { notify } = useToast();
@@ -319,6 +344,17 @@ function App() {
   useEffect(() => {
     if (pendingTurn) keyInputRef.current?.focus();
   }, [pendingTurn]);
+
+  useEffect(() => {
+    // A server without a model key answers 503, and its body still says what it can do.
+    fetch(`${API_BASE}/health`)
+      .then((response) => response.json())
+      .then((body) => {
+        if (body?.capabilities?.generation_configured === false) setGenerationReady(false);
+        if (body?.missing_key) setMissingKey(body.missing_key);
+      })
+      .catch(() => undefined);
+  }, []);
 
   const selectTab = useCallback((key: TabKey) => {
     setActiveTab(key);
@@ -353,8 +389,10 @@ function App() {
       const owns = () => abortRef.current === controller;
       const sentKey = savedApiKey();
       newDesignShown.current = false;
+      openRef.current?.abort();
       const showSpec = (next: React.SetStateAction<ArchSpec | null>) => {
         canvasRevision.current += 1;
+        if (spec && !newDesignShown.current) undoStack.current = [...undoStack.current.slice(-49), spec];
         newDesignShown.current = true;
         setCurrentSpec(next);
       };
@@ -454,8 +492,9 @@ function App() {
         }
 
         const verb = isModify ? "Modified" : "Designed";
+        const label = isSubtotal(spec.cost_estimate) ? "Priced subtotal" : "Estimated cost";
         const cost = spec.cost_estimate
-          ? ` Estimated cost: $${spec.cost_estimate.monthly_total.toFixed(2)}/mo.`
+          ? ` ${label}: $${spec.cost_estimate.monthly_total.toFixed(2)}/mo.`
           : "";
         setMessages((prev) => [
           ...prev,
@@ -495,11 +534,11 @@ function App() {
   );
 
   const runTurn = useCallback((instruction: string) => {
-    if (abortRef.current || pendingTurn) return;
+    if (abortRef.current || pendingTurn || !generationReady) return;
     const path = currentSpec ? "modify" : "design";
     setMessages((prev) => [...prev, { role: "user", content: instruction }]);
     void runArchitecture({ path, instruction, streaming: true }, currentSpec);
-  }, [currentSpec, pendingTurn, runArchitecture]);
+  }, [currentSpec, generationReady, pendingTurn, runArchitecture]);
 
   function submitArchitectureKey(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -515,10 +554,10 @@ function App() {
 
   const sendMessage = useCallback(() => {
     const text = input.trim();
-    if (!text || busy || pendingTurn) return;
+    if (!text || busy || pendingTurn || !generationReady) return;
     setInput("");
     runTurn(text);
-  }, [busy, input, pendingTurn, runTurn]);
+  }, [busy, generationReady, input, pendingTurn, runTurn]);
 
   const stopGeneration = useCallback(() => {
     abortRef.current?.abort();
@@ -527,6 +566,12 @@ function App() {
   const resetSession = useCallback(() => {
     dropTurn();
     canvasRevision.current += 1;
+    analysisRef.current?.abort();
+    openRef.current?.abort();
+    undoStack.current = [];
+    setOpenError(null);
+    setLockedOpen(null);
+    setFocusNode(null);
     setConfirmReset(false);
     setPendingTurn(null);
     setKeyDraft("");
@@ -565,34 +610,120 @@ function App() {
     [currentSpec, notify],
   );
 
-  const handleSpecChange = useCallback(
-    async (updatedSpec: ArchSpec) => {
-      if (abortRef.current && currentSpec && withoutLayout(currentSpec) === withoutLayout(updatedSpec)) {
-        // A dragged node keeps the turn. Its result brings its own layout.
-        setCurrentSpec(updatedSpec);
-        return;
-      }
+  // The design shows at once. Its price and checks follow after a short wait.
+  const commitSpec = useCallback(
+    (next: ArchSpec) => {
       if (dropTurn()) {
         const content = newDesignShown.current
           ? "The canvas changed, so this request stopped. The new design is already on the canvas."
           : "The canvas changed, so this request stopped. Send it again if you still need it.";
         setMessages((prev) => [...prev, { role: "assistant", content, isError: true }]);
       }
+      analysisRef.current?.abort();
+      const controller = new AbortController();
+      analysisRef.current = controller;
       const revision = ++canvasRevision.current;
-      const isCurrent = () => canvasRevision.current === revision;
-      setCurrentSpec(updatedSpec);
+      const isCurrent = () => canvasRevision.current === revision && !controller.signal.aborted;
+      // The old price belongs to the old design, also when the new price request fails.
+      const unpriced = { ...next, cost_estimate: undefined };
+      setCurrentSpec(unpriced);
       setValidationSummary(null);
+      setPriceError("");
+      setAnalyzing(true);
+      window.setTimeout(async () => {
+        if (!isCurrent()) return;
+        try {
+          const enriched = await enrichSpec(unpriced, (summary) => {
+            if (isCurrent()) setValidationSummary(summary);
+          }, controller.signal, (message) => {
+            if (isCurrent()) setPriceError(message);
+          });
+          if (isCurrent()) setCurrentSpec(keepLayout(enriched));
+        } catch {
+          // Keep the canvas edit even if the price or check refresh fails.
+        } finally {
+          if (analysisRef.current === controller) setAnalyzing(false);
+        }
+      }, 180);
+    },
+    [dropTurn],
+  );
+
+  const handleSpecChange = useCallback(
+    (updatedSpec: ArchSpec) => {
+      if (currentSpec && withoutLayout(currentSpec) === withoutLayout(updatedSpec)) {
+        // A dragged node changes no price or check, so it cancels nothing.
+        setCurrentSpec(updatedSpec);
+        return;
+      }
+      if (currentSpec) undoStack.current = [...undoStack.current.slice(-49), currentSpec];
+      commitSpec(updatedSpec);
+    },
+    [commitSpec, currentSpec],
+  );
+
+  const undo = useCallback(() => {
+    const previous = undoStack.current.pop();
+    if (previous) commitSpec(previous);
+  }, [commitSpec]);
+
+  const openDesign = useCallback(
+    async (file?: File) => {
+      openRef.current?.abort();
+      const controller = new AbortController();
+      openRef.current = controller;
+      setOpenError(null);
+      setLockedOpen(null);
       try {
-        const enriched = await enrichSpec(updatedSpec, (summary) => {
-          if (isCurrent()) setValidationSummary(summary);
-        });
-        if (isCurrent()) setCurrentSpec(keepLayout(enriched));
-      } catch {
-        // Keep the deterministic canvas edit even if cost or validation refresh fails.
+        const spec = await openSpec<ArchSpec>(API_BASE, file, controller.signal);
+        // A newer open, a design turn or New cancels this one.
+        if (controller.signal.aborted) return;
+        commitSpec(spec);
+        selectTab("diagram");
+        // The start screen and its button are gone, so the focus needs a new place.
+        setAnnouncement(`Opened ${spec.name}.`);
+        requestAnimationFrame(() => tabRefs.current.diagram?.focus());
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setMobilePane("chat");  // A phone shows one pane, and the message is in this one.
+        if (err instanceof OpenNeedsKey) {
+          setOpenKey("");
+          setLockedOpen({ file });
+        }
+        setOpenError(err instanceof Error ? err.message : "Could not open the architecture.");
       }
     },
-    [currentSpec, dropTurn],
+    [commitSpec, selectTab],
   );
+
+  function submitOpenKey(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!lockedOpen) return;
+    if (!saveApiKey(openKey.trim())) {
+      setOpenError(UNSENDABLE_KEY_MESSAGE);
+      return;
+    }
+    void openDesign(lockedOpen.file);
+  }
+
+  const inspectedNode =
+    focusNode && currentSpec?.components.some((component) => component.id === focusNode) ? focusNode : null;
+  const reviewBeside = activeTab === "review" && inspectedNode !== null;
+  // What the panels check: a drag or a new price changes nothing for them.
+  const designKey = useMemo(
+    () => (currentSpec ? withoutLayout<ArchSpec>({ ...currentSpec, cost_estimate: undefined }) : ""),
+    [currentSpec],
+  );
+
+  const inspectFinding = useCallback((component: string | null) => {
+    setFocusNode(component);
+    setFocusCount((count) => count + 1);
+  }, []);
+
+  const backToFinding = useCallback(() => {
+    setFocusNode(null);
+    selectTab("review");
+  }, [selectTab]);
 
   // Arrow-key roving focus across the tab list, per the WAI-ARIA tabs pattern.
   const onTabKeyDown = useCallback(
@@ -642,14 +773,8 @@ function App() {
     <EmptyState
       icon="layers"
       title={`No architecture yet, so ${label} has nothing to work on.`}
-      hint="Describe a system in the chat panel, then come back to this tab."
-      action={{
-        label: "Write a description",
-        onClick: () => {
-          setMobilePane("chat");
-          inputRef.current?.focus();
-        },
-      }}
+      hint="Open the example or a file, or describe a design. Then come back to this tab."
+      action={{ label: "Go to the start screen", onClick: () => setMobilePane("chat") }}
     />
   );
 
@@ -684,22 +809,47 @@ function App() {
         </div>
 
         <div className="chat">
-          {messages.length === 0 && (
+          {!currentSpec && !busy && (
             <div className="empty">
               <Icon className="empty__icon" name="chat" size={34} strokeWidth={1.4} />
               <p className="empty__title">Describe your cloud architecture</p>
-              <p className="empty__hint">
-                Plain English in, a typed spec with costs, compliance findings and Terraform out.
-              </p>
-              <button
-                className="chip"
-                onClick={() => {
-                  setInput(EXAMPLE_PROMPT);
-                  inputRef.current?.focus();
-                }}
-              >
-                {EXAMPLE_PROMPT}
-              </button>
+              <p className="empty__hint">Or start from a design that you have. That needs no model key.</p>
+              <div className="start-actions">
+                <button className="btn btn--primary" onClick={() => void openDesign()}>Open the example</button>
+                <FileButton label="Open a file" inputLabel="Architecture file" onFile={openDesign} />
+              </div>
+              {openError && <p className="callout callout--danger" role="alert">{openError}</p>}
+              {lockedOpen && (
+                <form onSubmit={submitOpenKey}>
+                  <label className="field-label" htmlFor="open-api-key">Server API key</label>
+                  <input
+                    id="open-api-key"
+                    className="field"
+                    type="password"
+                    autoComplete="off"
+                    autoFocus
+                    value={openKey}
+                    onChange={(event) => setOpenKey(event.target.value)}
+                    required
+                  />
+                  <button className="btn btn--primary btn--sm" type="submit" disabled={!openKey.trim()}>
+                    Retry open
+                  </button>
+                </form>
+              )}
+              {generationReady ? (
+                <button
+                  className="chip"
+                  onClick={() => {
+                    setInput(EXAMPLE_PROMPT);
+                    inputRef.current?.focus();
+                  }}
+                >
+                  {EXAMPLE_PROMPT}
+                </button>
+              ) : (
+                <p className="empty__hint">{needsModelKey(missingKey)}</p>
+              )}
             </div>
           )}
 
@@ -775,13 +925,14 @@ function App() {
               </div>
             </form>
           )}
+          {!generationReady && currentSpec && <p className="composer__hint">{needsModelKey(missingKey)}</p>}
           <div className="composer__box">
             <textarea
               ref={inputRef}
               className="composer__input"
               rows={1}
               value={input}
-              disabled={pendingTurn !== null}
+              disabled={pendingTurn !== null || !generationReady}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
                 // isComposing guard: an input method confirming a candidate also fires Enter.
@@ -799,7 +950,7 @@ function App() {
                 Stop
               </button>
             ) : (
-              <button className="btn btn--primary btn--sm" onClick={sendMessage} disabled={!input.trim() || pendingTurn !== null}>
+              <button className="btn btn--primary btn--sm" onClick={sendMessage} disabled={!input.trim() || pendingTurn !== null || !generationReady}>
                 <Icon name="send" size={13} />
                 Send
               </button>
@@ -850,27 +1001,41 @@ function App() {
           </div>
         </div>
 
+        <p className="sr-only" role="status">{announcement}</p>
         <SummaryBar
           spec={currentSpec}
           onDownloadTerraform={currentSpec ? () => handleDownload("terraform") : undefined}
           onDownloadYaml={currentSpec ? () => handleDownload("yaml") : undefined}
+          onUndo={undo}
+          canUndo={undoStack.current.length > 0}
+          onRecheck={() => currentSpec && commitSpec(currentSpec)}
+          busy={busy}
+          priceMissing={!currentSpec?.cost_estimate && !analyzing && !busy}
           validationSummary={validationSummary}
           usage={lastUsage}
         />
 
-        <div className="panel-host">
+        <div className={`panel-host${reviewBeside ? " panel-host--beside" : ""}`}>
           {visited.has("diagram") && (
             <section
               className="panel"
               id="panel-diagram"
-              role="tabpanel"
-              aria-labelledby="tab-diagram"
-              hidden={activeTab !== "diagram"}
+              role={reviewBeside ? "region" : "tabpanel"}
+              aria-labelledby={reviewBeside ? undefined : "tab-diagram"}
+              aria-label={reviewBeside ? "Diagram of the finding" : undefined}
+              hidden={activeTab !== "diagram" && !reviewBeside}
               style={{ overflow: "hidden" }}
             >
               {currentSpec ? (
                 <div className="diagram">
-                  <ArchitectureDiagram spec={currentSpec} onSpecChange={handleSpecChange} />
+                  <ArchitectureDiagram
+                    spec={currentSpec}
+                    designKey={designKey}
+                    onSpecChange={handleSpecChange}
+                    focus={inspectedNode}
+                    focusCount={focusCount}
+                    onBack={backToFinding}
+                  />
                   {busy && (
                     <div className="canvas-status">
                       <span className="dot-pulse" />
@@ -881,16 +1046,9 @@ function App() {
               ) : (
                 <EmptyState
                   icon="grid"
-                  title="Design an architecture to see the diagram."
+                  title="Open an architecture to see the diagram."
                   hint="Every component, connection and trust boundary is drawn from the spec, and stays editable."
-                  action={{
-                    label: "Start with the example",
-                    onClick: () => {
-                      setMobilePane("chat");
-                      setInput(EXAMPLE_PROMPT);
-                      inputRef.current?.focus();
-                    },
-                  }}
+                  action={{ label: "Open the example", onClick: () => void openDesign() }}
                 />
               )}
             </section>
@@ -898,21 +1056,21 @@ function App() {
 
           {visited.has("cost") && (
             <section className="panel" id="panel-cost" role="tabpanel" aria-labelledby="tab-cost" hidden={activeTab !== "cost"}>
-              {currentSpec?.cost_estimate
+              {!currentSpec ? panelPlaceholder("the cost breakdown") : currentSpec.cost_estimate
                 ? <CostTable estimate={currentSpec.cost_estimate} />
-                : panelPlaceholder("the cost breakdown")}
+                : <EmptyState icon="layers" title={analyzing || busy ? "Estimating the price..." : "No price for this design."} hint={priceError} />}
             </section>
           )}
 
           {visited.has("validate") && (
             <section className="panel" id="panel-validate" role="tabpanel" aria-labelledby="tab-validate" hidden={activeTab !== "validate"}>
-              {currentSpec ? <ValidationPanel spec={specRecord} apiBase={API_BASE} /> : panelPlaceholder("validation")}
+              {currentSpec ? <ValidationPanel key={designKey} spec={specRecord} apiBase={API_BASE} /> : panelPlaceholder("validation")}
             </section>
           )}
 
           {visited.has("compliance") && (
             <section className="panel" id="panel-compliance" role="tabpanel" aria-labelledby="tab-compliance" hidden={activeTab !== "compliance"}>
-              {currentSpec ? <CompliancePanel spec={specRecord} apiBase={API_BASE} /> : panelPlaceholder("the control mapping")}
+              {currentSpec ? <CompliancePanel key={designKey} spec={specRecord} apiBase={API_BASE} /> : panelPlaceholder("the control mapping")}
             </section>
           )}
 
@@ -930,13 +1088,13 @@ function App() {
 
           {visited.has("review") && (
             <section className="panel" id="panel-review" role="tabpanel" aria-labelledby="tab-review" hidden={activeTab !== "review"}>
-              {currentSpec ? <ReviewPanel spec={specRecord} apiBase={API_BASE} /> : panelPlaceholder("the review")}
+              {currentSpec ? <ReviewPanel apiBase={API_BASE} designKey={designKey} focus={inspectedNode} active={activeTab === "review"} onFocus={inspectFinding} /> : panelPlaceholder("the review")}
             </section>
           )}
 
           {visited.has("export") && (
             <section className="panel" id="panel-export" role="tabpanel" aria-labelledby="tab-export" hidden={activeTab !== "export"}>
-              {currentSpec ? <ExportPanel spec={specRecord} apiBase={API_BASE} /> : panelPlaceholder("export")}
+              {currentSpec ? <ExportPanel key={designKey} spec={specRecord} apiBase={API_BASE} /> : panelPlaceholder("export")}
             </section>
           )}
 
@@ -954,14 +1112,16 @@ function App() {
                 <div className="panel__body">
                   <h2 className="panel__title">Change this architecture in one sentence</h2>
                   <p className="panel__lede">
-                    The same engine the chat panel uses. Cost and validation refresh after every change.
+                    {generationReady
+                      ? "The same engine the chat panel uses. Cost and validation refresh after every change."
+                      : needsModelKey(missingKey)}
                   </p>
                   <div style={{ display: "flex", gap: "var(--space-2)", maxWidth: 640 }}>
                     <input
                       className="field"
                       value={modifyInput}
                       aria-label="Modification instruction"
-                      disabled={busy || pendingTurn !== null}
+                      disabled={busy || pendingTurn !== null || !generationReady}
                       onChange={(e) => setModifyInput(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
@@ -974,7 +1134,7 @@ function App() {
                     />
                     <button
                       className="btn btn--primary"
-                      disabled={busy || pendingTurn !== null || !modifyInput.trim()}
+                      disabled={busy || pendingTurn !== null || !generationReady || !modifyInput.trim()}
                       onClick={() => {
                         const instruction = modifyInput.trim();
                         if (!instruction) return;

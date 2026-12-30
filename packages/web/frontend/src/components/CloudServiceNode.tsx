@@ -9,7 +9,8 @@ interface CloudServiceData {
   description?: string;
   tier: number;
   config?: Record<string, unknown>;
-  monthlyCost?: number;
+  /** null when the part has no price. */
+  monthlyCost?: number | null;
 }
 
 function CloudServiceNode({ data }: NodeProps) {
@@ -78,6 +79,7 @@ function CloudServiceNode({ data }: NodeProps) {
         <span className="badge badge--neutral">{d.provider}</span>
       </div>
 
+      {d.monthlyCost === null && <div className="node__cost">price unknown</div>}
       {d.monthlyCost != null && d.monthlyCost > 0 && (
         <div className="node__cost">${d.monthlyCost.toFixed(0)}/mo</div>
       )}

@@ -38,10 +38,13 @@ def test_health_503_when_catalog_fails(client):
     """When catalog loading fails, health returns 503 (Kubernetes readiness)."""
     with patch("cloudwright_web.singletons.get_catalog", side_effect=RuntimeError("catalog dead")):
         r = client.get("/api/health", headers={"X-API-Key": "test-key"})
+        catalog = client.get("/api/health/catalog")
     assert r.status_code == 503
     body = r.json()
     assert body["catalog_loaded"] is False
     assert body["status"] == "degraded"
+    assert catalog.status_code == 503
+    assert catalog.json()["capabilities"] == {"generation_configured": True, "catalog_ready": False}
 
 
 def test_health_503_when_no_llm_key(monkeypatch):
@@ -57,6 +60,57 @@ def test_health_503_when_no_llm_key(monkeypatch):
     body = r.json()
     assert body["status"] == "degraded"
     assert "version" in body
+    assert body["reason"] == "No LLM API key configured (ANTHROPIC_API_KEY or OPENAI_API_KEY)"
+    assert body["capabilities"] == {"generation_configured": False, "catalog_ready": True}
+    catalog = c.get("/api/health/catalog")
+    assert catalog.status_code == 200
+    assert catalog.json()["status"] == "ok"
+    assert "reason" not in catalog.json()
+
+
+def test_catalog_without_prices_is_not_ready(client):
+    stats = {"instance_count": 5, "managed_count": 5, "pricing_count": 0}
+    with patch("cloudwright_web.singletons.get_catalog") as catalog:
+        catalog.return_value.get_stats.return_value = stats
+        response = client.get("/api/health/catalog")
+    assert response.status_code == 503
+    assert response.json()["capabilities"]["catalog_ready"] is False
+
+
+def test_liveness_does_not_read_the_catalog(client):
+    with patch("cloudwright_web.singletons.get_catalog", side_effect=RuntimeError("catalog dead")) as catalog:
+        response = client.get("/api/health/live")
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+    catalog.assert_not_called()
+
+
+@pytest.mark.parametrize(("preferred", "other"), [("openai", "ANTHROPIC_API_KEY"), ("anthropic", "OPENAI_API_KEY")])
+def test_health_follows_the_preferred_provider(client, monkeypatch, preferred, other):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("CLOUDWRIGHT_LLM_PROVIDER", preferred)
+    monkeypatch.setenv(other, "placeholder")
+    needed = preferred.upper() + "_API_KEY"
+    monkeypatch.setenv(needed, "  ")  # A blank key is not a key.
+    missing = client.get("/api/health")
+    assert missing.status_code == 503
+    assert missing.json()["missing_key"] == needed
+    assert missing.json()["reason"] == f"No LLM API key configured ({needed})"
+
+    monkeypatch.setenv(needed, "placeholder")
+    response = client.get("/api/health")
+    assert response.status_code == 200
+    assert response.json()["llm_provider"] == preferred
+    assert response.json()["capabilities"]["generation_configured"] is True
+
+
+def test_health_accepts_a_token_of_anthropic(client, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("CLOUDWRIGHT_LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "placeholder")
+    assert client.get("/api/health").json()["llm_provider"] == "anthropic"
 
 
 def test_version_endpoint(client):

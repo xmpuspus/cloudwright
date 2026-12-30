@@ -1,5 +1,6 @@
 import React, { useState, useCallback, useRef, useMemo, useEffect } from "react";
 import Icon from "./Icon";
+import { isSubtotal } from "../lib/price";
 import { fetchWithApiKey } from "../lib/sessionApiKey";
 
 interface Component {
@@ -30,6 +31,8 @@ interface Boundary {
 interface CostEstimate {
   monthly_total: number;
   currency: string;
+  unpriced_components?: string[];
+  omitted_transfer_connections?: number[];
 }
 
 interface ArchSpec {
@@ -226,7 +229,7 @@ export default function SpecPanel({ spec, yaml, apiBase }: SpecPanelProps) {
             <StatCard label="Distinct services" value={services.length} sub={providers.join(", ")} />
             {spec.cost_estimate && (
               <StatCard
-                label="Monthly cost"
+                label={isSubtotal(spec.cost_estimate) ? "Monthly subtotal" : "Monthly cost"}
                 value={`$${spec.cost_estimate.monthly_total.toLocaleString()}`}
                 sub={spec.cost_estimate.currency}
               />

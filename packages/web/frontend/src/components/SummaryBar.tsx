@@ -1,4 +1,5 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
+import { isSubtotal } from "../lib/price";
 import Icon from "./Icon";
 
 interface UsageInfo {
@@ -13,13 +14,23 @@ interface SpecSummary {
   components?: unknown[];
   provider?: string;
   region?: string;
-  cost_estimate?: { monthly_total?: number };
+  cost_estimate?: {
+    monthly_total?: number;
+    unpriced_components?: string[];
+    omitted_transfer_connections?: number[];
+  };
 }
 
 interface SummaryBarProps {
   spec: SpecSummary | null;
   onDownloadTerraform?: () => void;
   onDownloadYaml?: () => void;
+  onUndo: () => void;
+  canUndo: boolean;
+  onRecheck: () => void;
+  busy: boolean;
+  /** The price request ended without a price. */
+  priceMissing: boolean;
   validationSummary?: { passed: number; total: number } | null;
   usage?: UsageInfo | null;
 }
@@ -28,9 +39,22 @@ export default function SummaryBar({
   spec,
   onDownloadTerraform,
   onDownloadYaml,
+  onUndo,
+  canUndo,
+  onRecheck,
+  busy,
+  priceMissing,
   validationSummary,
   usage,
 }: SummaryBarProps) {
+  const recheckButton = useRef<HTMLButtonElement>(null);
+  const undone = useRef(false);
+  // The last undo disables its own button, and a disabled button loses the keyboard focus.
+  useEffect(() => {
+    if (undone.current && !canUndo) recheckButton.current?.focus();
+    undone.current = false;
+  });
+
   if (!spec) return null;
 
   const usageParts: string[] = [];
@@ -49,9 +73,10 @@ export default function SummaryBar({
       </span>
       {spec.cost_estimate && (
         <span className="summary__stat summary__stat--accent">
-          Est. <strong>${spec.cost_estimate.monthly_total?.toFixed(0)}/mo</strong>
+          {isSubtotal(spec.cost_estimate) ? "Subtotal" : "Est."} <strong>${spec.cost_estimate.monthly_total?.toFixed(0)}/mo</strong>
         </span>
       )}
+      {priceMissing && <span className="summary__stat">Price unknown</span>}
       <span className="summary__stat">
         <strong>{(spec.provider || "aws").toUpperCase()}</strong> {spec.region || "us-east-1"}
       </span>
@@ -69,6 +94,17 @@ export default function SummaryBar({
         </span>
       )}
       <div className="summary__actions">
+        <button
+          className="btn btn--sm"
+          onClick={() => {
+            undone.current = true;
+            onUndo();
+          }}
+          disabled={!canUndo}
+        >
+          Undo
+        </button>
+        <button ref={recheckButton} className="btn btn--sm" onClick={onRecheck} disabled={busy}>Check again</button>
         {onDownloadTerraform && (
           <button className="btn btn--primary btn--sm" onClick={onDownloadTerraform}>
             <Icon name="download" size={13} />

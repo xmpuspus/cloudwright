@@ -515,7 +515,7 @@ select {
   transition: background var(--duration) var(--ease), border-color var(--duration) var(--ease),
     color var(--duration) var(--ease);
 }
-.chip:hover:not(:disabled) {
+.chip:hover:not(:disabled, [aria-pressed="true"]) {
   border-color: var(--accent);
   color: var(--accent-text);
 }
@@ -1741,6 +1741,62 @@ dialog.modal::backdrop {
   font-size: var(--text-xs);
 }
 
+.start-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+/* A finding and the part that it names, together. */
+.panel-host--beside {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 40%);
+  grid-template-rows: minmax(0, 1fr);
+}
+.panel-host--beside #panel-diagram {
+  min-width: 0;
+  border-right: 1px solid var(--border);
+}
+.panel-host--beside .react-flow {
+  width: calc(100% - 280px) !important;
+}
+.panel-host--beside .drawer--right {
+  width: 280px;
+}
+@media (max-width: 1200px) {
+  .panel-host--beside {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+.review-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: var(--space-3);
+  margin: var(--space-4) 0;
+}
+.review-facts dt {
+  color: var(--text-muted);
+}
+.review-facts dd {
+  margin: 0;
+  font-weight: 650;
+}
+.review-changes {
+  margin: 0 0 var(--space-4);
+  padding-left: var(--space-5);
+  overflow-wrap: anywhere;
+}
+.review-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
 /* ------------------------------------------------------------- responsive */
 
 @media (max-width: 1180px) {
@@ -1768,8 +1824,19 @@ dialog.modal::backdrop {
   .sidebar {
     border-right: none;
   }
+  /* A phone shows the part or the list, never both. */
+  .panel-host--beside {
+    display: block;
+  }
+  .panel-host--beside #panel-review {
+    display: none;
+  }
+  .panel-host--beside .react-flow {
+    width: 100% !important;
+  }
   .drawer--left,
-  .drawer--right {
+  .drawer--right,
+  .panel-host--beside .drawer--right {
     width: min(88vw, 330px);
   }
   .panel__body {
@@ -1825,6 +1892,7 @@ dialog.modal::backdrop {
   .summary__actions {
     margin-left: 0;
     width: 100%;
+    flex-wrap: wrap;
   }
   .summary__actions .btn {
     flex: 1;

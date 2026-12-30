@@ -88,7 +88,23 @@ A replaced database or bucket can lose its data.
 - **The chat says when the server does not have a model provider.** For any other setup error, it shows
   "Internal server error", and the server log has the cause.
 - **A new design does not show an old price or check score.** The canvas asks for both again. After
-  **Stop**, it shows neither, and the chat says that the new design is on the canvas.
+  **Stop**, a price and a score that arrived stay, and the chat says that the new design is on the canvas.
+- **You can start without a model key.** Open the example or a YAML or JSON file of at most 256 KiB. Then edit,
+  undo, check again and export. Design from a description says which key is missing.
+- **An edit shows at once.** The price and checks follow. A newer edit cancels the older request. If the price
+  request fails, the old price does not stay. A part without a price shows "price unknown". A price that leaves out a
+  part or a transfer charge shows as a subtotal.
+- **The Review tab compares the design with a baseline file.** It shows changed fields, both prices, the state of
+  each finding. The tab does not set a policy, so its result is advice. Select a finding to see its part. **Esc** or
+  **Back** returns to the finding.
+  If the design lists a framework without checks, such as `iso27001`, the tab says so.
+- **The web server has four new routes that work without a model key:** `GET /api/spec/example`,
+  `POST /api/spec/open`, `GET /api/health/live` and `GET /api/health/catalog`.
+- **`GET /api/health` follows the chosen model provider.** With `CLOUDWRIGHT_LLM_PROVIDER=openai` and only an
+  Anthropic key, it now answers 503. Its new `capabilities` field says which parts work, and `missing_key` says which
+  variable to set.
+- **Images and C4 files have the correct type.** The diagram buttons save SVG and PNG images. The C4 export is a
+  D2 file.
 - **A late reply does not replace a newer design.** A design edit stops the running chat request,
   and the chat says so. It also cancels a running Plan check. A node drag stops neither. A node
   that you drag after the new design arrives stays where you put it.

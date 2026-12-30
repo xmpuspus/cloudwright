@@ -142,6 +142,10 @@ class TestDiagramReportsAD2Failure:
         resp = client.post("/api/download", json={"spec": _spec(), "format": "compliance"})
         assert resp.headers["content-disposition"].endswith(".md")
 
+    def test_a_downloaded_c4_diagram_is_a_d2_file(self, client):
+        resp = client.post("/api/download", json={"spec": _spec(), "format": "c4"})
+        assert resp.headers["content-disposition"].endswith(".d2")
+
     def test_good_d2_returns_the_diagram(self, client):
         with patch("shutil.which", return_value="/fake/d2"), patch("subprocess.run", _fake_d2(0)):
             resp = self._post(client)

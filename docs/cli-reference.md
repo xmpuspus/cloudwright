@@ -128,6 +128,11 @@ cloudwright chat --web           # browser canvas
 cloudwright chat --resume abc123 # resume prior session
 ```
 
+The web server has routes that work without a model key. `GET /api/spec/example` returns the packaged example.
+`POST /api/spec/open` reads a `document` of at most 256 KiB, with `format` set to `json` or `yaml`.
+`GET /api/health/live` checks the process. `GET /api/health/catalog` answers 503 when the catalog does not have prices.
+`GET /api/health` answers 503 without a model key, and its `capabilities` field says which parts work.
+
 ---
 
 ## Cost

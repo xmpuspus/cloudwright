@@ -66,7 +66,7 @@ Inspect a finding, return to the same row and save your draft separately. Compar
 See the [keyboard controls](docs/terminal-review.md), [CALM checks](docs/calm.md)
 and [saved Terraform plan format](docs/terraform-plan-review.md).
 
-## Review an approved design against observed infrastructure
+## Compare an approved design with inventory or Terraform state
 
 Compare a saved design with dated inventory or local Terraform state. The drift result shows
 confirmed changes and collection gaps separately. [Inventory drift](docs/inventory-drift.md)
@@ -149,6 +149,26 @@ partial modules and missing tags. An intact module exports as a single Terraform
 catalog's pinned source and version.
 
 ## One MCP server reaches 11 coding agents
+
+To install the 22 Cloudwright skills and the MCP server together, install [uv](https://docs.astral.sh/uv/) and run this command in Claude Code.
+
+```text
+/plugin install cloudwright --marketplace xmpuspus/cloudwright
+```
+
+The plugin uses `uvx` to run `cloudwright-ai-mcp==2.0.0` over stdio. Skip the separate Claude Code integration below if you use the plugin.
+
+To install all 22 skills separately, run `npx skills add xmpuspus/cloudwright`. For Gemini CLI, install [uv](https://docs.astral.sh/uv/) and run `gemini extensions install https://github.com/xmpuspus/cloudwright`.
+
+For Cline CLI, install [uv](https://docs.astral.sh/uv/) and run this command.
+
+```bash
+cline mcp add cloudwright --yes --json -- uvx cloudwright-ai-mcp==2.0.0
+```
+
+Call `list_services` with `{"provider":"aws"}` and look for `s3` in the catalog. This check works without a model key. Designing an architecture from a prompt needs a model provider and can incur charges.
+
+For a server-only setup, run the command for your client.
 
 ```bash
 cloudwright integrate --harness claude-code       # exact wiring, in that client's format

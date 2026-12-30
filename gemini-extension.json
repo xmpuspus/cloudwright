@@ -1,0 +1,13 @@
+{
+  "name": "cloudwright",
+  "version": "2.0.0",
+  "description": "Review cloud architectures, compare costs, check controls and preview infrastructure changes with Cloudwright.",
+  "mcpServers": {
+    "cloudwright": {
+      "command": "uvx",
+      "args": [
+        "cloudwright-ai-mcp==2.0.0"
+      ]
+    }
+  }
+}

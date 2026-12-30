@@ -1,0 +1,80 @@
+name: Publish Cloudwright MCP to npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact Cloudwright version already published on PyPI
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency: cloudwright-npm-publication
+
+jobs:
+  publish:
+    if: github.repository == 'xmpuspus/cloudwright' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: packages/npm
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Check source, release version, and public registries
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git ls-remote origin refs/heads/main | cut -f 1)" = "$GITHUB_SHA"
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const { execFileSync } = require('node:child_process');
+          const pkg = require('./package.json');
+          const version = process.env.RELEASE_VERSION;
+          assert.match(version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
+          assert.equal(pkg.name, 'cloudwright-mcp');
+          assert.equal(pkg.version, version, 'Use the launcher version committed on main.');
+          const [major, minor, patch] = execFileSync('npm', ['--version'], { encoding: 'utf8' }).trim().split('.').map(Number);
+          assert(major > 11 || (major === 11 && (minor > 5 || (minor === 5 && patch >= 1))), 'Trusted publishing needs npm 11.5.1 or later.');
+
+          async function publicRecord(url) {
+            const response = await fetch(url, { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(15000) });
+            assert(response.ok, `Registry check failed with HTTP ${response.status} for ${url}`);
+            return response.json();
+          }
+
+          async function check() {
+            const name = 'cloudwright-ai-mcp';
+            const pypi = await publicRecord(`https://pypi.org/pypi/${name}/${version}/json`);
+            assert.equal(pypi.info.name, name);
+            assert.equal(pypi.info.version, version);
+            assert(pypi.urls.some((file) => file.packagetype === 'bdist_wheel' && file.yanked === false),
+                   'PyPI needs a published wheel that is available for installation.');
+            const npm = await publicRecord('https://registry.npmjs.org/cloudwright-mcp');
+            assert.equal(npm.name, pkg.name);
+            assert(npm.versions && typeof npm.versions === 'object', 'npm returned no version list.');
+            assert(!Object.hasOwn(npm.versions, version), 'This npm version already exists.');
+          }
+
+          check().catch((error) => { console.error(error.message); process.exitCode = 1; });
+          NODE
+      - name: Test and pack the launcher
+        run: |
+          npm test
+          npm pack --pack-destination "$RUNNER_TEMP"
+      - name: Publish the tested tarball through OIDC
+        run: npm publish "$RUNNER_TEMP/cloudwright-mcp-$RELEASE_VERSION.tgz" --access public --registry https://registry.npmjs.org

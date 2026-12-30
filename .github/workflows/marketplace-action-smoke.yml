@@ -1,0 +1,59 @@
+name: Standalone Cloudwright Action smoke check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    if: github.repository == 'xmpuspus/cloudwright' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the shipped fixtures
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: f2e6c1f177c41c16516cbae83e63df2e735e34d1
+          persist-credentials: false
+
+      - name: Review the shipped design
+        id: passing
+        uses: xmpuspus/cloudwright-action@a954a80fff176a9bd20a5f50ed373cf47a9e8869
+        with:
+          spec-file: examples/change-review/head-saved.yaml
+          old-spec-file: examples/change-review/base.yaml
+          checks: validate,cost
+          comment: 'false'
+          artifact-name: standalone-action-passing-${{ github.run_attempt }}
+
+      - name: Check the preview gate without a saved plan
+        id: blocked
+        continue-on-error: true
+        uses: xmpuspus/cloudwright-action@a954a80fff176a9bd20a5f50ed373cf47a9e8869
+        with:
+          spec-file: examples/change-review/head-saved.yaml
+          old-spec-file: examples/change-review/base.yaml
+          checks: validate,cost
+          require: preview
+          comment: 'false'
+          artifact-name: standalone-action-blocked-${{ github.run_attempt }}
+
+      - name: Check the reports and gate result
+        env:
+          PASS_EXIT: ${{ steps.passing.outputs.exit-code }}
+          PASS_REPORT: ${{ steps.passing.outputs.report }}
+          BLOCK_EXIT: ${{ steps.blocked.outputs.exit-code }}
+          BLOCK_OUTCOME: ${{ steps.blocked.outcome }}
+          BLOCK_REPORT: ${{ steps.blocked.outputs.report }}
+          FIXTURE_REVISION: f2e6c1f177c41c16516cbae83e63df2e735e34d1
+        run: |
+          set -euo pipefail
+          test "$PASS_EXIT" = 0
+          test "$BLOCK_EXIT" = 1
+          test "$BLOCK_OUTCOME" = failure
+          jq -e --arg sha "$FIXTURE_REVISION" \
+            '.head_sha == $sha and .exit == 0 and .review.cost.delta_monthly == 140.16' "$PASS_REPORT"
+          jq -e --arg sha "$FIXTURE_REVISION" \
+            '.head_sha == $sha and .exit == 1 and .terraform_plan.status == "missing"' "$BLOCK_REPORT"

@@ -1,0 +1,16 @@
+# Draft for the archived Docker MCP Registry external-image format.
+name: cloudwright
+image: ghcr.io/xmpuspus/cloudwright-mcp:2.0.0
+type: server
+meta:
+  category: devops
+  tags:
+    - cloud
+    - architecture
+    - devops
+about:
+  title: Cloudwright
+  description: Review cloud architecture, estimate costs, check controls, and plan migrations.
+source:
+  project: https://github.com/xmpuspus/cloudwright
+  commit: f2e6c1f177c41c16516cbae83e63df2e735e34d1

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400" viewBox="0 0 400 400">
+  <title>Cloudwright</title>
+  <rect width="400" height="400" rx="84" fill="#0b1c36"/>
+  <g fill="none" stroke-width="20" stroke-linejoin="round" stroke-linecap="round">
+    <path stroke="#eff7ff" d="M112 262a62 62 0 0 1 2-124 88 88 0 0 1 168 20 52 52 0 0 1 6 104H112Z"/>
+    <path stroke="#47dcce" d="M200 173v43m-66 91v-91h132v91"/>
+  </g>
+  <g fill="#47dcce" stroke="#0b1c36" stroke-width="9">
+    <rect x="172" y="126" width="56" height="56" rx="15"/>
+    <rect x="106" y="281" width="56" height="56" rx="15"/>
+    <rect x="238" y="281" width="56" height="56" rx="15"/>
+  </g>
+</svg>

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-30
+
 ### Compare a change with its baseline
 
 - **`cloudwright check base.yaml proposed.yaml` compares two designs** with the same prices and checks. It shows

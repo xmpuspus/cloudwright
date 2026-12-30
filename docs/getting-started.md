@@ -40,7 +40,21 @@ Needs Python 3.12 or later.
 
 ---
 
-## Set your API key
+## Try the example without a model key
+
+Run these commands in an empty directory. The first command writes a three-tier design. The migration demo uses a separate sample project.
+
+```bash
+cloudwright init --template three_tier_web --output design.yaml
+cloudwright migrate demo
+cloudwright cost design.yaml
+pip install 'cloudwright-ai[web]'
+cloudwright chat --web
+```
+
+Open the example or choose `design.yaml` in the browser. Edit a component, then open the original file as the baseline in Review. Download the edited YAML before closing the page.
+
+## Set a model key for generation
 
 `cloudwright design`, `cloudwright modify`, `cloudwright compare`, `cloudwright chat`, and `cloudwright adr` call an LLM. The plan command can use the network even without an LLM.
 
@@ -97,7 +111,7 @@ cloudwright --dry-run design "3-tier web app on AWS"
 
 ## Estimate cost
 
-`cost` runs offline against a bundled SQLite pricing catalog. No API key needed.
+`cost` reads the bundled SQLite pricing catalog offline without an API key.
 
 ```bash
 cloudwright cost spec.yaml
@@ -166,7 +180,7 @@ Terraform initialization can download providers and modules, even with `--no-pla
 
 ## Commands that work fully offline
 
-No LLM call, no cloud API call, no environment variables needed:
+These commands work without model or cloud credentials.
 
 | Command | Result |
 |---|---|
@@ -241,8 +255,8 @@ contrast floor in both themes.
 
 ### Small screens
 
-Below 900px wide the canvas splits into two panes, Chat and Workspace. A switch sits at the
-bottom of each pane. The tab bar scrolls sideways.
+Below 900px wide the canvas splits into two panes, Chat and Workspace. Use the switch at the
+bottom of each pane to change views. The tab bar scrolls sideways.
 
 ---
 

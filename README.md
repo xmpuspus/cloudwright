@@ -8,16 +8,17 @@
 
 ```bash
 pip install 'cloudwright-ai[cli]'
-export ANTHROPIC_API_KEY=sk-ant-...
-cloudwright design "HIPAA healthcare API on AWS with Postgres and Redis"
+cloudwright init --template three_tier_web --output design.yaml
+cloudwright migrate demo
+cloudwright cost design.yaml
 ```
 
 Cloudwright turns one line of English into a typed spec, a cost breakdown, a control-mapped compliance report,
 and infrastructure code. A source estate and target become ordered migration waves, explicit costs,
 and evidence gates. It covers AWS, GCP, Azure and Databricks across 114 service keys. Only `design`, `modify`,
-`chat` and `adr` call a model. The plan command needs no model API key, but it can use the network.
+`chat` and `adr` call a model. The plan command can use the network without a model API key.
 
-[Quickstart](#quickstart) &middot; [Migrations](#migration-plans-stop-when-evidence-is-missing) &middot; [Compliance](#every-finding-carries-the-control-id-it-violates) &middot; [Agents](#one-mcp-server-reaches-11-coding-agents) &middot; [Docs](docs/) &middot; [Changelog](CHANGELOG.md)
+[Quickstart](#quickstart) &middot; [Migrations](#migration-verification-checks-each-wave) &middot; [Compliance](#every-finding-carries-the-control-id-it-violates) &middot; [Agents](#one-mcp-server-reaches-11-coding-agents) &middot; [Docs](docs/) &middot; [Changelog](CHANGELOG.md)
 
 ## A prompt produces a spec, a cost, a control-mapped report, and Terraform
 
@@ -34,6 +35,12 @@ forces encryption and high availability.
 
 ## Quickstart
 
+The example and migration demo run without a model key. To edit the example in a browser, install
+`pip install 'cloudwright-ai[web]'`, run `cloudwright chat --web` and open `design.yaml`.
+Choose the original file as a baseline in Review to see what changed. Download your edits before closing the tab.
+
+For a new design from a description, set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` first.
+
 ```bash
 cloudwright design "HIPAA healthcare API on AWS with Postgres and Redis"
 cloudwright cost spec.yaml --workload-profile medium
@@ -41,12 +48,11 @@ cloudwright compliance spec.yaml --frameworks hipaa,soc2
 cloudwright export spec.yaml --format terraform -o ./infra
 cloudwright plan spec.yaml --target terraform          # validates the export and attempts a plan
 cloudwright migrate demo                               # packaged migration proof, fully offline
-cloudwright chat --web                                 # canvas at http://localhost:8765
 ```
 
 Add `--json` before any subcommand for machine-readable output, or `--stream` to watch tokens arrive. Set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` for the four commands that need a model.
 
-## Migration plans stop when evidence is missing
+## Migration verification checks each wave
 
 <p align="center"><img src="examples/cloudwright-migration-web-demo.gif" alt="The Migration tab runs the PH telecommunications proof project. It reports five ordered waves, migration economics, 22 passing evidence gates, and a Ready to close result. The view then scrolls through the dependency route and evidence groups." width="820"></p>
 
@@ -62,7 +68,7 @@ cloudwright migrate verify examples/migrations/ph-telco-project.yaml examples/mi
 
 <p align="center"><img src="examples/cloudwright-migration-cli-demo.gif" alt="The offline CLI builds five PH telco migration waves and costs. It checks 22 gates and returns Ready to close." width="760"></p>
 
-The core has no telco fields. The first proof project selects an external `ph_telco` pack for subscriber,
+The core keeps telco fields in an external `ph_telco` pack. The first example uses it for subscriber,
 billing, usage-record, number-porting, privacy, recovery, and source-shutdown gates. A manufacturing ERP
 fixture proves the same planner works without that pack. Missing blocking evidence changes the result to
 `closed: false` and makes `migrate verify` exit with code 2. Each evidence file carries the deterministic
@@ -79,14 +85,13 @@ domain-pack format, limits, and recording commands.
 
 Other tools scan infrastructure after you deploy it. Cloudwright maps each finding to its control before any
 resource exists. The fix then costs a spec edit instead of a change ticket. HIPAA `164.312(a)(2)(iv)`, SOC 2 `CC6.1`
-and FedRAMP `SC-28` come from the built-in scanner, with no extra tooling. Checkov folds into the same report
-when it sits on your PATH.
+and FedRAMP `SC-28` come from the built-in scanner. If Checkov is on your PATH, the report includes its results.
 
 - `--oscal` writes an OSCAL 1.1.2 component-definition with deterministic UUIDs.
 - `--traceability` prints the chain from component to resource to control to status.
-- `cloudwright plan` reports infrastructure validation and preview separately. A completed preview shows proposed changes and can need cloud credentials. Deployment requires a separate apply.
+- `cloudwright plan` reports validation and preview separately. A preview can need cloud credentials. The command never applies changes.
 
-## The review needs no API key and no network
+## Review a design offline without an API key
 
 <p align="center"><img src="examples/cloudwright-review-demo.gif" alt="cloudwright review prints a severity-ranked table for the patient-portal spec. It scores the spec 39 out of 100, with 15 findings and 8 blocking. A second command traces each component and Terraform resource to a violated HIPAA control." width="760"></p>
 
@@ -113,8 +118,8 @@ cloudwright integrate --rules --agent-file claude # a gate block for CLAUDE.md
 ```
 
 Do not hand-write the config. `cloudwright integrate` emits it for Claude Code, Cursor, Cline, Windsurf, GitHub
-Copilot, Zed, Codex CLI, Junie, Kiro and Antigravity. Aider gets a CLI-pipe recipe instead, because it speaks
-no MCP. Every client wants a different shape: Zed wants `context_servers`, Copilot wants `servers`, and Codex
+Copilot, Zed, Codex CLI, Junie, Kiro and Antigravity. Aider uses a CLI pipe because it does not support
+MCP. Zed expects `context_servers`, Copilot expects `servers`, and Codex
 wants a TOML table.
 
 The server exposes 25 tools in 10 groups: design, cost, validate, analyze, export, session, review, compliance,
@@ -161,7 +166,7 @@ hcl = export_spec(spec, "terraform", output_dir="./infra")
 - **Industry rules stay outside the engine.** Optional YAML packs add acceptance gates without adding
   industry fields to the core.
 - **PH telco is the first proof.** The product remains industry-neutral. A manufacturing ERP fixture
-  runs through the same planner with no domain pack.
+  uses the same planner without a domain pack.
 
 v1.10.1 is a security release for exports and previews. Upgrade before you open a spec from a source that
 you do not trust. The [changelog](CHANGELOG.md) lists what changed.

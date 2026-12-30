@@ -1,0 +1,16 @@
+{
+  "name": "cloudwright-plugins",
+  "metadata": {
+    "description": "Cloudwright skills and an MCP server for cloud architecture reviews."
+  },
+  "owner": {
+    "name": "Xavier Puspus"
+  },
+  "plugins": [
+    {
+      "name": "cloudwright",
+      "source": "./",
+      "description": "Review cloud architectures, compare costs, check controls and preview infrastructure changes with Cloudwright."
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+FROM python:3.12-slim
+
+ARG CLOUDWRIGHT_VERSION=2.0.0
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHON_DOTENV_DISABLED=1
+
+RUN pip install --no-cache-dir --only-binary=:all: \
+        "cloudwright-ai==${CLOUDWRIGHT_VERSION}" \
+        "cloudwright-ai-cli==${CLOUDWRIGHT_VERSION}" \
+        "cloudwright-ai-mcp==${CLOUDWRIGHT_VERSION}" \
+    && pip check \
+    && useradd --create-home --uid 10001 cloudwright \
+    && catalog="$(python -c 'from sysconfig import get_path; print(get_path("purelib") + "/cloudwright/data")')" \
+    && chown cloudwright:cloudwright "$catalog" "$catalog/catalog.db"
+
+USER cloudwright
+WORKDIR /home/cloudwright
+ENTRYPOINT ["cloudwright-ai-mcp"]

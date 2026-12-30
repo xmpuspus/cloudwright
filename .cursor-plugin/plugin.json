@@ -1,0 +1,16 @@
+{
+  "name": "cloudwright",
+  "version": "2.0.0",
+  "description": "Review cloud architectures, compare costs, check controls and preview infrastructure changes with Cloudwright.",
+  "author": {
+    "name": "Xavier Puspus"
+  },
+  "homepage": "https://github.com/xmpuspus/cloudwright",
+  "repository": "https://github.com/xmpuspus/cloudwright",
+  "license": "MIT",
+  "skills": "./skills/",
+  "displayName": "Cloudwright",
+  "category": "developer-tools",
+  "logo": "assets/logo.png",
+  "mcpServers": "./mcp.json"
+}

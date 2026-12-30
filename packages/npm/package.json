@@ -1,0 +1,23 @@
+{
+  "name": "cloudwright-mcp",
+  "version": "2.0.0",
+  "description": "Run the Cloudwright MCP server with uvx",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xmpuspus/cloudwright.git",
+    "directory": "packages/npm"
+  },
+  "bin": {
+    "cloudwright-mcp": "bin/cloudwright-mcp.cjs"
+  },
+  "files": [
+    "bin/"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

@@ -246,7 +246,7 @@ To add a new skill:
    - Layer 3 (recipe): Combine 3+ commands with synthesis
    - Layer 4 (persona): New role-based configuration
 
-2. **Create the file:** `skills/{layer-prefix}-{name}.md`
+2. Create `skills/{layer-prefix}-{name}/SKILL.md` and match its `name` to the folder.
    - Format: YAML frontmatter + Markdown body
    - Include: description, MCP tools, usage examples, integration notes
 

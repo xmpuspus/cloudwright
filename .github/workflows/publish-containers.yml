@@ -1,0 +1,100 @@
+name: Publish Cloudwright containers
+
+on:
+  workflow_call:
+    inputs:
+      release_tag:
+        required: true
+        type: string
+      publish:
+        required: true
+        type: boolean
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Published Cloudwright release tag
+        required: true
+        default: v2.0.0
+        type: string
+      publish:
+        description: Build, check, and push both images to GHCR
+        required: true
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency: cloudwright-container-publication
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'xmpuspus/cloudwright' && inputs.publish &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'push' && github.ref == format('refs/tags/{0}', inputs.release_tag)))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the release tag
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          revision=$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")
+          git merge-base --is-ancestor "$revision" HEAD
+          version=${RELEASE_TAG#v}
+          git show "$revision:server.json" | jq -e --arg version "$version" \
+            '.version == $version and any(.packages[]; .registryType == "pypi" and .identifier == "cloudwright-ai-mcp" and .version == $version)'
+          {
+            echo "RELEASE_VERSION=$version"
+            echo "RELEASE_REVISION=$revision"
+          } >> "$GITHUB_ENV"
+      - name: Build and check both images
+        run: |
+          set -euo pipefail
+          for component in mcp web; do
+            docker build --pull --build-arg "CLOUDWRIGHT_VERSION=$RELEASE_VERSION" \
+              --label org.opencontainers.image.source=https://github.com/xmpuspus/cloudwright \
+              --label "org.opencontainers.image.revision=$RELEASE_REVISION" \
+              --label "org.opencontainers.image.version=$RELEASE_VERSION" \
+              --label org.opencontainers.image.licenses=MIT \
+              --tag "ghcr.io/xmpuspus/cloudwright-$component:$RELEASE_VERSION" \
+              --file "distribution/docker/Dockerfile.$component" distribution/docker
+          done
+          python3 distribution/docker/smoke.py \
+            "ghcr.io/xmpuspus/cloudwright-mcp:$RELEASE_VERSION" \
+            "ghcr.io/xmpuspus/cloudwright-web:$RELEASE_VERSION"
+      - name: Push both versioned images
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          images=()
+          for component in mcp web; do
+            image="ghcr.io/xmpuspus/cloudwright-$component:$RELEASE_VERSION"
+            if docker manifest inspect "$image" > /dev/null 2>"$RUNNER_TEMP/manifest.err"; then
+              echo "Reusing existing $image"
+            elif grep -Eiq 'manifest unknown|no such manifest' "$RUNNER_TEMP/manifest.err"; then
+              docker push "$image"
+            else
+              cat "$RUNNER_TEMP/manifest.err" >&2
+              exit 1
+            fi
+            docker pull "$image"
+            digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")
+            [[ "$digest" == "${image%:*}@sha256:"* ]]
+            docker pull "$digest"
+            test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$digest")" = "$RELEASE_REVISION"
+            images+=("$digest")
+            echo "$digest" >> "$GITHUB_STEP_SUMMARY"
+          done
+          python3 distribution/docker/smoke.py "${images[@]}"

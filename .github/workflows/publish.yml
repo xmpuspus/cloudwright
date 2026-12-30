@@ -146,3 +146,14 @@ jobs:
               --notes-file "$RUNNER_TEMP/notes.md"
           fi
           gh release view "$RELEASE_TAG" --json tagName,url,isDraft,isPrerelease
+
+  containers:
+    if: github.event_name == 'push'
+    needs: release
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-containers.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+      publish: true

@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "cloudwright": {
+      "command": "uvx",
+      "args": [
+        "cloudwright-ai-mcp==2.0.0"
+      ]
+    }
+  }
+}

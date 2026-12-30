@@ -95,8 +95,20 @@ jobs:
         run: |
           python scripts/release_wheels.py pypi --version "${RELEASE_TAG#v}" --revision "$(git rev-parse HEAD)" \
             "$RUNNER_TEMP/ci-distributions" --requirements "$RUNNER_TEMP/public-wheels.txt" >> "$GITHUB_STEP_SUMMARY"
-          python -m pip download --require-hashes --no-deps --only-binary=:all: \
-            --dest "$RUNNER_TEMP/public-wheels" -r "$RUNNER_TEMP/public-wheels.txt"
+          # PyPI can serve the new JSON record before pip sees the version in the Simple index.
+          errors="$RUNNER_TEMP/pip-download.err"
+          downloaded=false
+          for delay in 0 2 4 8 16 32 64; do
+            sleep "$delay"
+            if python -m pip download --no-cache-dir --require-hashes --no-deps --only-binary=:all: \
+              --dest "$RUNNER_TEMP/public-wheels" -r "$RUNNER_TEMP/public-wheels.txt" 2>"$errors"; then
+              downloaded=true
+              break
+            fi
+            cat "$errors" >&2
+            grep -q '^ERROR: No matching distribution found for cloudwright-ai' "$errors" || exit 1
+          done
+          test "$downloaded" = true
           python scripts/smoke_release_wheels.py "$RUNNER_TEMP/public-wheels" "${RELEASE_TAG#v}"
       - name: Upgrade a saved project and restore the 1.14 copy
         if: env.RELEASE_TAG == 'v2.0.0'

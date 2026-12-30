@@ -1,5 +1,5 @@
 name: 'Cloudwright PR Comment'
-description: 'Post arch diff, cost delta, and compliance changes as an idempotent PR comment when spec.yaml or .tf files change'
+description: 'Comment a pull request with the price, finding and policy changes of its architecture design'
 author: 'Cloudwright'
 branding:
   icon: 'cloud'
@@ -7,44 +7,58 @@ branding:
 
 inputs:
   spec-path:
-    description: 'Path to the ArchSpec YAML (e.g. cloudwright.yaml or spec.yaml)'
+    description: 'Path of the ArchSpec file in the repository'
     required: true
+  discover-spec:
+    description: 'On a pull request, prefer a design that the change touches over spec-path'
+    required: false
+    default: 'false'
+  base-ref:
+    description: 'Base revision for a run without a pull request. The default is the parent commit'
+    required: false
+    default: ''
   compliance:
-    description: 'Comma-separated compliance frameworks (e.g. hipaa,soc2,pci-dss)'
+    description: 'Comma-separated frameworks, for example soc2,hipaa'
+    required: false
+    default: ''
+  require:
+    description: 'Comma-separated requirements: no-introduced-blockers, preview'
     required: false
     default: ''
   workload-profile:
-    description: 'Workload sizing profile (small, medium, large, enterprise)'
-    required: false
-    default: ''
-  base-ref:
-    description: 'Base ref for diff (defaults to PR base sha)'
+    description: 'Workload sizing profile: small, medium, large or enterprise'
     required: false
     default: ''
   comment:
-    description: 'Create or update a PR comment when the job token has permission'
+    description: 'Post or update the comment on a pull request from a branch of this repository'
     required: false
     default: 'true'
-  github-token:
-    description: 'GitHub token for posting the comment'
+  cloudwright-version:
+    description: 'Cloudwright release to install. Empty installs nothing and uses the packages of the job'
     required: false
-    default: ${{ github.token }}
-  marker:
-    description: 'HTML comment marker used to find and update an existing comment'
+    default: '1.11.0'
+  artifact-name:
+    description: 'Name of the report artifact. The comment writer reads the default name'
     required: false
-    default: '<!-- cloudwright-pr-comment -->'
+    default: 'cloudwright-pr-review-v1-${{ github.run_attempt }}'
   python-version:
-    description: 'Python version for the action runtime'
+    description: 'Python version of the action'
     required: false
     default: '3.12'
 
 outputs:
   comment-body:
-    description: 'The rendered Markdown comment body'
-    value: ${{ steps.render.outputs.comment_body_path }}
+    description: 'Path of the comment Markdown'
+    value: ${{ steps.review.outputs.comment_body_path }}
+  report:
+    description: 'Path of review.json'
+    value: ${{ steps.review.outputs.report_path }}
   cost-delta-monthly:
-    description: 'Computed monthly cost delta in USD (head - base)'
-    value: ${{ steps.render.outputs.cost_delta_monthly }}
+    description: 'Monthly price change. Empty if it is unknown'
+    value: ${{ steps.review.outputs.cost_delta_monthly }}
+  exit-code:
+    description: '0 passed, 1 a required check failed, 2 the review did not complete'
+    value: ${{ steps.review.outputs.exit_code }}
 
 runs:
   using: 'composite'
@@ -55,137 +69,61 @@ runs:
         python-version: ${{ inputs.python-version }}
 
     - name: Install Cloudwright
-      shell: bash
-      run: |
-        python -m pip install --upgrade pip
-        pip install 'cloudwright-ai[cli]'
-
-    - name: Resolve base ref
-      id: base
+      if: inputs.cloudwright-version != ''
       shell: bash
       env:
-        BASE_REF_INPUT: ${{ inputs.base-ref }}
+        VERSION: ${{ inputs.cloudwright-version }}
       run: |
-        if [ -n "$BASE_REF_INPUT" ]; then
-          echo "ref=$BASE_REF_INPUT" >> "$GITHUB_OUTPUT"
-        elif [ -n "${{ github.event.pull_request.base.sha }}" ]; then
-          echo "ref=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
-        else
-          echo "ref=HEAD~1" >> "$GITHUB_OUTPUT"
+        if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "::error::cloudwright-version must name one release, for example 1.11.0."
+          exit 2
         fi
+        # -I keeps a pip.py of the checkout out of this command.
+        python -I -m pip install --no-input "cloudwright-ai[cli]==$VERSION"
 
-    - name: Materialize base spec
-      id: base-spec
+    - name: Write the review report
+      id: review
       shell: bash
       env:
-        SPEC_PATH: ${{ inputs.spec-path }}
-        BASE_REF: ${{ steps.base.outputs.ref }}
-      run: |
-        mkdir -p /tmp/cloudwright-pr
-        if git show "$BASE_REF:$SPEC_PATH" > /tmp/cloudwright-pr/base-spec.yaml 2>/dev/null; then
-          echo "exists=true" >> "$GITHUB_OUTPUT"
-        else
-          echo "exists=false" >> "$GITHUB_OUTPUT"
-          rm -f /tmp/cloudwright-pr/base-spec.yaml
-        fi
+        CW_EVENT: ${{ github.event_name }}
+        CW_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        CW_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        CW_SPEC: ${{ inputs.spec-path }}
+        CW_DISCOVER_SPEC: ${{ inputs.discover-spec }}
+        CW_BASE_REF: ${{ inputs.base-ref }}
+        CW_COMPLIANCE: ${{ inputs.compliance }}
+        CW_REQUIRE: ${{ inputs.require }}
+        CW_WORKLOAD: ${{ inputs.workload-profile }}
+      run: python "$GITHUB_ACTION_PATH/action_runtime.py" collect
 
-    - name: Run cloudwright on head spec
-      shell: bash
-      env:
-        SPEC_PATH: ${{ inputs.spec-path }}
-        COMPLIANCE: ${{ inputs.compliance }}
-        WORKLOAD_PROFILE: ${{ inputs.workload-profile }}
-      run: |
-        set -e
-        if [ ! -f "$SPEC_PATH" ]; then
-          echo "Head spec not found at $SPEC_PATH — skipping"
-          echo '{}' > /tmp/cloudwright-pr/head-cost.json
-          echo '{}' > /tmp/cloudwright-pr/head-validate.json
-          exit 0
-        fi
-        COST_ARGS=()
-        if [ -n "$WORKLOAD_PROFILE" ]; then
-          COST_ARGS+=("--workload-profile" "$WORKLOAD_PROFILE")
-        fi
-        cloudwright --json cost "$SPEC_PATH" "${COST_ARGS[@]}" > /tmp/cloudwright-pr/head-cost.json 2>/tmp/cloudwright-pr/head-cost.err || cat /tmp/cloudwright-pr/head-cost.err
-        VALIDATE_ARGS=()
-        if [ -n "$COMPLIANCE" ]; then
-          VALIDATE_ARGS+=("--compliance" "$COMPLIANCE")
-        fi
-        cloudwright --json validate "$SPEC_PATH" "${VALIDATE_ARGS[@]}" > /tmp/cloudwright-pr/head-validate.json 2>/tmp/cloudwright-pr/head-validate.err || cat /tmp/cloudwright-pr/head-validate.err
-
-    - name: Run cloudwright on base spec
-      if: steps.base-spec.outputs.exists == 'true'
-      shell: bash
-      env:
-        COMPLIANCE: ${{ inputs.compliance }}
-        WORKLOAD_PROFILE: ${{ inputs.workload-profile }}
-      run: |
-        set -e
-        COST_ARGS=()
-        if [ -n "$WORKLOAD_PROFILE" ]; then
-          COST_ARGS+=("--workload-profile" "$WORKLOAD_PROFILE")
-        fi
-        cloudwright --json cost /tmp/cloudwright-pr/base-spec.yaml "${COST_ARGS[@]}" > /tmp/cloudwright-pr/base-cost.json 2>/tmp/cloudwright-pr/base-cost.err || cat /tmp/cloudwright-pr/base-cost.err
-        VALIDATE_ARGS=()
-        if [ -n "$COMPLIANCE" ]; then
-          VALIDATE_ARGS+=("--compliance" "$COMPLIANCE")
-        fi
-        cloudwright --json validate /tmp/cloudwright-pr/base-spec.yaml "${VALIDATE_ARGS[@]}" > /tmp/cloudwright-pr/base-validate.json 2>/tmp/cloudwright-pr/base-validate.err || cat /tmp/cloudwright-pr/base-validate.err
-
-    - name: Render Markdown comment
-      id: render
-      shell: bash
-      env:
-        SPEC_PATH: ${{ inputs.spec-path }}
-        MARKER: ${{ inputs.marker }}
-        COMPLIANCE: ${{ inputs.compliance }}
-        WORKLOAD_PROFILE: ${{ inputs.workload-profile }}
-        BASE_EXISTS: ${{ steps.base-spec.outputs.exists }}
-        REPO: ${{ github.repository }}
-        PR_NUMBER: ${{ github.event.pull_request.number }}
-        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        BASE_SHA: ${{ steps.base.outputs.ref }}
-      run: |
-        python ${{ github.action_path }}/render_comment.py \
-          --head-cost /tmp/cloudwright-pr/head-cost.json \
-          --head-validate /tmp/cloudwright-pr/head-validate.json \
-          --base-cost /tmp/cloudwright-pr/base-cost.json \
-          --base-validate /tmp/cloudwright-pr/base-validate.json \
-          --base-spec /tmp/cloudwright-pr/base-spec.yaml \
-          --head-spec "$SPEC_PATH" \
-          --marker "$MARKER" \
-          --compliance "$COMPLIANCE" \
-          --workload-profile "$WORKLOAD_PROFILE" \
-          --output /tmp/cloudwright-pr/comment.md
-        echo "comment_body_path=/tmp/cloudwright-pr/comment.md" >> "$GITHUB_OUTPUT"
-        DELTA=$(python -c "import json; d=json.load(open('/tmp/cloudwright-pr/cost-delta.json')); print(d.get('monthly_delta', 0))" 2>/dev/null || echo "0")
-        echo "cost_delta_monthly=$DELTA" >> "$GITHUB_OUTPUT"
-
-    - name: Post or update PR comment
-      if: github.event_name == 'pull_request' && inputs.comment == 'true'
-      uses: actions/github-script@v7
-      env:
-        MARKER: ${{ inputs.marker }}
-        COMMENT_FILE: ${{ steps.render.outputs.comment_body_path }}
+    - name: Upload the review report
+      uses: actions/upload-artifact@v4
       with:
-        github-token: ${{ inputs.github-token }}
-        script: |
-          const fs = require('fs');
-          const marker = process.env.MARKER;
-          const body = fs.readFileSync(process.env.COMMENT_FILE, 'utf8');
-          const { owner, repo } = context.repo;
-          const issue_number = context.payload.pull_request.number;
-          const { data: comments } = await github.rest.issues.listComments({
-            owner, repo, issue_number, per_page: 100,
-          });
-          const existing = comments.find(c => c.body && c.body.includes(marker));
-          if (existing) {
-            await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
-            core.info(`Updated existing comment ${existing.id}`);
-          } else {
-            const { data: created } = await github.rest.issues.createComment({
-              owner, repo, issue_number, body,
-            });
-            core.info(`Created new comment ${created.id}`);
-          }
+        name: ${{ inputs.artifact-name }}
+        path: ${{ steps.review.outputs.report_path }}
+        if-no-files-found: error
+        retention-days: 14
+
+    - name: Post or update the pull request comment
+      if: >-
+        inputs.comment == 'true' && github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CW_PR: ${{ github.event.pull_request.number }}
+        CW_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        CW_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        CW_COMMENT_PATH: ${{ steps.review.outputs.comment_body_path }}
+      run: python "$GITHUB_ACTION_PATH/action_runtime.py" post
+
+    - name: Set the check result
+      shell: bash
+      env:
+        CW_EXIT: ${{ steps.review.outputs.exit_code }}
+      run: |
+        case "$CW_EXIT" in
+          0) ;;
+          1) echo "::error::A required Cloudwright check failed."; exit 1 ;;
+          *) echo "::error::Cloudwright could not complete the review."; exit 2 ;;
+        esac

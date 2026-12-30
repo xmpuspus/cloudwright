@@ -123,9 +123,39 @@ def render_cost(**changes):
     return publisher.render(report, REPO, RUN, PAIR)
 
 
-def test_a_price_change_comes_from_the_two_amounts_and_not_from_the_report():
-    assert "USD 575.59 → USD 715.75 (change USD +140.16)" in render_cost(delta_monthly=-9000)
+def test_a_report_without_a_price_change_shows_none():
     assert "USD 575.59 → USD 715.75 (change unknown)" in render_cost(delta_monthly=None)
+
+
+@pytest.mark.parametrize("claimed", [-9000, 140.2, "140.16", True, [140.16], float("nan"), 10**400])
+def test_a_price_change_that_is_no_number_or_does_not_match_the_prices_is_refused(claimed):
+    with pytest.raises(publisher.PublishError, match="Unexpected price change"):
+        render_cost(delta_monthly=claimed)
+
+
+def test_more_priced_parts_than_parts_are_refused():
+    with pytest.raises(publisher.PublishError, match="Unexpected priced component count"):
+        render_cost(head={**REPORT["review"]["cost"]["head"], "priced_rows": 5})
+
+
+def test_a_design_without_a_known_price_does_not_show_zero():
+    unpriced = {**PARTIAL, "priced_rows": 0, "reported_rows": 1, "unpriced_count": 1, "priced_subtotal": 0}
+    body = render_cost(head=unpriced, delta_monthly=None)
+    assert "USD 575.59 → unknown (change unknown)" in body and "- Head components with a price: 0 of 1.\n" in body
+    assert "→ USD 12.00 " in render_cost(head={**unpriced, "priced_subtotal": 12}, delta_monthly=None)
+
+
+def test_two_saved_prices_show_a_change_unless_the_report_turns_it_off():
+    base, head = ({**REPORT["review"]["cost"][side], "status": "saved"} for side in ("base", "head"))
+    assert "USD 575.59 → USD 715.75 (change USD +140.16)" in render_cost(base=base, head=head)
+    assert "USD 575.59 → USD 715.75 (change unknown)" in render_cost(base=base, head=head, delta_monthly=None)
+
+
+@pytest.mark.parametrize("code", ["_private_rule", "SOC 2:access_controls"])
+def test_a_finding_code_can_hold_an_underscore(code):
+    findings = [{"code": code, "severity": "high", "disposition": "introduced"}]
+    report = {**REPORT, "review": {**REPORT["review"], "findings": findings}}
+    assert f"`{code}`, high, introduced" in publisher.render(report, REPO, RUN, PAIR)
 
 
 def test_a_partial_price_shows_what_it_leaves_out():
@@ -140,7 +170,8 @@ def test_a_partial_price_shows_what_it_leaves_out():
 
 
 def test_two_partial_prices_that_leave_out_the_same_transfers_show_a_change():
-    body = render_cost(base={**PARTIAL, "priced_subtotal": 500}, head={**PARTIAL, "priced_subtotal": 600})
+    base, head = {**PARTIAL, "priced_subtotal": 500}, {**PARTIAL, "priced_subtotal": 600}
+    body = render_cost(base=base, head=head, delta_monthly=100)
     assert "USD 500.00 → USD 600.00 (change USD +100.00)" in body
 
 
@@ -162,7 +193,7 @@ def test_each_side_shows_the_price_that_it_has(base, head, heading, line):
 
 def test_a_price_change_uses_the_rounded_amounts():
     base, head = ({**COMPLETE, "monthly_total": value} for value in (0.004, 0.016))
-    assert "USD 0.00 → USD 0.02 (change USD +0.02)" in render_cost(base=base, head=head)
+    assert "USD 0.00 → USD 0.02 (change USD +0.02)" in render_cost(base=base, head=head, delta_monthly=0.01)
 
 
 def test_a_count_that_is_not_in_the_report_shows_as_unknown():
@@ -247,7 +278,14 @@ def test_each_price_change_equals_the_two_amounts_that_cover_the_same_parts():
     for _ in range(20000):
         start = chosen.choice([COMPLETE, PARTIAL])
         base, head = side(start), side(start)
-        ((before, after, change),) = PRICE_LINE.findall(render_cost(base=base, head=head))
+        # The report states the change that its two amounts give.
+        amounts = [expected_amount(report) for report in (base, head)]
+        claimed = 0
+        if "unknown" not in amounts:
+            old, new = (Decimal(text[4:].replace(",", "")) for text in amounts)
+            claimed = float(new - old)
+        body = render_cost(base=base, head=head, delta_monthly=claimed)
+        ((before, after, change),) = PRICE_LINE.findall(body)
         for report, text in ((base, before), (head, after)):
             assert text == expected_amount(report), report
         if change != "unknown":

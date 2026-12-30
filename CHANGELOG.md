@@ -78,6 +78,26 @@ A replaced database or bucket can lose its data.
   Both can change the size of an existing resource.
 - A Cloud SQL instance with `multi_az` now exports as regional, with backups.
 
+### The GitHub actions comment with the real change
+
+- A pull request that changes a design gets one comment. It shows the price before and after, the findings that the
+  change adds or resolves, and the policy result. Later runs update the comment. Both actions compare the design
+  with `change_review`, as `cloudwright check` does.
+- Both actions upload `review.json` and write the job summary. A pull request from a fork gets both, and its job
+  does not post a comment.
+- `require` is a new input. The actions need Cloudwright 1.11.0 or later. By default, `cloudwright-version` is `1.11.0`.
+  An empty value uses the packages that your job installed.
+- Change your workflow if you use these inputs. The PR comment action does not take `marker` or `github-token` now.
+  The comment needs `permissions: pull-requests: write` for the job token.
+- `cost-delta-monthly` is now empty when the change is unknown. Before, it was `0`.
+- The Architecture Check fails the job on a failed `validate` check or a lint error with the default
+  `fail-on: error`. In 1.10.1 both commands used an invalid option. Validation always failed and lint could not
+  fail the job at that level. Set `fail-on: none` to keep check findings as advice.
+  A `policy` check without `policy-file` shows as skipped.
+- A pull request run reads the committed head design and compares it with the merge base.
+  `base-ref` and `old-spec-file` apply only to runs outside a pull request.
+- Both actions need the full history. Use `actions/checkout` with `fetch-depth: 0`.
+
 ### Web canvas
 
 - **The chat and Plan tab ask for the server key.** The browser tab keeps it. The canvas ignores

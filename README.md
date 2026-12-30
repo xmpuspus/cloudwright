@@ -141,6 +141,9 @@ cloudwright check base.yaml proposed.yaml --compliance soc2 --require no-introdu
 
 `review`, `compliance` and `plan` are above. See [docs/cli-reference.md](docs/cli-reference.md).
 
+The GitHub Action runs the same comparison on a pull request and keeps one comment with the result. See
+[docs/github-action.md](docs/github-action.md).
+
 ## Python API
 
 ```python

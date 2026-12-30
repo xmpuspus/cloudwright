@@ -85,8 +85,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install pytest pyyaml
-      - run: pytest .github/actions/cloudwright-pr-comment/tests/test_trusted_publisher.py -x -q
+      - run: pip install pytest -e ./packages/core -e ./packages/cli
+      - run: pytest .github/actions -x -q
 
   version-sync:
     runs-on: ubuntu-latest

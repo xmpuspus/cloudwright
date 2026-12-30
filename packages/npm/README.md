@@ -1,6 +1,19 @@
 # Cloudwright MCP launcher
 
-This launcher starts the matching Cloudwright MCP release from PyPI over stdio. It needs Node.js 22 or later and [uv with `uvx` on PATH](https://docs.astral.sh/uv/getting-started/installation/). The first run downloads the Python package and its dependencies with uv. The launcher passes extra arguments to the server.
+The launcher starts Cloudwright's Python MCP server over stdio. It needs Node.js 22 or later and [uv with `uvx` on PATH](https://docs.astral.sh/uv/getting-started/installation/). On its first start, uv downloads the pinned server and its dependencies.
+
+Use this entry in a client's `mcpServers` object.
+
+```json
+{
+  "cloudwright": {
+    "command": "npx",
+    "args": ["--yes", "cloudwright-mcp@2.0.1"]
+  }
+}
+```
+
+Run `npx --yes cloudwright-mcp@2.0.1 --launcher-version` to check the launcher and server versions without starting Python. Launcher 2.0.1 runs `cloudwright-ai-mcp` 2.0.0. To load only the review tools, append `"--tools", "review"` to the arguments.
 
 ## Test the local package
 
@@ -10,9 +23,5 @@ Run these commands from `packages/npm`.
 npm test
 out=$(mktemp -d)
 npm pack --pack-destination "$out"
-npx --yes --package "$out/cloudwright-mcp-2.0.0.tgz" cloudwright-mcp --help
+npx --yes --package "$out/cloudwright-mcp-2.0.1.tgz" cloudwright-mcp --help
 ```
-
-For a local MCP client, use command `npx` with arguments `["--yes", "--package", "/absolute/path/cloudwright-mcp-2.0.0.tgz", "cloudwright-mcp"]`. Add `"--tools", "review"` to load only the review tools. Use the server's standard environment variables for features that need credentials.
-
-After the public npm release, use `npx --yes cloudwright-mcp@2.0.0` in place of the local tarball.

@@ -7,6 +7,7 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { version } = require('../package.json');
+const { version: serverVersion } = require('../../../server.json');
 
 const launcher = join(__dirname, '../bin/cloudwright-mcp.cjs');
 const skipUnixStub = process.platform === 'win32';
@@ -25,12 +26,19 @@ function run(t, script, args = [], input = '') {
   });
 }
 
-test('uses the matching PyPI release and forwards server arguments and stdin', { skip: skipUnixStub }, (t) => {
+test('reports the launcher and pinned server versions without uvx', (t) => {
+  const result = run(t, null, ['--launcher-version']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, `cloudwright-mcp ${version}\ncloudwright-ai-mcp ${serverVersion}\n`);
+  assert.equal(result.stderr, '');
+});
+
+test('uses the registered PyPI release and forwards server arguments and stdin', { skip: skipUnixStub }, (t) => {
   const args = ['--tools', 'review', 'literal ; argument'];
   const result = run(t, 'printf "%s\\n" "$@"; IFS= read -r line; printf "%s\\n" "$line"', args, 'mcp input\n');
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(result.stdout.trimEnd().split('\n'), [
-    '--isolated', '--from', `cloudwright-ai-mcp==${version}`, 'cloudwright-ai-mcp', ...args, 'mcp input',
+    '--isolated', '--from', `cloudwright-ai-mcp==${serverVersion}`, 'cloudwright-ai-mcp', ...args, 'mcp input',
   ]);
   assert.equal(result.stderr, '');
 });

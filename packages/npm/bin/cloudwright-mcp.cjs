@@ -3,10 +3,15 @@
 
 const { spawn } = require('node:child_process');
 const { constants } = require('node:os');
-const { version } = require('../package.json');
+const { version, cloudwrightServerVersion } = require('../package.json');
 
 const command = 'cloudwright-ai-mcp';
-const args = ['--isolated', '--from', `${command}==${version}`, command, ...process.argv.slice(2)];
+const forwarded = process.argv.slice(2);
+if (forwarded.length === 1 && forwarded[0] === '--launcher-version') {
+  console.log(`cloudwright-mcp ${version}\n${command} ${cloudwrightServerVersion}`);
+  return;
+}
+const args = ['--isolated', '--from', `${command}==${cloudwrightServerVersion}`, command, ...forwarded];
 const child = spawn('uvx', args, { stdio: 'inherit' });
 
 child.once('error', (error) => {

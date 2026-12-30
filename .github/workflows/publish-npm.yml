@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Exact Cloudwright version already published on PyPI
+        description: Exact npm launcher version on main
         required: true
         type: string
 
@@ -44,6 +44,7 @@ jobs:
           const assert = require('node:assert/strict');
           const { execFileSync } = require('node:child_process');
           const pkg = require('./package.json');
+          const server = require('../../server.json');
           const version = process.env.RELEASE_VERSION;
           assert.match(version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
           assert.equal(pkg.name, 'cloudwright-mcp');
@@ -59,9 +60,11 @@ jobs:
 
           async function check() {
             const name = 'cloudwright-ai-mcp';
-            const pypi = await publicRecord(`https://pypi.org/pypi/${name}/${version}/json`);
+            assert.equal(pkg.cloudwrightServerVersion, server.version);
+            assert(server.packages.some(p => p.registryType === 'pypi' && p.identifier === name && p.version === server.version));
+            const pypi = await publicRecord(`https://pypi.org/pypi/${name}/${server.version}/json`);
             assert.equal(pypi.info.name, name);
-            assert.equal(pypi.info.version, version);
+            assert.equal(pypi.info.version, server.version);
             assert(pypi.urls.some((file) => file.packagetype === 'bdist_wheel' && file.yanked === false),
                    'PyPI needs a published wheel that is available for installation.');
             const npm = await publicRecord('https://registry.npmjs.org/cloudwright-mcp');
@@ -76,5 +79,6 @@ jobs:
         run: |
           npm test
           npm pack --pack-destination "$RUNNER_TEMP"
+          npx --yes --package "$RUNNER_TEMP/cloudwright-mcp-$RELEASE_VERSION.tgz" cloudwright-mcp --launcher-version
       - name: Publish the tested tarball through OIDC
         run: npm publish "$RUNNER_TEMP/cloudwright-mcp-$RELEASE_VERSION.tgz" --access public --registry https://registry.npmjs.org

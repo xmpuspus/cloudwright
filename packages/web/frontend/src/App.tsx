@@ -16,6 +16,7 @@ import Icon, { type IconName } from "./components/Icon";
 import { parseApiError } from "./lib/apiError";
 import { openSpec, OpenNeedsKey } from "./lib/openSpec";
 import { isSubtotal } from "./lib/price";
+import { pricingOptions } from "./lib/pricingOptions";
 import { fetchWithApiKey, savedApiKey, saveApiKey, UNSENDABLE_KEY_MESSAGE } from "./lib/sessionApiKey";
 import { useTheme } from "./lib/theme";
 import { useToast } from "./lib/toast";
@@ -189,7 +190,7 @@ async function enrichSpec(
 ): Promise<ArchSpec> {
   let spec = rawSpec;
   const [costResult, valResult] = await Promise.all([
-    postArchitecture("cost", { spec, require_known: true }, signal).then(async (r) => {
+    postArchitecture("cost", { spec, require_known: true, ...pricingOptions(spec.metadata) }, signal).then(async (r) => {
       if (r.ok) return r.json();
       setPriceError?.(await parseApiError(r));
       return null;

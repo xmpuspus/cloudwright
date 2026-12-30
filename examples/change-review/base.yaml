@@ -1,4 +1,5 @@
 # Baseline for cloudwright check. Compare two web servers here with four in head-saved.yaml.
+# In the correction review, try a $600 budget with web=2 and then web=4 as the demand floor.
 name: 3-Tier Web Application
 version: 1
 schema_version: '1.0'

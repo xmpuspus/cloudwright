@@ -109,16 +109,9 @@ export default function CatalogDrawer({
   if (!open) {
     return (
       <button
-        className="btn"
+        className="btn diagram-add-resource"
         onClick={() => setOpen(true)}
         aria-expanded={false}
-        style={{
-          position: "absolute",
-          left: "var(--space-4)",
-          top: "var(--space-4)",
-          zIndex: 15,
-          boxShadow: "var(--shadow)",
-        }}
       >
         <Icon name="plus" size={14} />
         Add Resource

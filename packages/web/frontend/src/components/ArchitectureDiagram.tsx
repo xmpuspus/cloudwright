@@ -630,6 +630,8 @@ function ArchitectureDiagram({
   onBack: () => void;
 }) {
   const [showBoundaries, setShowBoundaries] = useState(true);
+  const narrow = window.matchMedia("(max-width: 620px)").matches;
+  const [legendOpen, setLegendOpen] = useState(() => !narrow);
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
   const [standardsResult, setStandardsResult] = useState<StandardsResult | null>(null);
   const [pendingDelete, setPendingDelete] = useState<
@@ -968,14 +970,30 @@ function ArchitectureDiagram({
   }, [designKey, notify, spec]);
 
   return (
-    <div style={{ width: "100%", height: "100%", position: "relative" }}>
-      {!focusEdge && <CatalogDrawer
-        provider={spec.provider || "aws"}
-        standardsResult={standardsResult}
-        onAddResource={handleAddResource}
-        onAddModule={handleAddModule}
-        onCheckStandards={handleCheckStandards}
-      />}
+    <div className="diagram-shell">
+      <div className="diagram-toolbar">
+        {focusEdge ? (
+          <button ref={backFromEdge} className="btn btn--sm review-edge-back" onClick={onBack}>
+            Back to finding
+          </button>
+        ) : (
+          <>
+            <CatalogDrawer
+              provider={spec.provider || "aws"}
+              standardsResult={standardsResult}
+              onAddResource={handleAddResource}
+              onAddModule={handleAddModule}
+              onCheckStandards={handleCheckStandards}
+            />
+            <DiagramControls
+              showBoundaries={showBoundaries}
+              onToggleBoundaries={() => setShowBoundaries((value) => !value)}
+              onExportSvg={() => handleExport("svg")}
+              onExportPng={() => handleExport("png")}
+            />
+          </>
+        )}
+      </div>
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -1002,20 +1020,19 @@ function ArchitectureDiagram({
       >
         <Background color="var(--canvas-dot)" gap={20} />
         <Controls />
-        <FitOnChange signature={layoutSignature} focus={focus} focusCount={focusCount} />
+        <FitOnChange
+          signature={narrow ? `${layoutSignature}:${legendOpen}` : layoutSignature}
+          focus={focus}
+          focusCount={focusCount}
+        />
       </ReactFlow>
-      {focusEdge && (
-        <button ref={backFromEdge} className="btn btn--sm review-edge-back" onClick={onBack}>
-          Back to finding
-        </button>
+      {!focusEdge && (
+        <DiagramLegend
+          components={spec.components}
+          open={legendOpen}
+          onToggle={() => setLegendOpen((open) => !open)}
+        />
       )}
-      {!focusEdge && <DiagramLegend components={spec.components} />}
-      {!focusEdge && <DiagramControls
-        showBoundaries={showBoundaries}
-        onToggleBoundaries={() => setShowBoundaries((value) => !value)}
-        onExportSvg={() => handleExport("svg")}
-        onExportPng={() => handleExport("png")}
-      />}
       <NodeSidePanel
         component={selectedComponent ?? null}
         cost={selectedCost}

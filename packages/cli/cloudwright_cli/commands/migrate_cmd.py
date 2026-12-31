@@ -14,6 +14,7 @@ from cloudwright.exporter.text import plain_text
 from cloudwright.importer.inventory import InventoryMigrationInput
 from cloudwright.migration import (
     AcceptanceCriterion,
+    CriterionResult,
     EvidenceEvaluator,
     EvidenceInput,
     EvidencePack,
@@ -241,6 +242,41 @@ def _required_observation(criterion: AcceptanceCriterion) -> str:
     return f"Need {target} from {plain_text(criterion.required_evidence)}"
 
 
+def _render_coverage(
+    evidence_pack: EvidencePack, assessment: MigrationAssessment, criteria: dict[str, AcceptanceCriterion]
+) -> None:
+    groups: dict[int | None, list[CriterionResult]] = {wave.order: [] for wave in assessment.transition.waves}
+    for result in evidence_pack.results:
+        groups.setdefault(criteria[result.criterion_id].wave, []).append(result)
+
+    table = Table("Scope", "Recorded", "Passed", "Failed", "Missing", "Exceptions", title="Evidence coverage")
+    wave_numbers = sorted(number for number in groups if number is not None)
+    for number in [*wave_numbers, None]:
+        scope = "Project-wide" if number is None else f"Wave {number}"
+        results = groups.get(number, [])
+        if not results:
+            table.add_row(scope, "No criteria", "—", "—", "—", "—")
+            continue
+        recorded = sum(result.actual is not None for result in results)
+        passed = sum(result.passed for result in results)
+        blocking = sum(not result.passed and result.blocking for result in results)
+        advisory = len(results) - passed - blocking
+        exceptions = []
+        if blocking:
+            exceptions.append(f"{blocking} blocking")
+        if advisory:
+            exceptions.append(f"{advisory} advisory")
+        table.add_row(
+            scope,
+            f"{recorded}/{len(results)}",
+            str(passed),
+            str(recorded - passed),
+            str(len(results) - recorded),
+            "\n".join(exceptions) or "—",
+        )
+    console.print(table)
+
+
 def _render_evidence(evidence_pack: EvidencePack, assessment: MigrationAssessment) -> None:
     title = "Ready to close" if evidence_pack.closed else "Blocked"
     color = "green" if evidence_pack.closed else "red"
@@ -254,13 +290,14 @@ def _render_evidence(evidence_pack: EvidencePack, assessment: MigrationAssessmen
             border_style=color,
         )
     )
+    criteria = {criterion.id: criterion for criterion in assessment.assurance.criteria}
+    _render_coverage(evidence_pack, assessment, criteria)
     exceptions = [result for result in evidence_pack.results if not result.passed]
     if exceptions:
         table = Table(title="Evidence exceptions")
         table.add_column("Gate")
         table.add_column("Status")
         table.add_column("Detail")
-        criteria = {criterion.id: criterion for criterion in assessment.assurance.criteria}
         for result in exceptions:
             criterion = criteria[result.criterion_id]
             scope = f"Wave {criterion.wave}" if criterion.wave is not None else "Project-wide"
@@ -390,6 +427,15 @@ def verify_migration(
         if is_json_mode(ctx):
             _emit_machine(ctx, {"evidence_pack": evidence_pack.as_dict()})
         else:
+            if not assessment.transition.complete:
+                console.print("Transition plan incomplete")
+                blockers = [
+                    warning
+                    for warning in assessment.transition.warnings
+                    if not warning.startswith(MigrationPlanner.COST_WARNING_PREFIX)
+                ]
+                for reason in blockers or ["Review the migration plan for unresolved work."]:
+                    console.print(Text(f"- {plain_text(reason)}"))
             _render_evidence(evidence_pack, assessment)
             if output:
                 console.print(f"Evidence pack written to {output}")

@@ -19,6 +19,29 @@ ROOT = Path(__file__).parents[3]
 EXAMPLES = ROOT / "examples" / "migrations"
 
 
+@pytest.mark.parametrize(
+    "target_cost, expected_row, payback",
+    [
+        (73_234.56, "Monthly increase PHP 1,234.56", False),
+        (72_000, "Monthly savings PHP 0.00", False),
+        (30_000, "Monthly savings PHP 42,000.00", True),
+    ],
+)
+def test_migrate_plan_monthly_change(tmp_path: Path, target_cost, expected_row, payback):
+    project = run_demo().project
+    project.metadata["currency"] = "PHP"
+    project.target.mappings[0].target_monthly_cost = target_cost
+    path = tmp_path / "project.yaml"
+    path.write_text(project.to_yaml())
+
+    result = runner.invoke(app, ["migrate", "plan", str(path)])
+
+    assert result.exit_code == 0
+    rows = [" ".join(line.replace("│", " ").split()) for line in result.output.splitlines()]
+    assert expected_row in rows
+    assert ("Payback" in result.output) == payback
+
+
 def test_missing_target_prices_qualify_the_economics_table(tmp_path: Path):
     data = yaml.safe_load((EXAMPLES / "ph-telco-project.yaml").read_text())
     path = tmp_path / "project.yaml"

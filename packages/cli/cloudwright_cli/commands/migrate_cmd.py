@@ -211,7 +211,7 @@ def _render_assessment(assessment: MigrationAssessment) -> None:
     console.print(waves)
 
     economics = transition.economics
-    savings = max(0.0, -economics.monthly_delta)
+    change_label = "Monthly increase" if economics.monthly_delta > 0 else "Monthly savings"
     title = "Migration economics"
     if any(warning.startswith(MigrationPlanner.COST_WARNING_PREFIX) for warning in transition.warnings):
         title += "\nConditional estimates\nMissing inputs treated as zero"
@@ -221,7 +221,7 @@ def _render_assessment(assessment: MigrationAssessment) -> None:
     for label, value in (
         ("Current monthly cost", economics.current_monthly_cost),
         ("Target monthly cost", economics.target_monthly_cost),
-        ("Monthly savings", savings),
+        (change_label, abs(economics.monthly_delta)),
         ("Net migration cost", economics.net_migration_cost),
     ):
         costs.add_row(label, Text(f"{plain_text(economics.currency)} {value:,.2f}"))

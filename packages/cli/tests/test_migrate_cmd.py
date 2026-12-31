@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from cloudwright.migration import EvidenceEvaluator, run_demo
+from cloudwright.migration import EvidenceEvaluator, MigrationPlanner, MigrationProject, run_demo
 from cloudwright_cli.commands import migrate_cmd
 from cloudwright_cli.main import app
 from rich.console import Console
@@ -178,6 +178,11 @@ def test_migrate_verify_locates_each_evidence_exception(tmp_path: Path):
 
     human = runner.invoke(app, args, env={"COLUMNS": "160"})
     assert human.exit_code == 2
+    rows = [line.strip("│").split("│") for line in human.output.split("Evidence exceptions")[0].splitlines()]
+    cells = [[cell.strip() for cell in row] for row in rows]
+    assert ["Wave 2", "1/1", "0", "1", "0", "1 blocking"] in cells
+    assert ["Wave 5", "17/18", "17", "0", "1", "1 blocking"] in cells
+    assert ["Project-wide", "No criteria", "—", "—", "—", "—"] in cells
     assert "20 passed | 1 failed | 1 missing | 2 blocking" in human.output
     assert "Wave 2" in human.output and "Failed" in human.output
     assert "Need wave_2_rollback_ready is true from change-record" in human.output
@@ -194,7 +199,7 @@ def test_migrate_verify_locates_each_evidence_exception(tmp_path: Path):
 
 def test_project_wide_advisory_exception_keeps_its_scope(monkeypatch):
     demo = run_demo()
-    criterion = next(item for item in demo.assessment.assurance.criteria if item.id == "subscriber-record-parity")
+    criterion = next(item for item in demo.assessment.assurance.criteria if item.wave == 1)
     criterion.wave = None
     criterion.blocking = False
     demo.evidence.observations = [obs for obs in demo.evidence.observations if obs.criterion_id != criterion.id]
@@ -207,7 +212,51 @@ def test_project_wide_advisory_exception_keeps_its_scope(monkeypatch):
     output = capture.get()
     assert "Ready to close" in output and "0 blocking" in output
     assert "Project-wide" in output and "Advisory" in output and "Missing" in output
-    assert "Wave 5" not in output
+    coverage, exceptions = output.split("Evidence exceptions")
+    assert "1 advisory" in coverage and "0/1" in coverage
+    assert "No criteria" in coverage
+    assert "Project-wide" in exceptions and "Wave 1" not in exceptions
+
+
+@pytest.mark.parametrize("stale", [True, False])
+def test_verify_counts_stale_and_zero_values_as_recorded_failures(tmp_path: Path, stale: bool):
+    demo = run_demo()
+    observation = next(o for o in demo.evidence.observations if o.criterion_id == "subscriber-record-parity")
+    if stale:
+        observation.observed_at = demo.assessment.evidence_not_before.replace(year=2019)
+    else:
+        observation.value = 0
+    project, evidence = tmp_path / "project.yaml", tmp_path / "evidence.yaml"
+    project.write_text(demo.project.to_yaml())
+    evidence.write_text(demo.evidence.to_yaml())
+    result = runner.invoke(app, ["migrate", "verify", str(project), str(evidence)], env={"COLUMNS": "80"})
+    assert result.exit_code == 2
+    assert "Wave 5 18/18 17 1 0 1 blocking" in " ".join(result.output.replace("│", " ").split())
+
+
+def test_verify_explains_incomplete_plan_even_with_all_evidence(tmp_path: Path):
+    demo = run_demo()
+    data = demo.project.as_dict()
+    del data["target"]["mappings"][0]["target_monthly_cost"]
+    project, evidence = tmp_path / "project.yaml", tmp_path / "evidence.yaml"
+    args = ["migrate", "verify", str(project), str(evidence)]
+    for rollback in (True, False):
+        if not rollback:
+            data["target"]["mappings"][0]["rollback"] = ""
+        project.write_text(yaml.safe_dump(data))
+        demo.evidence.assessment_id = MigrationPlanner().plan(MigrationProject.model_validate(data)).assessment_id
+        evidence.write_text(demo.evidence.to_yaml())
+        result = runner.invoke(app, args, env={"COLUMNS": "80"})
+        assert result.exit_code == (0 if rollback else 2)
+        assert "22 passed | 0 failed | 0 missing | 0 blocking" in result.output
+        assert "Conditional estimates" not in result.output
+        assert ("no rollback procedure" in result.output) == (not rollback)
+        assert "Evidence coverage" in result.output
+
+    demo.evidence.assessment_id = "0" * 64
+    evidence.write_text(demo.evidence.to_yaml())
+    rejected = runner.invoke(app, args)
+    assert rejected.exit_code != 0 and "Evidence coverage" not in rejected.output
 
 
 def test_migrate_verify_manufacturing_portable_json_pair(tmp_path: Path):

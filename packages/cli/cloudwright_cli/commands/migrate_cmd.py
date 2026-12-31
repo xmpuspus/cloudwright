@@ -438,7 +438,7 @@ def verify_migration(
                     console.print(Text(f"- {plain_text(reason)}"))
             _render_evidence(evidence_pack, assessment)
             if output:
-                console.print(f"Evidence pack written to {output}")
+                console.print(Text(f"Evidence pack written to {plain_text(str(output))}"))
         if not evidence_pack.closed:
             raise typer.Exit(2)
     except typer.Exit:

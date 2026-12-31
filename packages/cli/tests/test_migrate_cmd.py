@@ -143,6 +143,22 @@ def test_migrate_verify_closes_and_writes_evidence_pack(tmp_path: Path):
     assert yaml.safe_load(evidence_pack.read_text())["closed"] is True
 
 
+@pytest.mark.parametrize("scenario, status", [("complete", 0), ("missing-evidence", 2)])
+@pytest.mark.parametrize("filename", ["wave.yaml", "wave[blue].yaml", "wave[1].yaml", "wave\npart.yaml"])
+def test_verify_confirms_literal_evidence_filename(tmp_path: Path, monkeypatch, scenario, status, filename):
+    monkeypatch.chdir(tmp_path)
+    demo = run_demo(scenario=scenario)
+    Path("project.yaml").write_text(demo.project.to_yaml())
+    Path("evidence.yaml").write_text(demo.evidence.to_yaml())
+    args = ["migrate", "verify", "project.yaml", "evidence.yaml", "--output", filename]
+
+    result = runner.invoke(app, args)
+
+    assert result.exit_code == status
+    assert Path(filename).read_text() == demo.evidence_pack.to_yaml()
+    assert result.output.splitlines()[-1] == "Evidence pack written to " + filename.replace("\n", " ")
+
+
 def test_migrate_verify_returns_nonzero_for_missing_blocking_evidence(tmp_path: Path):
     blocked_evidence = tmp_path / "blocked-evidence.yaml"
     evidence = yaml.safe_load((EXAMPLES / "ph-telco-evidence.yaml").read_text())

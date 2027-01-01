@@ -154,6 +154,26 @@ def test_migrate_plan_renders_waves_and_writes_assessment(tmp_path: Path):
     assert len(assessment["assurance"]["criteria"]) == 22
 
 
+@pytest.mark.parametrize("width", [80, 120])
+def test_plan_distinguishes_actions_with_the_same_source_name(tmp_path: Path, width: int):
+    project = run_demo().project
+    for asset in project.estate.assets:
+        if asset.id in {"dc-platform", "observability", "legacy-monitor"}:
+            asset.name = "Monitor"
+    path = tmp_path / "project.yaml"
+    path.write_text(project.to_yaml())
+
+    result = runner.invoke(app, ["migrate", "plan", str(path)], env={"COLUMNS": str(width)})
+
+    assert result.exit_code == 0
+    actions = [line.split("│")[2].strip() for line in result.output.splitlines() if "Monitor" in line]
+    assert actions == [
+        "Monitor — dc-platform (relocate)",
+        "Monitor — observability (replatform)",
+        "Monitor — legacy-monitor (retire)",
+    ]
+
+
 def test_incomplete_plan_shows_id_and_each_planner_warning(tmp_path: Path):
     project = yaml.safe_load((EXAMPLES / "manufacturing-erp-project.yaml").read_text())
     project["estate"]["assets"].append({"id": "archive", "name": "Old archive", "kind": "data"})

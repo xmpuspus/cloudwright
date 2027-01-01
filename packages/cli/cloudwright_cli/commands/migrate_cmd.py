@@ -204,8 +204,13 @@ def _render_assessment(assessment: MigrationAssessment) -> None:
     for wave in transition.waves:
         waves.add_row(
             wave.name,
-            Text(", ".join(plain_text(action.source_name) for action in wave.actions)),
-            ", ".join(wave.prerequisites) or "None",
+            Text(
+                "\n".join(
+                    f"{plain_text(action.source_name)} — {action.source_asset_id} ({action.disposition})"
+                    for action in wave.actions
+                )
+            ),
+            "\n".join(wave.prerequisites) or "None",
             str(len(wave.gate_ids)),
         )
     console.print(waves)

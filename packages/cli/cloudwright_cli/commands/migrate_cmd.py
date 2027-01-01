@@ -222,6 +222,9 @@ def _render_assessment(assessment: MigrationAssessment) -> None:
         ("Current monthly cost", economics.current_monthly_cost),
         ("Target monthly cost", economics.target_monthly_cost),
         (change_label, abs(economics.monthly_delta)),
+        ("One-time implementation cost", economics.one_time_cost),
+        ("Dual-run cost", economics.dual_run_cost),
+        ("Less decommission credit", economics.decommission_credit),
         ("Net migration cost", economics.net_migration_cost),
     ):
         costs.add_row(label, Text(f"{plain_text(economics.currency)} {value:,.2f}"))

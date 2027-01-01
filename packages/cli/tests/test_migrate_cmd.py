@@ -42,6 +42,52 @@ def test_migrate_plan_monthly_change(tmp_path: Path, target_cost, expected_row, 
     assert ("Payback" in result.output) == payback
 
 
+def test_migrate_plan_distinguishes_equal_net_costs(tmp_path: Path):
+    project = yaml.safe_load((EXAMPLES / "ph-telco-project.yaml").read_text())
+    mapping = project["target"]["mappings"][0]
+    path = tmp_path / "project.yaml"
+
+    def costs():
+        path.write_text(yaml.safe_dump(project))
+        result = runner.invoke(app, ["migrate", "plan", str(path)], env={"COLUMNS": "80"})
+        assert result.exit_code == 0
+        rows = [" ".join(line.replace("│", " ").split()) for line in result.output.splitlines()]
+        net = rows.index("Net migration cost USD 1,235,000.00")
+        assert rows[net + 1] == "Payback 29.40 months"
+        return rows[net - 3 : net]
+
+    assert costs() == [
+        "One-time implementation cost USD 600,000.00",
+        "Dual-run cost USD 647,000.00",
+        "Less decommission credit USD 12,000.00",
+    ]
+    mapping["dual_run_months"] -= 1
+    mapping["one_time_cost"] += 75_000
+    assert costs() == [
+        "One-time implementation cost USD 675,000.00",
+        "Dual-run cost USD 572,000.00",
+        "Less decommission credit USD 12,000.00",
+    ]
+
+
+def test_migrate_plan_shows_explicit_zero_costs(tmp_path: Path):
+    project = run_demo().project
+    project.metadata["currency"] = "PHP"
+    for mapping in project.target.mappings:
+        mapping.one_time_cost = mapping.dual_run_months = mapping.decommission_credit = 0
+    path = tmp_path / "project.yaml"
+    path.write_text(project.to_yaml())
+
+    result = runner.invoke(app, ["migrate", "plan", str(path)])
+
+    assert result.exit_code == 0
+    assert "Conditional estimates" not in result.output
+    rows = [" ".join(line.replace("│", " ").split()) for line in result.output.splitlines()]
+    assert "One-time implementation cost PHP 0.00" in rows
+    assert "Dual-run cost PHP 0.00" in rows
+    assert "Less decommission credit PHP 0.00" in rows
+
+
 def test_missing_target_prices_qualify_the_economics_table(tmp_path: Path):
     data = yaml.safe_load((EXAMPLES / "ph-telco-project.yaml").read_text())
     path = tmp_path / "project.yaml"

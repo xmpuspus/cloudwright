@@ -23,10 +23,10 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.release_sha }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install ruff
@@ -39,10 +39,10 @@ jobs:
       matrix:
         python-version: ["3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.release_sha }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install packages
@@ -67,11 +67,11 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.release_sha }}
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: python -m pip install -e packages/core -e packages/cli -e packages/web playwright==1.66.1
@@ -91,15 +91,15 @@ jobs:
       CALM_FIXTURE_BASE: ${{ github.event.pull_request.base.sha || inputs.release_sha || github.sha }}
       CLOUDWRIGHT_CALM_PATTERN_SHA256: 3cc53ea59b01efa48d93471c3e6d19dcc416259fb0b390bd911daffe3c2c5113
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.release_sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Verify the approved CALM fixture inputs and install the pinned validator
@@ -180,7 +180,7 @@ jobs:
           npm run test:e2e --prefix "$frontend"
       - name: Upload CALM browser evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: calm-browser-evidence-${{ github.run_attempt }}
           path: ${{ runner.temp }}/calm-browser-evidence
@@ -190,10 +190,10 @@ jobs:
   security:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.release_sha }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install packages
@@ -215,11 +215,11 @@ jobs:
   comment-workflows:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.release_sha }}
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install pytest -e ./packages/core -e ./packages/cli
@@ -230,10 +230,10 @@ jobs:
   version-sync:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.release_sha }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Check version markers agree
@@ -253,14 +253,14 @@ jobs:
       release-artifact: ${{ steps.distributions.outputs.artifact-name }}
       manifest-sha256: ${{ steps.distributions.outputs.manifest-sha256 }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.release_sha }}
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Test the release verifier
@@ -331,7 +331,7 @@ jobs:
             --candidate "$RUNNER_TEMP/ci-distributions" --revision "$(git rev-parse HEAD)"
       - name: Save the verified distributions for the tag publisher
         if: github.ref_type == 'tag' || inputs.release_sha != ''
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.distributions.outputs.artifact-name }}
           path: ${{ runner.temp }}/ci-distributions/
